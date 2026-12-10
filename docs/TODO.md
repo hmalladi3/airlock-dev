@@ -2,7 +2,7 @@
 
 ## In progress
 
-- Phase 2 Batch 3: draft `EGR`, `CRED`, `GATE` LLDs (incorporating Batch 1–2 obligations)
+- Phase 2 Batch 3: `egress-proxy.md`, `credential-broker.md`, `action-gating.md` drafted; LLD edge-case probe running
 
 ## Up next
 
