@@ -274,9 +274,11 @@ It allows the signal only if every target process is a **session descendant**, i
 1. Landlock ABI 4 network rules as a second layer on 6.7+.
 2. cgroup v2 placement (PROC Deferred 1).
 
-### Empirical checks pending (TODO)
-- `open(O_RDONLY|O_TRUNC)` truncation under ABI < 3 on a 5.15 kernel.
-- Stacked-listener precedence (to confirm the `NEW_LISTENER` denial is necessary and sufficient).
+### Empirical checks
+Results (2026-12-10, Lima VMs on Apple Silicon (aarch64): Ubuntu 22.04 kernel 5.15.0-203 (Landlock ABI 1) and Ubuntu 24.04 kernel 6.8.0-147 (ABI 4)):
+- **`O_RDONLY|O_TRUNC` truncates under ABI < 3: confirmed.** With write access denied (opening for write fails), `open(O_RDONLY|O_TRUNC)` succeeded and truncated the file to 0 bytes on 5.15, and on 6.8 when `TRUNCATE` isn't handled. With ABI 3 `TRUNCATE` handled, the same call fails with `EACCES` and the file is intact. LNX-SC-010 is required as specified.
+- **Stacked listener: the kernel already refuses it.** With airlock's listener installed, a second `SECCOMP_FILTER_FLAG_NEW_LISTENER` filter fails with `EBUSY` on both kernels (the kernel rejects a second listener in the same filter chain); plain nested filters still install. So the `CONTINUE` pre-emption can't happen. LNX-SC-008 is kept as defense in depth: it costs one BPF comparison and makes the refusal deterministic (`EPERM`) and auditable whatever the kernel does.
+
 
 ## References
 

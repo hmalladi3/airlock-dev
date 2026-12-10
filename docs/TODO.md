@@ -2,13 +2,13 @@
 
 ## In progress
 
-- Empirical gated checks: macOS client checks done (results in EGR/CRED/CLI/REL LLDs); Linux kernel checks next: create Lima VMs (Ubuntu 22.04 / 5.15, Ubuntu 24.04 / 6.8) and run O_TRUNC, stacked seccomp notifier, CONFIG_PROC_CHILDREN
+- Gated empirical checks done except four client checks that need a token, an interactive session or cursor-agent; awaiting go-ahead for Phase 5 (tests first)
 
 ## Up next
 
 - **Gate before Phase 5 EGR/CRED/CLI tests — still open:** github.com git smart-HTTP Bearer vs Basic (needs a real token); Claude Code custom-key approval keyed on key value (interactive); cursor-agent files and hosts (not installed); claude-code interactive-mode hosts. Settled 2026-12-10: codex root store, pip, httpx, cargo/libgit2, axios, rustls-native-certs, Keychain under Seatbelt, placeholder prefixes, `~/.claude.json` write method and `{}`, LibreSSL
 
-- **Gate before Phase 5 Linux tests:** Linux empirical tests (need 5.15 + 6.x VMs): `open(O_RDONLY|O_TRUNC)` truncation under Landlock ABI<3; stacked seccomp `NEW_LISTENER` + `CONTINUE` bypass; `CONFIG_PROC_CHILDREN` availability on Ubuntu/Debian/RHEL/Fedora/Arch
+- **Linux kernel checks — settled 2026-12-10** (Lima, 5.15 + 6.8): O_TRUNC truncation under ABI<3 confirmed (LNX-SC-010 required); stacked NEW_LISTENER refused by the kernel with EBUSY (LNX-SC-008 kept as defense in depth); CONFIG_PROC_CHILDREN on for Ubuntu (other distros via CI matrix; fallback exists). Lima VMs `al-k515` and `al-k68` are kept for Phase 5 Linux tests
 
 - **Open obligations for Batch 4** (consumer LLD/spec must implement and cite):
   - POL-PROV-005 → CLI: detect preset hint from the wrapped command when no `airlock.toml` exists
@@ -29,6 +29,8 @@
 ## Waiting on the user
 
 ## Done
+
+- 2026-12-10: Linux kernel checks run in Lima (5.15, 6.8); results recorded in LNX and PROC LLDs; no spec changes
 
 - 2026-12-10: F1 applied (`CLAUDE_CONFIG_DIR=~/.claude`, seed copy of `~/.claude.json`, state split documented: CLI-PRE-003/005/006, CLI-INIT-015, CLI-SEED-001); F2 applied (macOS codesign + spctl + SHA-256 fallback: REL-INST-005/007); Lima approved for Linux checks
 

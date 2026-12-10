@@ -180,7 +180,7 @@ airlock's own failures (policy, kernel, audit) use exit codes owned by the CLI L
 2. A watchdog process that kills the tree when the supervisor dies (v0.2).
 
 ### Empirical checks pending (TODO)
-- `CONFIG_PROC_CHILDREN` availability on Ubuntu, Debian, RHEL, Fedora and Arch.
+- `CONFIG_PROC_CHILDREN`: **enabled on Ubuntu 22.04 (5.15) and 24.04 (6.8)**, and `/proc/<pid>/task/<tid>/children` lists children correctly (verified 2026-12-10 in Lima VMs). Debian, RHEL, Fedora and Arch are covered by the CI distro matrix (REL-CI-004); the `/proc/*/stat` fallback (PROC-TRACK-001) keeps this non-blocking.
 - macOS fork-storm tracking cost and escape window under `cargo build`, measured in `make bench`.
 
 ## References
