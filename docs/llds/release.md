@@ -1,0 +1,167 @@
+# Release, Compatibility & Benchmarks
+
+**EARS prefix:** `REL` · **Scope:** build, packaging, signing, installers, CI, the compatibility matrix, `make bench`, and the launch repository deliverables · **HLD:** Non-functional bars; Launch and legal requirements; Goal 7
+
+## Context and Design Philosophy
+
+The HLD makes promises that only release engineering can keep: a single static binary, signed releases, three install paths, a reproducible benchmark against Docker/VM, toolchain compatibility, and a credible security posture for a skeptical audience. This LLD owns:
+
+- the build targets and what "static" means on each OS;
+- dependency and license hygiene;
+- signing, provenance and the installers;
+- the CI test matrix, including kernel versions;
+- the **compatibility matrix** of real tools and agents, which also settles the gated empirical checks recorded in TODO;
+- `make bench` and the **reference benchmark hardware** that every performance spec cites;
+- the repository's launch deliverables: README, `SECURITY.md`, `LICENSE`, `NOTICE`, CLA, contribution docs.
+
+Guiding principles:
+
+1. **Every claim is reproducible.** Each number in the README comes from `make bench` on documented hardware, and the harness is in the repo. Each "works with X" claim comes from the compatibility matrix in CI.
+2. **Verify before trusting.** Every artifact users download is signed, and every installer checks the signature before writing a binary.
+3. **No phoning home.** No telemetry, no update checks, no crash reporting. Network access by airlock itself happens only on the agent's behalf.
+4. **Clean IP.** Every commit is authored by the project's owner or a contributor with a signed CLA. Third-party licenses are inventoried and shipped.
+
+## Build Targets
+
+| Target | Linking | Notes |
+|---|---|---|
+| `x86_64-unknown-linux-musl`, `aarch64-unknown-linux-musl` | Fully static (musl) | No glibc dependency, so one binary runs on Ubuntu, Debian, RHEL, Fedora and Arch. Secret Service is reached over D-Bus with a pure-Rust client, so no `libdbus`. |
+| `aarch64-apple-darwin`, `x86_64-apple-darwin` | Static Rust code; dynamic only against system libraries (`libSystem`, `libsandbox`, `Security.framework`, `CoreFoundation`) | Apple doesn't support fully static binaries. Shipped as one universal2 binary. Minimum macOS version: 13. |
+
+- **Release profile:** `opt-level=3`, `lto="fat"`, `codegen-units=1`. Panics **unwind** (no `panic="abort"`), because the unwind guard restores the terminal (PROC-PTY-006). Symbols are stripped into separate debug files attached to the release.
+- **Reproducibility:** `SOURCE_DATE_EPOCH` from the tag's commit time, `--remap-path-prefix`, locked dependencies (`--locked`). Builds are reproducible on the same toolchain image. Byte-identical cross-host reproducibility is a v0.2 goal.
+- **MSRV:** the stable toolchain pinned in `rust-toolchain.toml` at release time. No MSRV promise for `cargo install` beyond "latest stable".
+- **Binary size budget:** ≤ 12 MB per platform (universal2 ≤ 24 MB), tracked in CI.
+
+## Dependency and License Hygiene
+
+- `cargo-deny` in CI: licenses limited to Apache-2.0-compatible permissive ones (Apache-2.0, MIT, BSD-2/3, ISC, Zlib, Unicode-3.0, MPL-2.0 for unmodified files); RustSec advisories fail the build; duplicate-version and unknown-registry checks.
+- `cargo about` generates `THIRD_PARTY_LICENSES.html`, shipped in every release archive and in the Homebrew formula's share dir.
+- New dependencies on the start-up path need a justification in the PR (the start-up budget is tight).
+- No build scripts that download anything. Vendored C (if any) is listed in `NOTICE`.
+
+## Signing and Provenance
+
+| Artifact | Mechanism |
+|---|---|
+| macOS binary | Codesigned with a **Developer ID Application** certificate, hardened runtime, then **notarized** and stapled. The Keychain access list for `airlock secret set` items trusts the binary's designated requirement (team id + identifier), so upgrades don't cause Keychain dialogs. |
+| All archives | **minisign** signature (`.minisig`) by the project release key, plus `SHA256SUMS` and `SHA256SUMS.minisig`. The release public key is published in the README, `SECURITY.md` and the installer. |
+| Build provenance | GitHub artifact attestations (SLSA build provenance) for every archive, verifiable with `gh attestation verify`. |
+
+- The release key lives only in CI secrets plus an offline backup. Rotation is announced in a signed release note under the old key.
+- Release builds run only from signed tags (`v*`) on protected `main`, in a dedicated workflow with environment protection (manual approval).
+- Unsigned local builds report `signed: no` in `airlock version`.
+
+## Installers
+
+1. **Homebrew:** a tap at `<org>/homebrew-tap` with a formula that installs the signed release binary (not a source build) and the license files. `brew install <org>/tap/airlock`. Submission to homebrew-core after v0.1 traction.
+2. **cargo:** `cargo install airlock --locked` builds from source. macOS needs the Xcode Command Line Tools for `libsandbox`. Unsigned by construction, which `version` and the README say.
+3. **`curl -fsSL https://<org>.github.io/airlock/install.sh | sh`:**
+   - The script body is wrapped in a function called on the last line, so a truncated download runs nothing.
+   - It detects OS and architecture, downloads the archive, `SHA256SUMS` and `SHA256SUMS.minisig` from the GitHub release over HTTPS.
+   - It verifies `SHA256SUMS.minisig` with the **public key embedded in the script**: with `minisign` if installed, otherwise with OpenSSL ≥ 1.1.1 (`openssl dgst -blake2b512` then `openssl pkeyutl -verify` for Ed25519; minisign's prehashed format is Ed25519 over BLAKE2b-512). If neither can verify, it refuses and explains how to install `minisign`, unless `--insecure-skip-signature` is given, which still checks SHA-256 and prints a warning. Then it checks the archive's SHA-256.
+   - macOS's bundled LibreSSL may not support this; whether it does is a gated check. Homebrew users don't need the script.
+   - It installs to `~/.local/bin` by default (or `--prefix`), never with `sudo`, and prints how to add it to `PATH`.
+   - `--version vX.Y.Z` pins a release. The script itself is versioned in the repo and served from GitHub Pages.
+
+## CI
+
+- **Per PR:** `cargo fmt --check`, `clippy -D warnings`, unit and spec tests, `cargo-deny`, binary-size check, and a docs check that every EARS ID cited in code exists in `docs/specs/` and every `[x]` spec has a test citing it.
+- **Linux kernel matrix** (per PR, in VMs with prebuilt kernels via `virtme-ng`): 5.13 (Landlock ABI 1), 5.15 LTS, 5.19 (ABI 2), 6.1 LTS, 6.2 (ABI 3), 6.7 (ABI 4), 6.10 (ABI 5), 6.12 (ABI 6), latest stable. Plus a kernel without Landlock, to test the fail-closed refusal and `--unsafe-no-kernel-sandbox`. The three pending Linux empirical checks (TODO) run here first.
+- **Distro matrix** (nightly, containers on a 6.x host for userland, plus VMs for RHEL 9 and Ubuntu 22.04 kernels): Ubuntu 22.04/24.04, Debian 12, RHEL 9 (UBI/Rocky), Fedora latest, Arch.
+- **macOS matrix:** macOS 13 (x86_64), 14 and 15 (arm64) runners.
+- **Release workflow:** builds all targets, signs, notarizes, attests, publishes the GitHub release, updates the tap formula via PR, and runs the installer against the published release on each OS as a smoke test.
+
+## Compatibility Matrix
+
+A CI suite (`compat/`) runs real tools inside `airlock run` against live public endpoints (nightly) and local fixtures (per PR), on every OS in the matrix. Results are published as `docs/compat.md`, generated, never hand-edited.
+
+| Area | Scenarios |
+|---|---|
+| git | clone/fetch/push over HTTPS with `GITHUB_TOKEN` bound; SSH remote rewritten to HTTPS; `push -u`, `remote add` (guard leaves them alone); force-push and delete prompt; hook planted by the agent is quarantined |
+| Rust | `cargo build`/`fetch` with a registry, `cargo install` fails by design |
+| Node | `npm ci`, `pnpm install`, `yarn` (Berry), `npx`, Node `fetch` with `NODE_USE_ENV_PROXY`, axios through the proxy |
+| Python | `pip install`, `uv sync`, `pytest` with `multiprocessing` (documents the `/dev/shm` / POSIX shm limitation), `requests`, `httpx` |
+| Go | `go mod download`, `go build`; `gh` on intercepted hosts with and without `trust install` (macOS) |
+| curl | Apple `/usr/bin/curl` and Homebrew curl, intercepted and tunneled |
+| Agents | `claude`, `codex`, `cursor-agent` start, authenticate (API key and subscription token), complete one tool-using turn against a fixture repo |
+| Long-lived children | `tsserver`, `rust-analyzer`, `vite` dev server: inherit proxy and trust env, are terminated at exit, leave no listening ports |
+| pty programs | `pexpect`, `node-pty` spawning a shell (LNX/MAC Open Q1: measure breakage of new ptys) |
+| Proxy-ignoring clients | Node < 22.21 raw `http`, JVM without proxy flags: documented failure mode is a clean connection error |
+
+**Gated empirical checks.** The ten client-behavior checks and three Linux kernel checks recorded in TODO are implemented as named matrix scenarios (`gate:<id>`). Phase 5 tests for the affected components are written only after these scenarios report, and each result updates the LLD it affects.
+
+## `make bench`
+
+Runs on the developer's machine; prints a Markdown table and writes `bench/results/<host>-<date>.json`.
+
+| Benchmark | Method | Bar |
+|---|---|---|
+| Start-up overhead | `hyperfine` with warm-up: `airlock run --non-interactive -- /usr/bin/true` vs `/usr/bin/true`; p50 and p95 of the difference. Cold-cache variant: first run after `trust refresh` and profile-cache clear, reported separately. | p50 < 1.5 ms (target 0.3–0.8 ms) |
+| Comparison | the same `true` under `docker run --rm alpine true`, and under a Lima VM (`limactl shell default true`, macOS) or Firecracker (Linux) when available; skipped with a note otherwise | reported |
+| Per-request latency | a local TLS fixture server; 10 000 requests via curl through: no proxy, tunnel, intercept, intercept with substitution + scrubbing; added latency p50/p99 | p99 < 1 ms added |
+| Idle RSS | RSS of the airlock process 5 s after a `sleep 30` agent started | < 15 MB |
+| Real workload | `cargo build` of a fixed mid-size crate and `npm ci` of a fixed lockfile, offline from a local mirror, with and without airlock | reported (overhead %) |
+| macOS process tracking | fork storm (`cargo build -j`) tracking cost and escape window (PROC pending check) | reported |
+
+- **Reference benchmark hardware** (cited by POL-PERF-001, EGR-PERF-001/002 and the other `*-PERF` specs): an Apple Silicon Mac on the latest macOS, and an x86_64 Linux host on kernel ≥ 6.8, each recorded with exact model, CPU, memory and OS build in `docs/bench.md`. (Decision C7.)
+- `make bench-check` compares a run against the bars and exits non-zero on a miss. CI runs it on hosted runners with bars relaxed 3× (noisy hardware), and the release checklist requires a full-bar pass on the reference hardware.
+
+## Repository Deliverables
+
+- **`LICENSE`** (Apache-2.0) and **`NOTICE`**.
+- **`SECURITY.md`:**
+  - scope: the threat model boundary from the HLD, verbatim, including what's out of scope;
+  - reporting: GitHub private vulnerability reporting (security advisories); no email address required;
+  - response: acknowledgment within 72 h, triage within 7 days, fix target 90 days, coordinated disclosure with credit;
+  - safe harbor for good-faith research;
+  - the release signing public key and how to verify releases.
+- **CLA:** CLA Assistant (GitHub App) with an Apache-style Individual CLA and a Corporate CLA, required on every PR before merge. Configured before the first external PR.
+- **`CONTRIBUTING.md`:** the LID workflow (HLD → LLD → EARS → tests → code), `@spec` annotations, how to run tests, bench and the compat suite.
+- **`CODE_OF_CONDUCT.md`:** Contributor Covenant 2.1.
+- **Organization:** a standalone GitHub organization; commits authored by `hmalladi3` or CLA-signed contributors only.
+- **README** (in this order):
+  1. one-sentence pitch;
+  2. **the 15 s demo:** an asciinema/GIF recording made by `demo/record.sh` from a scripted fake "agent" (no API keys needed). It (a) tries to read `~/.ssh/id_ed25519` → denied, (b) tries to send `GITHUB_TOKEN` to an attacker host → only the placeholder exists and the host is blocked, (c) triggers a force push → break-glass prompt, denied;
+  3. **3-line quickstart:** `brew install <org>/tap/airlock` · `airlock init` · `airlock run -- claude`;
+  4. presets (`claude-code`, `codex`, `cursor-agent`) and toolchains;
+  5. the benchmark table from `make bench` with the reference hardware;
+  6. how it works (one diagram), the threat model and its limits (the documented gaps: macOS LAN exposure, `KERN_PROCARGS2`, guard window, Keychain-only clients);
+  7. install alternatives and verification; enterprise extension seams; license.
+
+## Versioning
+
+- Semantic versioning; first public release `v0.1.0`.
+- Compatibility contracts that need their own version numbers, independent of the binary: the policy file `version` (POL), the audit record `v` (AUD), and the `PolicyProvider`/`AuditSink` trait API (documented as unstable until 1.0).
+- `CHANGELOG.md`, Keep-a-Changelog format, generated release notes reviewed by hand.
+
+## Decisions & Alternatives
+
+| Decision | Chosen | Alternatives Considered | Rationale |
+|----------|--------|------------------------|-----------|
+| Linux libc | musl, fully static | glibc + manylinux-style floor | One binary for every distro; no glibc symbol-version breakage. |
+| macOS packaging | universal2, Developer ID + notarization | Separate arch binaries; unsigned | Gatekeeper blocks unsigned downloads, and a stable signing identity keeps Keychain ACLs across upgrades. |
+| Artifact signing | minisign + SHA256SUMS + GitHub attestations | GPG; Sigstore cosign only | minisign is already in the codebase (managed policy) and trivial to verify. Attestations add provenance without keys for users. |
+| Installer verification | Embedded public key; refuse without a verifier | Checksum only | A checksum fetched from the same place as the binary proves nothing. |
+| Telemetry | None | Opt-in usage stats | The audience is skeptical, and the product's promise is "nothing leaves without you knowing". |
+| Kernel coverage | virtme-ng kernel matrix per PR | Hosted runners only | Hosted runners have one recent kernel; every Landlock ABI needs testing. |
+| Benchmark VM baseline | Lima (macOS), Firecracker (Linux), optional | Docker only | The HLD promises a Docker/VM comparison. |
+
+## Open Questions & Future Decisions
+
+### Decisions for this batch (see TODO)
+C6 Apple Developer account and signing identity; C7 reference hardware; C8 organization and tap name.
+
+### Deferred
+1. Byte-identical reproducible builds across hosts.
+2. homebrew-core submission.
+3. Linux distro packages (deb/rpm), Nix flake.
+4. Windows (v0.2+).
+
+## References
+
+- HLD: Non-functional bars; Launch and legal requirements; Goal 7; Threat model boundary
+- All `*-PERF` specs (reference hardware)
+- LNX/MAC Open Q1 (new-pty breakage); PROC pending checks; TODO gated checks
+- CLI: presets (verified by the matrix), `secret set` Keychain ACL, `version`
+- POL: minisign usage

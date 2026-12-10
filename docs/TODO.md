@@ -2,11 +2,11 @@
 
 ## In progress
 
-- Phase 2 Batch 4: drafting CLI and REL LLDs
+- Phase 2 Batch 4: CLI (`docs/llds/cli.md`) and REL (`docs/llds/release.md`) drafted and self-reviewed; awaiting decisions C1–C9
 
 ## Up next
 
-- **Gate before Phase 5 EGR/CRED tests — client behavior checks on real tools:** codex reqwest root store (webpki vs native); `PIP_CERT` vs pip ≥24.2 truststore; httpx 0.28 `SSL_CERT_FILE`; cargo libgit2 + `CARGO_HTTP_CAINFO` on macOS; github.com git smart-HTTP with Bearer vs Basic; axios HTTPS-over-proxy (absolute-form?); Claude Code custom-key approval keyed on key value; `rustls-native-certs` ≥0.7 honoring `SSL_CERT_FILE` on macOS; Claude Code macOS Keychain credential storage under Seatbelt; Claude Code / Anthropic SDK prefix validation of `sk-ant-` / `sk-ant-oat01-` placeholders
+- **Gate before Phase 5 EGR/CRED tests — client behavior checks on real tools:** codex reqwest root store (webpki vs native); `PIP_CERT` vs pip ≥24.2 truststore; httpx 0.28 `SSL_CERT_FILE`; cargo libgit2 + `CARGO_HTTP_CAINFO` on macOS; github.com git smart-HTTP with Bearer vs Basic; axios HTTPS-over-proxy (absolute-form?); Claude Code custom-key approval keyed on key value; `rustls-native-certs` ≥0.7 honoring `SSL_CERT_FILE` on macOS; Claude Code macOS Keychain credential storage under Seatbelt; Claude Code / Anthropic SDK prefix validation of `sk-ant-` / `sk-ant-oat01-` placeholders; agent preset file and host lists (claude-code, codex, cursor-agent); Claude Code `~/.claude.json` write method (in place vs temp+rename) and `{}` initial content; macOS LibreSSL verifying minisign signatures in `install.sh`
 
 - **Gate before Phase 5 Linux tests:** Linux empirical tests (need 5.15 + 6.x VMs): `open(O_RDONLY|O_TRUNC)` truncation under Landlock ABI<3; stacked seccomp `NEW_LISTENER` + `CONTINUE` bypass; `CONFIG_PROC_CHILDREN` availability on Ubuntu/Debian/RHEL/Fedora/Arch
 
@@ -22,6 +22,17 @@
 - Repo hygiene before first external PR: `LICENSE` (Apache-2.0), `SECURITY.md`, CLA bot, standalone GitHub org
 
 ## Waiting on the user
+
+- Batch 4 decisions:
+  - C1: airlock's own pre-spawn failures exit 125
+  - C2: post-spawn notices deferred to the session-end summary in interactive sessions; components emit notices instead of printing (wording cascade to CRED-WARN, EGR-GIT, GATE-GRD-008)
+  - C3: POL schema for settings locked LLDs already reference: user-layer `[session] shutdown_grace`, `[audit]` retention + `internal_domains`, `[ipc] posix_shm` (cascade to POL/AUD/PROC/LNX/MAC)
+  - C4: `airlock secret set <catalog-name>` also writes the user-layer `[[credentials]]` binding
+  - C5: compiled-in preset ensure-files (e.g. `~/.claude.json` = `{}`)
+  - C6: Apple Developer ID account under the standalone org for signing + notarization
+  - C7: reference benchmark hardware (Apple Silicon Mac, latest macOS; x86_64 Linux, kernel ≥ 6.8), exact models to be recorded
+  - C8: organization and Homebrew tap name
+  - C9: refuse nested `airlock run` via `AIRLOCK_SESSION` (PROC-SPAWN-009 cascade)
 
 
 ## Done

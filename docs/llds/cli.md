@@ -1,0 +1,265 @@
+# CLI, Presets & Session Orchestration
+
+**EARS prefix:** `CLI` · **Crate:** `airlock` (binary; crate `airlock-cli` with `[[bin]] name = "airlock"` if the name is taken) · **HLD:** Goals 1, 5, 7; System Design → Components (CLI); Launch requirements (3-line quickstart, presets)
+
+## Context and Design Philosophy
+
+The CLI is the only user-facing surface. It parses commands, builds the default `PolicyProvider` list, orders the session start-up across components, renders what the components decide, and maps outcomes to exit codes. It owns:
+
+- the command surface and its options;
+- the term **interactive** (D8);
+- session orchestration (the order components start and stop in);
+- airlock's own exit codes;
+- everything printed to the developer's terminal outside GATE's overlays: startup line, banners, notices, session-end summary;
+- the preset hint (POL-PROV-005), the built-in base-layer content, and the compiled-in presets;
+- `init`, `secret`, `trust`, `guard review`, `policy`, `sessions`, `doctor`, and the presentation of `replay`/`verify`/`export`.
+
+It does **not** own any enforcement or decision logic. Every command is a thin call into `sandbox-core` or a component crate.
+
+Guiding principles:
+
+1. **Three lines to protected.** `install → airlock init → airlock run -- claude`. Every other command is optional.
+2. **The terminal belongs to the agent once it starts.** After spawn, airlock writes to the developer's terminal only through GATE's overlay, or after the agent has exited. Nothing airlock prints may corrupt a full-screen agent.
+3. **No security configuration from the environment.** Flags and files decide. No `AIRLOCK_*` variable changes policy, protection or prompting (POL principle 4).
+4. **Fail closed, loudly, distinguishably.** airlock's own failures have their own exit code and a one-line reason naming the fix.
+5. **Budget.** The CLI's share of start-up (argument parsing, provider list, orchestration, startup line) is **≤ 50 µs**. All work not needed before `exec` runs after it.
+
+## Command Surface
+
+```
+airlock run [--non-interactive] [--unsafe-no-kernel-sandbox] [--preset <name>] [--quiet] [--] <cmd> [args…]
+airlock init [--preset <name>] [--yes] [--force]
+airlock sessions [--limit N] [--json]
+airlock replay <id> [--type T] [--denied] [--since D]
+airlock verify <id>
+airlock export <id> [--format jsonl|md] [--redact-hosts] [--force] [-o FILE]
+airlock trust install | uninstall | refresh | rotate
+airlock secret set <name> [--stdin] | rm <name> | list | reset-placeholders
+airlock guard review [<id>]
+airlock policy explain [--json] | trust | check
+airlock doctor
+airlock completions <bash|zsh|fish>
+airlock version
+```
+
+- **`<id>`** is any unique prefix of a session ULID, or `last` (AUD).
+- **`run` argument handling.** Everything after `--`, or after the first non-option argument, is the command and its arguments, passed through byte for byte. airlock never interprets them.
+- **Unknown options and subcommands** are errors (exit 2, usage). No abbreviation matching.
+- `--help` and `-h` work on every command. `version` prints the version, the target triple, the git commit and whether the binary is a signed release build.
+
+## Interactive (D8)
+
+**Interactive** ≡ stdin is a terminal **and** stdout is a terminal **and** `--non-interactive` is not set.
+
+- `CI=true`, `CI=1` or a missing controlling terminal do **not** silently change this. They only matter through the two terminal tests.
+- Consumers: POL (project review), PROC (pty relay), GATE (prompts, guard review), CLI (notices, init prompts).
+- When `run` is non-interactive, the startup line says so (`non-interactive: unknown hosts and gated actions are denied`).
+
+## `airlock run`: Session Orchestration
+
+### Start-up order
+
+```
+── single-threaded ──────────────────────────────────────────────────────────────
+parse args ─▶ nested-session check ─▶ block signals (PROC) ─▶ resolve locations + integrity (POL)
+  ─▶ open audit sinks; buffer session.start (AUD) ─▶ preset hint; ensure-files
+  ─▶ resolve policy (POL; may review the project file)
+  ─▶ credentials: env capture, strip, own-environment scrub (CRED-ENV-007)
+── threads may start from here ──────────────────────────────────────────────────
+  ─▶ audit writer starts, flushes buffered records ─▶ platform detection + sandbox preparation (LNX / MAC)
+  ─▶ proxy listener + token; trust files check (EGR) ─▶ guard snapshot + watches (GATE)
+  ─▶ startup line ─▶ spawn agent (PROC) ─────────────▶ [agent runs]
+  ─▶ deferred work: background trust rebuild, git-config conflict scan, ancestor-env scan
+```
+
+- **Why this order.** CRED-ENV-007 must overwrite airlock's environment block while no other thread can read it, and PROC must block signals before any thread exists. So nothing before the credential step may start a thread: the audit writer holds its first records in memory until then.
+- **Before spawn**, any failure aborts with exit **125** and a `session.abort` record (AUD-EVT-005).
+- **Deferred work** runs after `exec` succeeds, so it never counts against the start-up budget.
+- **Ctrl-C** before spawn (e.g. during project-file review) aborts with reason `user_cancelled`.
+
+### Preset hint (POL-PROV-005)
+
+Used only when the project has no `airlock.toml`:
+
+| Wrapped command | Hint |
+|---|---|
+| basename `claude` | `claude-code` |
+| basename `codex` | `codex` |
+| basename `cursor-agent` | `cursor-agent` |
+| `npx`/`pnpm dlx`/`bunx` followed by `@anthropic-ai/claude-code` or `@openai/codex` | the matching preset |
+
+- `--preset <name>` overrides detection. With an `airlock.toml` present, `--preset` is an error naming the file's `extends` key instead, so a flag can never silently widen a reviewed project policy.
+- With no `airlock.toml` and no hint, the session runs on the built-in base layer alone, and the startup line suggests `airlock init`.
+
+### Nested sessions
+
+airlock sets `AIRLOCK_SESSION=<id>` in the agent's environment (PROC-SPAWN-009). `airlock run` started with that variable present refuses with exit 125: `already inside airlock session <id>`. This is a usability check only: unsetting the variable doesn't help the agent, because the inner airlock can't read its own config and state (protected paths), and on macOS a second sandbox can't be applied.
+
+### Terminal output discipline
+
+Components never write to the terminal directly. They emit **notices** to the CLI's notice sink, and the CLI decides when to print them:
+
+| When | What | Where |
+|---|---|---|
+| Before spawn | startup line; unsafe banner; errors; pre-spawn notices (e.g. CRED-ENV-006 withheld variables) | stderr |
+| After spawn, interactive | nothing, except GATE overlays | — |
+| After spawn, non-interactive | post-spawn notices (CRED-WARN, EGR-GIT-003, GATE-GRD-008) as they occur | stderr |
+| After the agent exits and the terminal is restored | session-end summary, including notices deferred from the interactive session | stderr |
+
+- **Startup line** (one line, unless `--quiet`):
+  `airlock: session 01JF… [K7QF] · preset claude-code · net 14 hosts · credentials github→github.com,api.github.com · replay: airlock replay last`
+  It shows the session sigil that GATE prompts carry (GATE-UI-002).
+- **`--quiet`** shortens the startup line to `airlock [K7QF]`, so the sigil is still shown before any prompt can appear, and drops the session-end summary when the session had no denials, prompts, guard actions or warnings. Errors and the unsafe banner are never suppressed.
+- **Unsafe banner** (`--unsafe-no-kernel-sandbox`): a framed, multi-line stderr block naming each lost protection (LNX-UNSAFE-002), printed before the startup line and repeated in the summary. It can't be silenced.
+- Colors only when stderr is a terminal and `NO_COLOR` is unset.
+
+### Session-end summary
+
+Printed after PROC restores the terminal (PROC-STOP-011), before exiting:
+- session id, duration, the agent's exit status;
+- counts: requests (allowed, denied), prompts (by outcome), credential injections;
+- the top denied hosts (up to 5) with the `network.allow` fix;
+- foreign-credential hints (CRED-CHK-005);
+- guard items and `airlock guard review` (GATE-GRD-015);
+- notices deferred during the interactive session;
+- the seal status, and `airlock replay <id>`.
+
+### Exit codes
+
+| Code | Meaning |
+|---|---|
+| agent's code, or the agent's death signal re-raised | the agent ran (PROC Exit Status) |
+| 126, 127 | the command couldn't be executed (PROC) |
+| **125** | airlock failed before the agent started: policy invalid or untrusted, kernel unsupported, integrity check, sink failure, nested session, user cancelled. The reason is printed and recorded in `session.abort`. |
+| 2 | usage error (any command) |
+
+- **After spawn, airlock's own failures don't replace the agent's exit code.** A degraded audit or a seal failure is reported in the summary and in `sessions`, and the session's index status records it. Scripts that need a guarantee run `airlock verify last`, whose exit codes are AUD's.
+- Other commands: 0 success, 1 failure, 2 usage, and `verify` uses AUD's 0–4.
+
+## `airlock init`
+
+Goal: a working, reviewed `airlock.toml` in under 30 s, with no network access.
+
+1. **Find the project root** (POL-ROOT). If `airlock.toml` exists, stop with a pointer to `policy explain`. `--force` rewrites it after showing a diff, but only when the existing file matches its trust entry (POL-PERSIST-001). An untrusted or changed file must first be reviewed with `airlock policy trust` or deleted.
+2. **Detect the agent**: `--preset`, else agents on `PATH` (`claude`, `codex`, `cursor-agent`). More than one: ask (interactive) or require `--preset` (non-interactive).
+3. **Detect toolchains** by marker files in the project root: `Cargo.toml`, `package.json` (+ lockfile flavor), `pyproject.toml`/`requirements*.txt`/`uv.lock`, `go.mod`. Each adds a toolchain preset to `extends`.
+4. **Show** the proposed file and its effective grants (same rendering as POL review). Interactive: confirm (`--yes` skips). Non-interactive without `--yes`: print and exit 1.
+5. **Write** it with POL's persist procedure, which also records the trust entry (POL-PERSIST-005). The developer reviewed what they wrote, so the next `run` doesn't prompt.
+6. **Credential walkthrough** (interactive; printed only in non-interactive):
+   - list catalog credentials that will be active (names and hosts, from the current environment);
+   - **Claude Code subscription (B3-8):** for the `claude-code` preset, when no `anthropic`, `anthropic-auth` or `claude-oauth` credential would be active, explain that the Keychain login isn't reachable inside the sandbox and offer: run `claude setup-token` yourself, then paste the token here → `airlock secret set claude-oauth`;
+   - **API key bound while a subscription is in use:** if `ANTHROPIC_API_KEY` is set, state that it takes precedence and blocks subscription auth (CRED-CHK-004);
+   - on macOS, for each `env:` credential, offer to move it to the Keychain (`airlock secret set <name>`) and print the line to remove from the shell profile.
+7. **Agent credential files (B3-8):** if the preset grants read access to an existing `~/.claude/.credentials.json` or `~/.codex/auth.json`, print the CRED-WARN-003 warning.
+8. **macOS trust:** if Keychain-only clients that hit intercepted hosts are on `PATH` (`gh`, `go`), suggest `airlock trust install`.
+9. Print the quickstart's next line: `airlock run -- <agent>`.
+
+## `airlock secret`
+
+- **`set <name>`** reads the value from the terminal with echo off (or from stdin with `--stdin`), validates it (CRED-SRC-007), and stores it as `os-store:airlock/<name>`:
+  - macOS: a generic-password item, service `airlock`, account `<name>`, in the login keychain. The item's access list trusts the airlock binary's code-signing identity, so signed upgrades don't trigger Keychain dialogs (REL).
+  - Linux: Secret Service, attributes `service=airlock`, `account=<name>`. With no provider: exit 1 naming the missing service.
+- **Binding.** If `<name>` is a catalog credential, `set` also writes (or updates) a user-layer `[[credentials]]` entry with the catalog's fields and `source = "os-store:airlock/<name>"`, which replaces the catalog entry by name (POL-MERGE-003). The user config is edited format-preserving, through the same exclusive-temp-and-rename procedure as POL-PERSIST-003, in the config dir. For a non-catalog name, the user layer must already have an entry with that `os-store` source; otherwise `set` prints a template and exits 1.
+- **`rm <name>`** deletes the stored item (the user-layer entry stays, and the credential becomes unavailable until set again). **`list`** prints names and sources, never values.
+- **`reset-placeholders`** runs CRED-PH-003 and warns that tools that remembered a key will ask again.
+
+## Other Commands
+
+- **`trust …`**: EGR-CMD and EGR-CA-003/EGR-TRUST-007.
+- **`guard review [<id>]`**: interactive only. Default id: the newest session with unresolved guard items. Uses GATE's review overlay logic and safe file operations on the project recorded in the session, which must still have the same device and inode; otherwise it refuses.
+- **`policy explain`**: prints the resolved policy for the current project with provenance per rule (POL-PROV-004), implicit credential allows (CRED-MOD-002), built-in rules and protected paths, and the platform's effective coverage. An untrusted or changed project file is **not** applied: it's shown as "pending review" with its effective grants. `--json` for machines.
+- **`policy trust`**: runs the POL review flow without starting a session. Non-interactive: exit 1.
+- **`policy check`**: parses and validates all layers without trusting or applying anything; exit 0 or 1 with POL's `file:line:col` errors. For CI linting of `airlock.toml`.
+- **`sessions`**: lists sessions from `index.jsonl`: id, start time, project, command (scrubbed), exit, index status.
+- **`replay` / `verify` / `export`**: AUD logic; the CLI resolves ids and writes the output. `export -o` writes with exclusive create; without `-o` to stdout.
+- **`doctor`**: read-only diagnostics, exit 0 if a session could start here, 1 otherwise. It shows:
+  - platform and the detected kernel features (LNX-DET-001), or macOS version and slot availability;
+  - config, state and cache dir paths and integrity check results;
+  - trust files' age and whether the CA is installed in the Keychain;
+  - git version, detected agents, presets that `run` would pick here;
+  - credentials that would be active (names and sources only).
+
+## Built-in Base Layer and Presets
+
+The content below is policy data compiled into POL's `BuiltinProvider`. Its exact lists are verified by the REL compatibility matrix before v0.1, and changes to them follow the normal arrow.
+
+### Base layer (always present)
+
+- `filesystem.write`: `{project}`, `{tmp}`.
+- Platform base grants (LNX/MAC), protected and persistence paths (POL-PROT), `<cache dir>/trust` read (POL-PROT-004).
+- The credential catalog (CRED-CAT-001) and built-in gate rules (GATE-BI-001).
+- `network.allow`: empty. `network.unknown`: `"prompt"`.
+
+### Agent presets
+
+| Preset | Filesystem | Network |
+|---|---|---|
+| `claude-code` | write `~/.claude`, `~/.claude.json` (ensure-file, initial content `{}`); read `~/.local/share/claude`, `~/.local/bin/claude`, the npm global prefix | `api.anthropic.com`, `statsig.anthropic.com`, `console.anthropic.com`, `claude.ai` |
+| `codex` | write `~/.codex`; read the codex install dir | `api.openai.com`, `chatgpt.com`, `auth.openai.com` |
+| `cursor-agent` | write `~/.cursor`, read `~/.local/share/cursor-agent` | `api2.cursor.sh`, `api3.cursor.sh`, `repo42.cursor.sh` |
+
+Agent presets never include credentials (POL-FILE-007), and never include telemetry endpoints that aren't needed to work (e.g. error-reporting hosts). An agent that fails without its telemetry host gets it added after REL verification, with a note.
+
+**State files that may not exist yet.** A grant on a missing path is inert for the session (POL-PATH-007), so `~/.claude.json` would be unwritable on Claude Code's first run. Presets may declare **ensure-files**: before resolving policy, `run` and `init` create each declared file if missing, with the preset's declared initial content (e.g. `{}` for JSON), mode `0600`, using `O_CREAT|O_EXCL|O_NOFOLLOW` relative to a home directory handle. Only compiled-in presets can declare them, and only under home, outside protected and persistence paths. (Decision C5.)
+
+### Toolchain presets
+
+| Preset | Filesystem | Network |
+|---|---|---|
+| `rust` | read `~/.rustup`, `~/.cargo/bin` (rustup's proxies; still never writable); write `~/.cargo/registry`, `~/.cargo/git` | `crates.io`, `index.crates.io`, `static.crates.io`, `static.rust-lang.org` |
+| `node` | read `~/.nvm`, `~/.volta`, `~/.fnm`; write `~/.npm`, `~/.cache/yarn`, `~/.yarn/berry`, `~/.local/share/pnpm` | `registry.npmjs.org`, `registry.yarnpkg.com` |
+| `python` | read `~/.pyenv`, `~/.local/share/uv/python`; write `~/.cache/pip`, `~/.cache/uv` | `pypi.org`, `files.pythonhosted.org` |
+| `go` | write `~/go/pkg/mod`, the Go build cache (`~/.cache/go-build` on Linux, `~/Library/Caches/go-build` on macOS) | `proxy.golang.org`, `sum.golang.org` |
+
+Toolchain presets never grant writes to persistence paths (`~/.cargo/bin`, `~/go/bin`), so `cargo install`/`go install` still fail inside a session by design (POL).
+
+## Decisions & Alternatives
+
+| Decision | Chosen | Alternatives Considered | Rationale |
+|----------|--------|------------------------|-----------|
+| Pre-spawn failure exit code | 125 | 1; distinct codes per failure class | 125 is the `env`/`docker run` convention for "the wrapper failed", and the agent's own codes stay unambiguous for 1–124. The class is in stderr and `session.abort`. |
+| Post-spawn airlock failures | Keep the agent's exit code; report in summary and index | Override with a failure code | Replacing an agent's exit code breaks scripts and `make` for a condition the developer can check with `verify`. |
+| Notices after spawn (interactive) | Deferred to the session-end summary | Print immediately | Writing to stderr under a full-screen agent corrupts its display. |
+| `--preset` with an existing `airlock.toml` | Error | Merge as extra `extends` | A flag must not widen a reviewed policy. |
+| Nested `run` | Refuse with 125 | Exec the command directly | Clear failure; the outer sandbox already applies. |
+| `secret set` for catalog names | Also writes the user-layer binding | Leave config to the user | One command takes a token from the shell to the Keychain. |
+| Missing agent state files | Preset `ensure_files` created before resolution | Grant the home dir; document "run once outside" | Narrow, compiled-in only, and keeps POL-PATH-007's rule intact. |
+| Environment variables | None configure airlock's security | `AIRLOCK_UNSAFE`, `AIRLOCK_PRESET` | Agent-influenced inputs must not change protection. |
+
+## Open Questions & Future Decisions
+
+### Decisions for this batch (see TODO)
+C1 exit 125; C2 deferred notices; C4 `secret set` binding; C5 ensure-files; C9 nested refusal.
+
+### Cascade needed (pending approval, decision C3)
+Settings that locked LLDs already reference but POL's schema doesn't define, so POL-FILE-001 would reject them:
+1. AUD: retention limits and `internal_domains` (user config).
+2. PROC: shutdown grace period (user config, 0–30 s).
+3. LNX/MAC: opting in to `/dev/shm` / POSIX shared memory. On Linux it is a path grant; on macOS it is `ipc-posix-shm*`, which has no path, so it needs a key.
+4. LNX/MAC Open Q1: the user-layer switch for new ptys (`/dev/pts`), once REL has measured breakage.
+
+Proposal: a user-layer `[session]` table (`shutdown_grace`), a user-layer `[audit]` table (`retention_days`, `retention_sessions`, `retention_max_bytes`, `internal_domains`), and a policy key `[ipc] posix_shm = true` (trusted layers only).
+
+Two smaller cascades:
+- PROC-SPAWN-009 gains the CLI as a contributor (`AIRLOCK_SESSION`).
+- CRED-WARN-001/002/003/004, EGR-GIT-002/003 and GATE-GRD-008 say "print". They become "emit a notice" to the CLI notice sink (C2).
+
+### Gated checks before Phase 5 tests (TODO)
+- Each agent preset's exact files and hosts.
+- Whether Claude Code writes `~/.claude.json` in place or via a sibling temp file and rename. A file grant can't cover creating a sibling in `~`; if it renames, the preset needs another approach.
+- Whether Claude Code accepts `{}` as an initial `~/.claude.json`.
+
+### Deferred
+1. `airlock run --profile <name>` (named user-defined session profiles).
+2. A TUI for `sessions`/`replay`.
+3. Windows (v0.2+).
+
+## References
+
+- HLD: Goals 1, 5, 7; Components; Launch requirements
+- POL: providers, preset hint, review, persist procedure, `policy explain`
+- PROC: spawn, exit status, terminal restore, `AIRLOCK_SESSION` assembly
+- EGR: trust commands; GATE: overlay, guard review; CRED: catalog, `secret`, warnings
+- AUD: `session.abort`, ids, replay/verify/export
+- LNX/MAC: detection and unsafe mode report
+- REL: compatibility matrix, code signing (Keychain ACL), benchmark
