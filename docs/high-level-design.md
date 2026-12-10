@@ -1,7 +1,5 @@
 # High-Level Design: airlock
 
-> Bootstrap state: Problem, Target Users, Goals, Non-Goals and Success Metrics are filled from the product brief. System Design and Key Design Decisions are intentionally left open until the Phase 1 trade-off sketch is reviewed (see `docs/TODO.md`).
-
 ## Problem
 
 Developers now run autonomous AI coding agents (`claude`, `codex`, `cursor-agent`, custom Python/Node MCP scripts) directly on their work laptops with the developer's full ambient authority: every file in `$HOME`, SSH keys, cloud credentials, browser profiles, password stores, and unrestricted outbound network. One prompt injection (a poisoned README, issue, web page, or MCP tool response) can turn the agent into an exfiltration or destruction tool.
@@ -80,18 +78,89 @@ airlock does **not** defend against:
 
 ## System Design
 
-*(not yet specified — pending Phase 1 trade-off sketch.)*
+One `airlock` process per session acts as **supervisor**. It loads policy, prepares the sandbox, spawns the agent, and stays outside the sandbox. It runs the egress proxy, the credential broker, the gating/approval logic, the process tracker, and the audit writer. The agent and every descendant run inside an unprivileged, kernel-enforced sandbox that the supervisor configured before `exec`. The sandbox is inherited by all children and cannot be dropped.
+
+```mermaid
+flowchart LR
+    subgraph Host["Developer session (same uid, no root)"]
+        subgraph SB["Sandbox (Landlock + seccomp on Linux / Seatbelt on macOS)"]
+            A["agent (claude / codex / MCP script)"] --> C["children: LSPs, dev servers, build workers"]
+        end
+        subgraph SUP["airlock supervisor (outside sandbox)"]
+            PP["PolicyProvider"] --> PE["Policy engine"]
+            PE --> PX["Egress proxy + DNS resolver"]
+            PE --> GT["Action gating + break-glass prompt"]
+            CB["Credential broker"] --> PX
+            PT["Process tracker"]
+            CS["connect() supervisor (Linux seccomp notify)"]
+            AU["Audit writer"] --> AS["AuditSink"]
+        end
+        SB -- "HTTP(S)_PROXY on loopback" --> PX
+        SB -. "every connect() (Linux)" .-> CS
+        PX --> GT
+        PX & GT & CS & CB & PT --> AU
+    end
+    PX -- "allowed egress only" --> NET["Internet"]
+```
+
+### Components
+
+| Component | Responsibility |
+|---|---|
+| **CLI** | `run`, `init` (environment detection and presets), `replay`, `export`, `trust install/uninstall`. Thin layer over `sandbox-core`. |
+| **`sandbox-core`** | Policy model, `PolicyProvider` and `AuditSink` traits with local-file defaults, audit event types, and platform-neutral sandbox spec. |
+| **Linux sandbox** | Landlock FS allowlist, a seccomp-bpf filter, a seccomp user-notification `connect()` supervisor, and a subreaper. |
+| **macOS sandbox** | A Seatbelt profile generated from policy and applied in-process via `sandbox_init`. kqueue/libproc process tracking. |
+| **Egress proxy** | HTTP CONNECT/forward proxy on loopback. It resolves DNS itself, enforces the domain allowlist, and uses selective TLS interception with a per-session CA. |
+| **Credential broker** | Strips real secrets from the agent's environment, hands out placeholders, and substitutes real values only on intercepted requests to the bound destination. |
+| **Action gating** | Classifies intercepted requests (and later other actions) as read, write, or destructive. Pauses unapproved actions for break-glass approve-once, allowlist, or deny. |
+| **Process tracker** | Keeps a full descendant set and the ports the session opened. Terminates the whole tree on exit. |
+| **Audit** | Tamper-evident per-session event log; offline `replay` and redacted `export`. |
+
+### Egress and trust model (both OSes)
+
+- The agent is given `HTTP_PROXY`/`HTTPS_PROXY`/`ALL_PROXY` pointing at the supervisor's loopback proxy. The kernel layer makes the proxy the **only** reachable external destination.
+- **DNS**: the proxy resolves hostnames itself. The agent has no reachable resolver, and UDP plus direct DNS are blocked.
+- **Selective interception**: allowed domains that need no secret injection or action gating are tunneled opaquely (decided by CONNECT host and port). Only domains with a credential binding or gating rule are TLS-intercepted with the per-session CA.
+- **Runtime trust**: the per-session CA is exported via `SSL_CERT_FILE`, `NODE_EXTRA_CA_CERTS`, `REQUESTS_CA_BUNDLE`, `PIP_CERT`, `GIT_SSL_CAINFO`, `CARGO_HTTP_CAINFO`, and `CURL_CA_BUNDLE`, all inherited by children.
+- **macOS Keychain-only clients**: Go (1.18+) and Rust `native-certs` clients read only the Keychain. Opt-in `airlock trust install` adds the airlock CA to the user's login keychain via `security add-trusted-cert` (one native prompt), and `airlock trust uninstall` removes it. Until then, those clients fail TLS on intercepted (secret-bearing or gated) domains, while opaque pass-through domains work. This is documented.
+- **Git over SSH** is unsupported in v1. `~/.ssh` stays denied. airlock injects `GIT_CONFIG_COUNT`/`GIT_CONFIG_KEY_n`/`GIT_CONFIG_VALUE_n` (git ≥2.31) with `url."https://<host>/".insteadOf` rewrites for `git@<host>:` and `ssh://git@<host>/` forms. Git then goes over HTTPS through the proxy, where the bound token (e.g. `GITHUB_TOKEN`) is injected.
+
+### Linux containment (kernel ≥ 5.13)
+
+- **Filesystem**: Landlock allowlist covering the project directory, required toolchain paths, and a per-session temp directory. Everything else, including credential directories, is unreachable. Landlock cannot express a deny inside an allowed tree, so policy is allow-list only.
+- **Syscalls**: a seccomp-bpf filter denies raw and packet sockets, UDP sockets, `ptrace`, and namespace creation (`unshare`/`setns`/`clone` with `CLONE_NEW*`).
+- **Connect supervision**: every `connect()` raises a seccomp user notification. The supervisor duplicates the socket with `pidfd_getfd`, reads the destination address once, decides, and performs the `connect()` itself. This avoids the TOCTOU race of "check, then continue". Allowed destinations are: the proxy, loopback ports the session itself bound (dev servers, LSPs), and allowlisted Unix sockets. Everything else is denied, including `docker.sock`, `ssh-agent`, and D-Bus.
+- **Processes**: the supervisor sets `PR_SET_CHILD_SUBREAPER`, so orphans re-parent to airlock. The agent gets `PR_SET_PDEATHSIG`. On exit, SIGTERM is sent to the full descendant set, then SIGKILL after a grace period. `cgroup.kill` is also used when a delegated cgroup v2 is available.
+- **Older kernels** (no Landlock, or no seccomp user-notify / `pidfd_getfd`) fail closed: airlock refuses to run, with an error naming the requirement (`Linux ≥ 5.13`). The explicit opt-in `--unsafe-no-fs-sandbox` runs anyway and prints a loud stderr banner. This exists so RHEL 8-class hosts can exercise the proxy and credential broker. With the flag, each unavailable kernel layer is skipped, and the banner names exactly which protections are off.
+
+### macOS containment (Apple Silicon + Intel)
+
+- **Sandbox**: a Seatbelt (SBPL) profile is generated from policy and applied in-process via `sandbox_init` before `exec`. It is inherited by all descendants. File rules use `subpath` allowlists with explicit credential-directory denies. `network-outbound` is allowed only to `localhost:<proxy-port>`, session-owned loopback ports, and allowlisted Unix-socket paths.
+- **Processes**: the agent is placed in a new session and process group. The tracker follows forks via kqueue `EVFILT_PROC` (`NOTE_FORK`/`NOTE_EXIT`) and `libproc` child enumeration, then terminates the tree on exit. Without Endpoint Security entitlements this is **best-effort**: a `setsid()` + double-fork that wins the race against tracking can escape to launchd. A **port-sweep fallback** covers that case. The tracker records every listening port opened by session processes. At exit, it kills any process still holding one of those ports.
 
 ## Key Design Decisions
 
-*(not yet specified — pending Phase 1 trade-off sketch.)*
+### Decided
 
-Locked decisions:
-- **Language: Rust.** Required by `cargo install` distribution; also fits the static-binary, sub-ms startup, and memory bars.
-- **Names:** binary `airlock` (`airlock run -- <cmd>`). Crate `airlock`, falling back to `airlock-cli` with `[[bin]] name = "airlock"` if squatted on crates.io.
-- **Extension traits:** `PolicyProvider` and `AuditSink` live in `sandbox-core` with local-file defaults (see Approach §5).
+- **Language: Rust.** Required by `cargo install` distribution, and it fits the static-binary, sub-ms startup, and memory bars.
+- **Names:** binary `airlock` (`airlock run -- <cmd>`). Crate `airlock`, or `airlock-cli` with `[[bin]] name = "airlock"` if squatted on crates.io.
+- **Extension traits:** `PolicyProvider` and `AuditSink` live in `sandbox-core`, with local-file defaults (see Approach §5).
+- **Containment = unprivileged kernel features only (Option A).** Landlock + seccomp (with user-notification connect supervision) on Linux; Seatbelt on macOS. No namespaces, VMs, root, or daemons.
+  - *Rejected: namespaces-first (bubblewrap-style).* It is the strongest Linux isolation, but unprivileged user namespaces are blocked on Ubuntu ≥23.10 (AppArmor), on hardened RHEL, and in most container CI. That would force a fallback, meaning two security code paths, and namespace setup cost risks the 1.5 ms budget. It may return in v0.2 as an optional Linux hardening tier.
+  - *Rejected: microVM (Virtualization.framework / KVM).* Its startup is 100× over budget, it needs a guest image (no single binary), host toolchains are unavailable, and it needs entitlements and `/dev/kvm`. It is kept only as a `make bench` comparison baseline.
+- **Explicit proxy plus kernel-enforced "proxy is the only exit"**, rather than transparent packet redirection. Transparent redirection needs root (pf, iptables) or a NetworkExtension (admin approval and Apple entitlements).
+- **Selective TLS interception.** Only secret-bearing or gated domains are intercepted. This keeps toolchain TLS breakage and per-request latency confined to the domains that need inspection.
+- **macOS trust**: opt-in `airlock trust install` / `uninstall` for Keychain-only clients. Without it, those clients fail only on intercepted domains, and this is documented.
+- **Git over SSH out of scope for v1.** SSH remotes are rewritten to HTTPS via `GIT_CONFIG_*`, and the token is injected at the proxy. No SSH-agent mediation.
+- **Old Linux kernels fail closed**, with a loud `--unsafe-no-fs-sandbox` escape hatch.
+- **macOS process cleanup is best-effort**, using kqueue + libproc plus a port sweep. Endpoint Security is not used.
 
-Constraints the open decisions must satisfy: single static binary, macOS+Linux parity, fail-closed, sub-1.5 ms startup, no root or daemon.
+### Open (to resolve in Phase 2 LLDs)
+
+- **Terminal ownership for break-glass prompts.** TUI agents (`claude`, `codex`) own the terminal, so printing a prompt into it would corrupt their display. The recommendation is that airlock relays the agent through a pty it owns, so it can pause output and overlay the prompt. The alternative is approvals from a second terminal (`airlock approve`) plus an OS notification.
+- **Tamper-evidence mechanism** for audit logs (hash chain vs. per-session signing key).
+- **Verify in Phase 2:** Landlock coverage of path-based Unix-socket `connect()` (otherwise the connect supervisor alone enforces it), the cost of compiling a Seatbelt profile against the startup budget, and seccomp-notify overhead per `connect()`.
 
 ## Success Metrics
 
