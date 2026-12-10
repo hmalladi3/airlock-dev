@@ -70,6 +70,8 @@ Terms used throughout:
 - [ ] **CRED-CHK-001**: The system shall run the foreign-credential check on each intercepted request before GATE evaluates it.
 - [ ] **CRED-CHK-002**: If a request to an auth-guarded host has an auth-carrying field whose value does not contain the placeholder of a credential bound to that host, then the system shall deny it with `403` reason `foreign_credential`, record `cred.withheld` with that reason, and notify GATE.
 - [ ] **CRED-CHK-003**: When a request to a host that is not auth-guarded contains an active credential's placeholder in a header, the URL, or a buffered body, the system shall forward it without substitution, record `cred.withheld` with reason `destination_mismatch`, and notify GATE.
+- [ ] **CRED-CHK-004**: The `403` body of a `foreign_credential` denial shall name the credential bound to the host and its source, and state how to use a different credential. When the host is `api.anthropic.com` and the bound credential is the `anthropic` catalog entry, the body shall state that `ANTHROPIC_API_KEY` is bound so subscription OAuth was blocked, and that unsetting `ANTHROPIC_API_KEY`, or running `claude setup-token` then `airlock secret set claude-oauth`, restores subscription use.
+- [ ] **CRED-CHK-005**: The system shall report every host with `foreign_credential` denials, and the hint from CRED-CHK-004, to the CLI's session-end summary.
 
 ## Substitution and Injection
 

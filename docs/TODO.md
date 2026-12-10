@@ -2,7 +2,7 @@
 
 ## In progress
 
-- Phase 3 Batch 3: EGR/CRED/GATE LLDs rewritten with B3-1…B3-8 and the probe fix list; EARS specs written (EGR 80, CRED 48, GATE 71); POL/AUD/PROC/HLD cascaded — awaiting review before the Phase 4 edge audit
+- Phase 2 Batch 4: drafting CLI and REL LLDs
 
 ## Up next
 
@@ -10,7 +10,6 @@
 
 - **Gate before Phase 5 Linux tests:** Linux empirical tests (need 5.15 + 6.x VMs): `open(O_RDONLY|O_TRUNC)` truncation under Landlock ABI<3; stacked seccomp `NEW_LISTENER` + `CONTINUE` bypass; `CONFIG_PROC_CHILDREN` availability on Ubuntu/Debian/RHEL/Fedora/Arch
 
-- Phase 4 edge audit for Batch 3, then Batch 4 (CLI, REL)
 - **Open obligations for Batch 4** (consumer LLD/spec must implement and cite):
   - POL-PROV-005 → CLI: detect preset hint from the wrapped command when no `airlock.toml` exists
   - D8 → CLI: own the "interactive" term (stdin && stdout TTY && !--non-interactive)
@@ -24,9 +23,10 @@
 
 ## Waiting on the user
 
-- Review Batch 3 (EGR, CRED, GATE LLDs + specs; POL/AUD/PROC/HLD cascades). Flagged for confirmation: `100.64.0.0/10` (CGNAT/Tailscale) classed as private (exact-host only) rather than blocked; built-in `package-publish` prompt rule; foreign-credential denial on `api.anthropic.com` when an Anthropic key is bound
 
 ## Done
+
+- 2026-12-10: Batch 3 (EGR, CRED, GATE) and its POL/AUD/PROC cascades approved and locked; CGNAT-as-private, `package-publish` rule and Anthropic foreign-credential deny confirmed; CRED-CHK-004/005 added (Anthropic subscription hint in the 403 body and the session-end summary)
 
 - 2026-12-10: Batch 3 decisions B3-1…B3-8 approved with the full EGR/CRED/GATE fix list; Batch 1–2 obligations for EGR (D1, LNX-NET-001, PROC-STOP-002, AUD-FAIL-003), CRED (D2, AUD-SCRUB-003, AUD-FAIL-003) and GATE (D7, PROC-PTY-003, POL-PERSIST-002, AUD-FAIL-003) satisfied in the rewritten LLDs/specs
 

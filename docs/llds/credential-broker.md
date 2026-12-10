@@ -151,6 +151,12 @@ A host is **auth-guarded** when it matches an active credential's destination, o
 
 On an auth-guarded host, each auth-carrying field must carry a placeholder of a credential bound to that host. Any field without one, including a placeholder of a credential bound elsewhere, is **foreign**. A request with a foreign field is denied with `403` (`foreign_credential`), recorded as `cred.withheld` with reason `foreign_credential`, and GATE is told so it can surface the event. A request with no auth-carrying fields passes `check`.
 
+**Explaining the denial.** The agent may hide a `403` body, so the explanation goes two places:
+- **The `403` body** names the bound credential, its source, and what to do.
+- **The session-end summary** (CLI) lists every host that had foreign-credential denials, with the same hint.
+
+The common case gets specific text. When `api.anthropic.com` is bound by the `anthropic` catalog entry (`ANTHROPIC_API_KEY`), the hint reads: `ANTHROPIC_API_KEY is bound in your environment, so subscription OAuth auth was blocked. Unset ANTHROPIC_API_KEY to use your Claude subscription, or run: claude setup-token && airlock secret set claude-oauth`.
+
 On other hosts, a placeholder in any field, header, URL or buffered body is left as is. It is forwarded unchanged, which is harmless, and recorded as `cred.withheld` with reason `destination_mismatch`, the signature of a prompt-injected exfiltration attempt. GATE is told.
 
 `Cookie` headers are not treated as auth-carrying (documented residual).
