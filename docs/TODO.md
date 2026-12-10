@@ -2,7 +2,7 @@
 
 ## In progress
 
-- Gated empirical checks done except four client checks that need a token, an interactive session or cursor-agent; awaiting go-ahead for Phase 5 (tests first)
+- Phase 5, POL + AUD: failing tests written (300 tests plus 2 `#[ignore]` perf tests, covering all 159 POL/AUD spec IDs) against `todo!()` stubs in `crates/sandbox-core`; every test fails at a stub. Awaiting review before implementing the code to make them pass
 
 ## Up next
 
@@ -18,6 +18,7 @@
   - GATE → CLI: `airlock guard review <session>`
   - LNX/MAC Open Q1 → REL: measure new-pty (pexpect/node-pty) breakage; decide user-layer `/dev/pts` switch
   - REL: compatibility matrix entries for proxy-ignoring clients (Node < 22.21 raw `http`, JVM), Keychain-only clients on intercepted hosts, ECH fallback
+- **README/REL positioning (locked 2026-12-10, not yet written into `release.md`):** quote measured macOS Seatbelt timings (compile 3.7–5.6 ms, cached apply 14–23 µs, start-up target < 1.5 ms); stack auto-detection belongs only to `airlock init`, while `airlock run` detects only the agent command; OSS v1 claims stay limited to the `PolicyProvider`/`AuditSink` traits; publish no external comparison numbers about nono unless they are verified at release time
 - **Pre-launch checklist — blocks only the first public tagged release (REL-SIGN-001/004), not Phase 5–7 work, which uses ad-hoc signing (REL-SIGN-006):**
   - claim the `airlock-sh` GitHub organization and create `airlock-sh/airlock` and `airlock-sh/homebrew-tap`
   - enroll `airlock-sh` in the Apple Developer Program ($99/yr) for Developer ID signing + notarization
@@ -28,7 +29,12 @@
 
 ## Waiting on the user
 
+- Review the POL/AUD test suite (exhaustive list in the session report), then approve implementation
+- Spec ambiguities found while writing tests (each test currently assumes the reading in brackets): session.end `counts` count events, not written records [events]; export pseudonyms `host-N`/`ip-N` numbered per export vs "random salt" [stable within an export, numbering unspecified]; percent-encoded secret forms [uppercase and lowercase hex, RFC 3986 unreserved left raw]; argv secret-name rule [case-insensitive substring, so `--author` matches `auth`]; coalescing [runs of ≥2 identical denials within 1 s collapse to one `audit.coalesced`; a run of 1 stays plain]
+
 ## Done
+
+- 2026-12-10: Phase 5 started: Cargo workspace + `sandbox-core` API stubs; POL and AUD failing test suites written and checked to fail only at `todo!()`
 
 - 2026-12-10: Linux kernel checks run in Lima (5.15, 6.8); results recorded in LNX and PROC LLDs; no spec changes
 
