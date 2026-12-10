@@ -101,7 +101,7 @@ Terms used throughout:
 
 ## Exposure Warnings
 
-- [ ] **CRED-WARN-001**: On macOS, for each active `env:` credential, the system shall print a warning naming the variable, stating that sandboxed processes can read the launching shell's environment, and naming `airlock secret set <name>`.
-- [ ] **CRED-WARN-002**: On macOS, after resolving a `file:` or `os-store:` credential, the system shall check the environment of each of airlock's ancestor processes up to launchd for the real value, and print a warning naming the process if found.
-- [ ] **CRED-WARN-003**: When the resolved policy grants read access to an existing `~/.claude/.credentials.json` or `~/.codex/auth.json`, the system shall print a warning that the agent can read its own login token and that airlock does not protect it in v1.
-- [ ] **CRED-WARN-004**: The system shall print each exposure warning at most once per session, after spawning the agent, and record it in `sandbox.applied` with credential names and file paths only. It shall not print a warning whose `[warnings]` flag (`env_credential`, `ancestor_env`, `agent_credential_files`) is `false`.
+- [ ] **CRED-WARN-001**: On macOS, for each active `env:` credential, the system shall emit a warning notice to the CLI (CLI-OUT-002) naming the variable, stating that sandboxed processes can read the launching shell's environment, and naming `airlock secret set <name>`.
+- [ ] **CRED-WARN-002**: On macOS, after resolving a `file:` or `os-store:` credential, the system shall check the environment of each of airlock's ancestor processes up to launchd for the real value, and emit a warning notice to the CLI naming the process if found.
+- [ ] **CRED-WARN-003**: When the resolved policy grants read access to an existing `~/.claude/.credentials.json` or `~/.codex/auth.json`, the system shall emit a warning notice to the CLI that the agent can read its own login token and that airlock does not protect it in v1.
+- [ ] **CRED-WARN-004**: The system shall emit each exposure warning at most once per session, after spawning the agent, and record it in `sandbox.applied` with credential names and file paths only. It shall not emit a warning whose `[warnings]` flag (`env_credential`, `ancestor_env`, `agent_credential_files`) is `false`.

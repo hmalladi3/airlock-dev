@@ -42,8 +42,8 @@ Terms used throughout:
 - [ ] **POL-FILE-005**: The system shall reject duplicates within a single layer: a repeated path in the same filesystem list, a repeated domain pattern, a repeated loopback port, a repeated unix-socket path, a repeated `[[credentials]]` `name`, or a repeated `[[gate]]` `id`.
 - [ ] **POL-FILE-006**: If any policy file fails to parse or validate, then the system shall report the file path, line, column, and the violated rule, and shall abort session start.
 - [ ] **POL-FILE-007**: Compiled-in presets shall contain neither `extends` nor `[[credentials]]`.
-- [ ] **POL-FILE-008**: The system shall accept `[warnings]` and `[gating] prompt_timeout` only in the user layer, and `[env]` only in the user and managed layers. It shall reject them in any other layer.
-- [ ] **POL-FILE-009**: The system shall require `[gating] prompt_timeout` to be an integer from 10 to 600, `[gating] git_hosts` entries to be exact hostnames, and `network.unknown` to be `"prompt"` or `"deny"`.
+- [ ] **POL-FILE-008**: The system shall accept `[warnings]`, `[session]`, `[audit]` and `[gating] prompt_timeout` only in the user layer, `[env]` only in the user and managed layers, and `[ipc]` in every layer except the project layer. It shall reject them in any other layer.
+- [ ] **POL-FILE-009**: The system shall require `[gating] prompt_timeout` to be an integer from 10 to 600, `[gating] git_hosts` entries to be exact hostnames, `network.unknown` to be `"prompt"` or `"deny"`, `[session] shutdown_grace` to be an integer from 0 to 30, `[audit] retention_days` to be at least 7, `[audit] retention_sessions` to be at least 20, `[audit] internal_domains` entries to follow the domain grammar, and `[ipc] posix_shm` to be a boolean.
 
 ## Path Grammar
 
@@ -81,6 +81,7 @@ Terms used throughout:
 - [ ] **POL-MERGE-008**: The resolved policy shall not change during a session. Changes to any policy source made while a session runs shall not affect that session.
 - [ ] **POL-MERGE-009**: The system shall merge `[gating] git_hosts`, `[gating] protected_refs`, `[guard] review_paths` and `[env] pass` as the union across the layers that may declare them.
 - [ ] **POL-MERGE-010**: The system shall resolve `network.unknown` to `"deny"` if any layer sets `"deny"`, and to `"prompt"` otherwise.
+- [ ] **POL-MERGE-011**: The system shall resolve `[ipc] posix_shm` to `true` if any layer sets it to `true`, and to `false` otherwise.
 
 ## Protected and Persistence Paths
 
@@ -115,7 +116,7 @@ Terms used throughout:
 - [ ] **POL-PROJ-005**: When the project layer lists a preset in `extends`, the system shall load that preset's contents with the trusted class of the preset layer.
 - [ ] **POL-PROJ-006**: The system shall reject a project-layer `network.loopback_ports` entry that is on the sensitive-service list: 22, 25, 111, 135, 139, 445, 631, 1433, 1521, 2375, 2376, 2379, 2380, 3306, 5432, 5672, 5984, 6379, 6443, 7474, 7687, 8086, 8200, 8500, 9042, 9092, 9200, 9300, 10250, 11211, 11434, 15672, 27017.
 - [ ] **POL-PROJ-007**: The system shall reject `network.unknown = "prompt"` in the project layer.
-- [ ] **POL-PROJ-008**: The system shall reject `[env]`, `[warnings]`, `[gating] prompt_timeout` and `[gating] git_hosts` in the project layer.
+- [ ] **POL-PROJ-008**: The system shall reject `[env]`, `[warnings]`, `[session]`, `[audit]`, `[ipc]`, `[gating] prompt_timeout` and `[gating] git_hosts` in the project layer.
 
 ## Signed Managed Policy
 
@@ -124,7 +125,7 @@ Terms used throughout:
 - [ ] **POL-MGD-003**: If a configured managed bundle or its signature is missing, or the signature is invalid, then the system shall abort session start.
 - [ ] **POL-MGD-004**: The system shall require a top-level `bundle_version` (u64) in a managed bundle. It shall reject a bundle whose `bundle_version` is lower than the highest version recorded in the state dir for the same public key. After a successful load it shall record the accepted version as the new highest.
 - [ ] **POL-MGD-005**: The system shall reject a managed bundle path located inside `{project}`, inside `{tmp}`, or inside any path the resolved policy grants for writing.
-- [ ] **POL-MGD-006**: The system shall accept only `bundle_version`, `version`, `extends`, `[filesystem]`, `[network]`, `[[credentials]]`, `[[gate]]`, `[gating]` (`git_hosts` and `protected_refs` only), `[guard]` and `[env]` at the top level of a managed bundle.
+- [ ] **POL-MGD-006**: The system shall accept only `bundle_version`, `version`, `extends`, `[filesystem]`, `[network]`, `[[credentials]]`, `[[gate]]`, `[gating]` (`git_hosts` and `protected_refs` only), `[guard]`, `[env]` and `[ipc]` at the top level of a managed bundle.
 
 ## Persisting Policy Writes
 

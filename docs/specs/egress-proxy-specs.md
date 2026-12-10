@@ -117,7 +117,7 @@ Terms used throughout:
 
 - [ ] **EGR-TRUST-001**: The system shall maintain in the trust dir `bundle.pem` (inherited CA certificates, platform roots, airlock CA), `extra.pem` (inherited CA certificates, airlock CA) and `airlock-ca.pem` (airlock CA), each containing only certificates.
 - [ ] **EGR-TRUST-002**: The system shall write each trust file to a temp file in the trust dir created exclusively without following symlinks, with mode `0644`, `fsync` it, and rename it into place.
-- [ ] **EGR-TRUST-003**: The system shall collect inherited CA certificates from files named by the inherited `SSL_CERT_FILE`, `NODE_EXTRA_CA_CERTS`, `REQUESTS_CA_BUNDLE`, `CURL_CA_BUNDLE`, `PIP_CERT`, `GIT_SSL_CAINFO`, `CARGO_HTTP_CAINFO` and `AWS_CA_BUNDLE`, and from `*.pem`, `*.crt` and `*.0` files in the inherited `SSL_CERT_DIR`. It shall read at most 4 MiB per file, skip non-certificate PEM blocks, and print one warning per unreadable or oversized file.
+- [ ] **EGR-TRUST-003**: The system shall collect inherited CA certificates from files named by the inherited `SSL_CERT_FILE`, `NODE_EXTRA_CA_CERTS`, `REQUESTS_CA_BUNDLE`, `CURL_CA_BUNDLE`, `PIP_CERT`, `GIT_SSL_CAINFO`, `CARGO_HTTP_CAINFO` and `AWS_CA_BUNDLE`, and from `*.pem`, `*.crt` and `*.0` files in the inherited `SSL_CERT_DIR`. It shall read at most 4 MiB per file, skip non-certificate PEM blocks, and emit one warning notice to the CLI (CLI-OUT-002) per unreadable or oversized file.
 - [ ] **EGR-TRUST-004**: On Linux, the system shall take platform roots from the first existing of `/etc/ssl/certs/ca-certificates.crt`, `/etc/pki/tls/certs/ca-bundle.crt`, `/etc/ssl/ca-bundle.pem` and `/etc/ssl/cert.pem`. On macOS, it shall take the System Roots anchors plus admin- and user-domain certificates whose trust settings make them trusted roots for SSL, and exclude certificates marked distrusted.
 - [ ] **EGR-TRUST-005**: The system shall remove duplicate certificates by hash, and order bundle contents as inherited, platform, airlock CA.
 - [ ] **EGR-TRUST-006**: At session start, the system shall compare a cache key (path, size, mtime and inode of every inherited CA source and the Linux system bundle; the airlock CA fingerprint; on macOS, a 24 h age limit) with the key stored in the trust dir:
@@ -144,8 +144,8 @@ Terms used throughout:
 ## Git over SSH
 
 - [ ] **EGR-GIT-001**: For each exact hostname in `network.allow`, the system shall add `GIT_CONFIG` entries mapping `git@<host>:` and `ssh://git@<host>/` to `https://<host>/` through both `url.<base>.insteadOf` and `url.<base>.pushInsteadOf`.
-- [ ] **EGR-GIT-002**: When git is first needed and its version is below 2.31, the system shall print one warning that SSH remotes won't be rewritten.
-- [ ] **EGR-GIT-003**: After spawning the agent, the system shall parse the user's global git config and the project's git config without executing anything, and print one warning per `insteadOf` or `pushInsteadOf` rule that rewrites an allowed host's HTTPS URL into an SSH form, naming the file and key.
+- [ ] **EGR-GIT-002**: When git is first needed and its version is below 2.31, the system shall emit one warning notice to the CLI that SSH remotes won't be rewritten.
+- [ ] **EGR-GIT-003**: After spawning the agent, the system shall parse the user's global git config and the project's git config without executing anything, and emit one warning notice to the CLI per `insteadOf` or `pushInsteadOf` rule that rewrites an allowed host's HTTPS URL into an SSH form, naming the file and key.
 
 ## Performance
 

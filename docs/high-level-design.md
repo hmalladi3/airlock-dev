@@ -48,7 +48,7 @@ A single self-contained static binary wraps any agent with a one-word prefix (`a
 
 ### Launch and legal requirements
 
-- Apache-2.0 license, a CLA bot configured before the first external PR, `SECURITY.md` from day 1, and a standalone GitHub org with zero employer contamination.
+- Apache-2.0 license, a CLA bot configured before the first external PR, `SECURITY.md` from day 1, and a standalone GitHub org (`airlock-sh`) with zero employer contamination.
 - Install via Homebrew, `cargo install`, and a verified `curl | sh` installer for GitHub Release binaries. Signed cross-platform binaries are built by CI on every version tag.
 - README: a 15 s exploit-and-block demo at the top, a reproducible `make bench` comparison against Docker/VM, a 3-line quickstart (`install → init → run`), and presets for `claude-code`, `codex`, and `cursor-agent`.
 

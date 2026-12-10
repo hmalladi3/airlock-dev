@@ -106,7 +106,7 @@ Terms used throughout:
 - [ ] **AUD-STORE-006**: When pruning, the system shall delete sessions older than 30 days, and then the oldest sessions while the sessions directory exceeds 1 GiB. It shall never delete any of the 20 most recent sessions or any session younger than 7 days.
 - [ ] **AUD-STORE-007**: The system shall determine a session's age for pruning from its ULID timestamp, not from file metadata.
 - [ ] **AUD-STORE-008**: The system shall prune only after the current session's seal is written, while holding the sessions-directory prune lock, and shall skip any session log locked by a running session.
-- [ ] **AUD-STORE-009**: Where the user config sets retention limits, the system shall apply them. It shall never lower the floor below 20 sessions and 7 days.
+- [ ] **AUD-STORE-009**: Where the user config's `[audit]` table sets retention limits (`retention_days`, `retention_sessions`, `retention_max_bytes`), the system shall apply them. It shall never lower the floor below 20 sessions and 7 days.
 
 ## Replay
 
@@ -136,7 +136,7 @@ Terms used throughout:
   3. the username becomes `<user>`.
 - [ ] **AUD-EXPORT-003**: Where `--redact-hosts` is given, `airlock export` shall replace these with pseudonyms (`host-N`, `ip-N`):
   - hostnames under no public suffix;
-  - hostnames under the user config's `internal_domains`;
+  - hostnames under the user config's `[audit] internal_domains`;
   - RFC 1918, ULA and link-local addresses;
   - unix paths under home.
 

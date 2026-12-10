@@ -17,7 +17,7 @@ Terms used throughout:
 - [ ] **PROC-SPAWN-006**: Before applying the sandbox, the child shall close every file descriptor numbered 3 or higher except the handshake descriptor.
 - [ ] **PROC-SPAWN-007**: On Linux, the child shall set `PR_SET_PDEATHSIG` to `SIGKILL`, and exit immediately if its parent is no longer the supervisor.
 - [ ] **PROC-SPAWN-008**: The child shall `exec` only after the supervisor signals readiness over the handshake. If `exec` fails, the child shall report the errno over the handshake before exiting.
-- [ ] **PROC-SPAWN-009**: The system shall build the agent's environment from the supervisor's environment, minus the variables the credential broker strips, plus the variables contributed by the egress proxy, the credential broker and the platform sandbox.
+- [ ] **PROC-SPAWN-009**: The system shall build the agent's environment from the supervisor's environment, minus the variables the credential broker strips, plus the variables contributed by the egress proxy, the credential broker, the platform sandbox, and the CLI (`AIRLOCK_SESSION`).
 - [ ] **PROC-SPAWN-010**: After building the agent's environment, the supervisor shall overwrite its own initial environment strings in memory.
 - [ ] **PROC-SPAWN-011**: On Linux, the supervisor shall set `PR_SET_CHILD_SUBREAPER` before forking the agent.
 
@@ -57,7 +57,7 @@ Terms used throughout:
   - stop the egress proxy from accepting new connections;
   - have the connect supervisor deny new connects;
   - stop forwarding agent output to the developer's terminal.
-- [ ] **PROC-STOP-003**: During shutdown, the system shall send `SIGTERM` to the agent's process group and to every tracked session descendant, then wait up to the grace period while reaping. The grace period defaults to 2 s and is configurable in user config from 0 to 30 s.
+- [ ] **PROC-STOP-003**: During shutdown, the system shall send `SIGTERM` to the agent's process group and to every tracked session descendant, then wait up to the grace period while reaping. The grace period defaults to 2 s and is configurable from 0 to 30 s with the user config's `[session] shutdown_grace`.
 - [ ] **PROC-STOP-004**: After the grace period, the system shall send `SIGKILL` to every remaining session descendant. On Linux it shall re-enumerate and repeat until none remain, up to 50 rounds.
 - [ ] **PROC-STOP-005**: On Linux, before each shutdown signal, the system shall open a pidfd for the target, verify through it that the process is still a session descendant, and deliver the signal with `pidfd_send_signal`.
 - [ ] **PROC-STOP-006**: On macOS, immediately before each shutdown signal, the system shall verify that the target's start time matches the tracked value, or that the target is slot-marked.

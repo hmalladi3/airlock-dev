@@ -35,7 +35,7 @@ Terms used throughout:
 - [ ] **MAC-BASE-008**: The profile shall allow `system-socket`.
 - [ ] **MAC-BASE-009**: The profile shall allow `sysctl-read` only for the names and prefixes in the MAC base sysctl list (LLD § Base operations).
 - [ ] **MAC-BASE-010**: The profile shall allow `user-preference-read` and explicitly deny `user-preference-write`.
-- [ ] **MAC-BASE-011**: The profile shall allow `ipc-posix-sem*`, and allow `ipc-posix-shm*` only where the resolved policy opts in.
+- [ ] **MAC-BASE-011**: The profile shall allow `ipc-posix-sem*`, and allow `ipc-posix-shm*` only where the resolved policy sets `[ipc] posix_shm = true`.
 - [ ] **MAC-BASE-012**: The profile shall allow `mach-lookup` only for these global names: `com.apple.system.opendirectoryd.libinfo`, `com.apple.system.opendirectoryd.membership`, `com.apple.system.notification_center`, `com.apple.system.logger`, `com.apple.logd`, `com.apple.trustd`, `com.apple.trustd.agent`, `com.apple.cfprefsd.daemon`, `com.apple.cfprefsd.agent`, `com.apple.FSEvents` and `com.apple.SystemConfiguration.configd`.
 
 ## Profile: Filesystem

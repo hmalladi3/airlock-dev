@@ -189,7 +189,7 @@ pub trait AuditSink: Send {
   - **Floor:** the newest 20 sessions, and every session younger than 7 days, are never deleted, regardless of size.
   - Ages come from the ULID timestamp, never from file mtime (which the agent could change via `utimes`).
   - Pruning runs after the current session's seal, while holding a directory lock (`<state dir>/sessions/.prune.lock`). It skips any log held by a live session's `flock`.
-  - Limits are configurable in user config. The floor can be raised but not lowered below 20 sessions / 7 days.
+  - Limits are configurable in the user config's `[audit]` table (`retention_days`, `retention_sessions`, `retention_max_bytes`). The floor can be raised but not lowered below 20 sessions / 7 days.
 
 ## Replay, Verify, Export
 
@@ -213,7 +213,7 @@ All three are offline, read-only operations over a log file.
 - **`airlock export <id>`** produces a shareable copy:
   - **Format:** JSONL (default), or a Markdown summary (`--format md`). In Markdown, all record content sits inside fenced code blocks, so links and images from agent-controlled strings never render.
   - **Redaction is on by default.** It is applied in a fixed order, on path and word boundaries only: project root → `{project}`, home → `~`, username → `<user>` (only where it appears as a whole path component or word).
-  - **`--redact-hosts`** replaces internal hosts and addresses with pseudonyms (`host-1`, `ip-1`). Internal means: hosts under no public suffix, hosts under an `internal_domains` list in user config, RFC 1918 / ULA / link-local addresses, and unix paths under home. Pseudonyms use a random salt per export, which is never stored, so they can't be reversed with a dictionary.
+  - **`--redact-hosts`** replaces internal hosts and addresses with pseudonyms (`host-1`, `ip-1`). Internal means: hosts under no public suffix, hosts under the user config's `[audit] internal_domains`, RFC 1918 / ULA / link-local addresses, and unix paths under home. Pseudonyms use a random salt per export, which is never stored, so they can't be reversed with a dictionary.
   - **Second scrub.** Export re-runs the pattern detectors and structural rules. CRED-managed secrets were never written, so no secret redaction set is needed at export time.
   - **Bad sources.** If the source log is broken or unsealed, export refuses unless `--force` is given. With `--force`, the source status appears in the export header and at the top of Markdown output.
   - **Its own chain.** The export gets its own chain, because redaction changes contents. Its header carries the source's final hash and verification status, **for reference**. Redaction is lossy, so verifying an export proves only the export's own integrity, not that it derives from a given source.

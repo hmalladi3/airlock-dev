@@ -57,7 +57,8 @@ supervisor main(), before any thread exists:
 - **Environment.** The agent's environment is the supervisor's environment, minus CRED-stripped variables, plus contributions:
   - EGR: proxy URLs carrying the per-session token, CA variables, `GIT_CONFIG_*`;
   - CRED: placeholders;
-  - LNX/MAC: `TMPDIR`.
+  - LNX/MAC: `TMPDIR`;
+  - CLI: `AIRLOCK_SESSION=<session id>` (nested-session refusal).
 
   PROC assembles it but owns none of the variables. A child that clears its environment loses proxy access, and its direct connections are denied. That is fail-closed, not a bypass.
 
@@ -132,7 +133,7 @@ Triggers:
 Sequence:
 
 1. **Stop new work.** The proxy refuses new connections, the connect supervisor denies new connects, and the pty relay stops forwarding output to the developer's terminal (it drains to `/dev/null`).
-2. **Graceful phase.** `SIGTERM` goes to the agent's process group and to every tracked descendant. airlock waits for the grace period (default 2 s; user config, 0–30 s), reaping as processes exit.
+2. **Graceful phase.** `SIGTERM` goes to the agent's process group and to every tracked descendant. airlock waits for the grace period (default 2 s; user config `[session] shutdown_grace`, 0–30 s), reaping as processes exit.
 3. **Forced phase.** `SIGKILL` goes to every survivor.
    - **Linux:** each kill is sent through `pidfd_open(pid)`. Before sending, airlock re-checks that the pidfd's process still has a session parent chain, then uses `pidfd_send_signal`. It re-enumerates and repeats until no descendants remain, for at most 50 rounds.
    - **macOS:** immediately before each `kill`, airlock re-checks the process's start time (`PROC_PIDTBSDINFO`) and its slot-marker identification.

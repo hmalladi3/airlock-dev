@@ -90,7 +90,7 @@ The supervisor reports the exact lost list to the CLI banner and to `session.sta
 - `/tmp` with other users and host tools;
 - `/dev/shm` with every same-uid app's POSIX shared memory, including browsers.
 
-Presets or user config may add them. **Known consequence:** Python `multiprocessing` primitives that use POSIX semaphores need `/dev/shm`.
+`/tmp` can be added as an ordinary path grant by trusted layers. `/dev/shm` is granted for writing only when the resolved policy sets `[ipc] posix_shm = true` (POL), which the project layer can't set. **Known consequence:** Python `multiprocessing` primitives that use POSIX semaphores need `/dev/shm`.
 
 ### `/proc` exposure
 

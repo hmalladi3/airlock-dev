@@ -55,6 +55,18 @@ airlock version
 - Consumers: POL (project review), PROC (pty relay), GATE (prompts, guard review), CLI (notices, init prompts).
 - When `run` is non-interactive, the startup line says so (`non-interactive: unknown hosts and gated actions are denied`).
 
+## User Settings Read by the CLI
+
+Session settings live in the user config file alongside policy (POL schema), never in the environment:
+
+| Key | Meaning |
+|---|---|
+| `[session] shutdown_grace` | Seconds of PROC's graceful shutdown phase (0–30, default 2). |
+| `[audit] retention_days`, `retention_sessions`, `retention_max_bytes` | AUD retention limits (floor 7 days / 20 sessions). |
+| `[audit] internal_domains` | Extra domains `export --redact-hosts` treats as internal. |
+| `[gating] prompt_timeout` | GATE prompt timeout. |
+| `[warnings] …` | CRED warning switches. |
+
 ## `airlock run`: Session Orchestration
 
 ### Start-up order
@@ -62,7 +74,7 @@ airlock version
 ```
 ── single-threaded ──────────────────────────────────────────────────────────────
 parse args ─▶ nested-session check ─▶ block signals (PROC) ─▶ resolve locations + integrity (POL)
-  ─▶ open audit sinks; buffer session.start (AUD) ─▶ preset hint; ensure-files
+  ─▶ open audit sinks; buffer session.start (AUD) ─▶ preset hint; seed files
   ─▶ resolve policy (POL; may review the project file)
   ─▶ credentials: env capture, strip, own-environment scrub (CRED-ENV-007)
 ── threads may start from here ──────────────────────────────────────────────────
@@ -97,7 +109,7 @@ airlock sets `AIRLOCK_SESSION=<id>` in the agent's environment (PROC-SPAWN-009).
 
 ### Terminal output discipline
 
-Components never write to the terminal directly. They emit **notices** to the CLI's notice sink, and the CLI decides when to print them:
+Components never write to the terminal after start-up begins. They emit **notices** (a severity, a one-line text, an optional fix hint) to the CLI's notice sink, and the CLI decides when to print them:
 
 | When | What | Where |
 |---|---|---|
@@ -194,13 +206,13 @@ The content below is policy data compiled into POL's `BuiltinProvider`. Its exac
 
 | Preset | Filesystem | Network |
 |---|---|---|
-| `claude-code` | write `~/.claude`, `~/.claude.json` (ensure-file, initial content `{}`); read `~/.local/share/claude`, `~/.local/bin/claude`, the npm global prefix | `api.anthropic.com`, `statsig.anthropic.com`, `console.anthropic.com`, `claude.ai` |
+| `claude-code` | write `~/.claude`, `~/.claude.json` (seed file `{}`); read `~/.local/share/claude`, `~/.local/bin/claude`, the npm global prefix | `api.anthropic.com`, `statsig.anthropic.com`, `console.anthropic.com`, `claude.ai` |
 | `codex` | write `~/.codex`; read the codex install dir | `api.openai.com`, `chatgpt.com`, `auth.openai.com` |
 | `cursor-agent` | write `~/.cursor`, read `~/.local/share/cursor-agent` | `api2.cursor.sh`, `api3.cursor.sh`, `repo42.cursor.sh` |
 
 Agent presets never include credentials (POL-FILE-007), and never include telemetry endpoints that aren't needed to work (e.g. error-reporting hosts). An agent that fails without its telemetry host gets it added after REL verification, with a note.
 
-**State files that may not exist yet.** A grant on a missing path is inert for the session (POL-PATH-007), so `~/.claude.json` would be unwritable on Claude Code's first run. Presets may declare **ensure-files**: before resolving policy, `run` and `init` create each declared file if missing, with the preset's declared initial content (e.g. `{}` for JSON), mode `0600`, using `O_CREAT|O_EXCL|O_NOFOLLOW` relative to a home directory handle. Only compiled-in presets can declare them, and only under home, outside protected and persistence paths. (Decision C5.)
+**State files that may not exist yet.** A grant on a missing path is inert for the session (POL-PATH-007), so `~/.claude.json` would be unwritable on Claude Code's first run. Compiled-in presets may declare **`seed_files`**: before resolving policy, `run` and `init` create each declared file if missing, with the preset's declared initial content (e.g. `{}` for JSON), mode `0600`, using `O_CREAT|O_EXCL|O_NOFOLLOW` relative to a home directory handle. Only compiled-in presets can declare them (they aren't a policy-file key), and only under home, outside protected and persistence paths. An existing file is never touched. If the gated check shows Claude Code replaces `~/.claude.json` by temp file and rename, the preset gets a narrower adjustment then (C5).
 
 ### Toolchain presets
 
@@ -223,26 +235,19 @@ Toolchain presets never grant writes to persistence paths (`~/.cargo/bin`, `~/go
 | `--preset` with an existing `airlock.toml` | Error | Merge as extra `extends` | A flag must not widen a reviewed policy. |
 | Nested `run` | Refuse with 125 | Exec the command directly | Clear failure; the outer sandbox already applies. |
 | `secret set` for catalog names | Also writes the user-layer binding | Leave config to the user | One command takes a token from the shell to the Keychain. |
-| Missing agent state files | Preset `ensure_files` created before resolution | Grant the home dir; document "run once outside" | Narrow, compiled-in only, and keeps POL-PATH-007's rule intact. |
+| Missing agent state files | Preset `seed_files` created before resolution | Grant the home dir; document "run once outside" | Narrow, compiled-in only, and keeps POL-PATH-007's rule intact. |
 | Environment variables | None configure airlock's security | `AIRLOCK_UNSAFE`, `AIRLOCK_PRESET` | Agent-influenced inputs must not change protection. |
 
 ## Open Questions & Future Decisions
 
-### Decisions for this batch (see TODO)
-C1 exit 125; C2 deferred notices; C4 `secret set` binding; C5 ensure-files; C9 nested refusal.
+### Resolved
+1. ✅ C1 exit 125; C2 deferred notices; C3 settings tables; C4 `secret set` binding; C5 seed files; C9 nested refusal. All decided 2026-12-10.
 
-### Cascade needed (pending approval, decision C3)
-Settings that locked LLDs already reference but POL's schema doesn't define, so POL-FILE-001 would reject them:
-1. AUD: retention limits and `internal_domains` (user config).
-2. PROC: shutdown grace period (user config, 0–30 s).
-3. LNX/MAC: opting in to `/dev/shm` / POSIX shared memory. On Linux it is a path grant; on macOS it is `ipc-posix-shm*`, which has no path, so it needs a key.
-4. LNX/MAC Open Q1: the user-layer switch for new ptys (`/dev/pts`), once REL has measured breakage.
-
-Proposal: a user-layer `[session]` table (`shutdown_grace`), a user-layer `[audit]` table (`retention_days`, `retention_sessions`, `retention_max_bytes`, `internal_domains`), and a policy key `[ipc] posix_shm = true` (trusted layers only).
-
-Two smaller cascades:
-- PROC-SPAWN-009 gains the CLI as a contributor (`AIRLOCK_SESSION`).
-- CRED-WARN-001/002/003/004, EGR-GIT-002/003 and GATE-GRD-008 say "print". They become "emit a notice" to the CLI notice sink (C2).
+### Cascades applied (C2, C3, C9)
+- POL: user-layer `[session]` and `[audit]` tables; `[ipc] posix_shm` (trusted layers).
+- AUD: retention and `internal_domains` read from `[audit]`. PROC: grace period from `[session] shutdown_grace`; `AIRLOCK_SESSION` from the CLI in PROC-SPAWN-009.
+- LNX/MAC: `[ipc] posix_shm` grants `/dev/shm` (Linux) and `ipc-posix-shm*` (macOS).
+- CRED-WARN, EGR-GIT-002/003, EGR-TRUST-003 and GATE-GRD-008 emit notices to the CLI instead of printing.
 
 ### Gated checks before Phase 5 tests (TODO)
 - Each agent preset's exact files and hosts.

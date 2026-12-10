@@ -267,7 +267,7 @@ The agent must be able to read the trust files, so they can't live in the protec
 - **Inherited CA certificates.** At startup EGR records the inherited values of `SSL_CERT_FILE`, `SSL_CERT_DIR`, `NODE_EXTRA_CA_CERTS`, `REQUESTS_CA_BUNDLE`, `CURL_CA_BUNDLE`, `PIP_CERT`, `GIT_SSL_CAINFO`, `CARGO_HTTP_CAINFO` and `AWS_CA_BUNDLE`.
   - For each that names a readable file, it reads the PEM certificates. For `SSL_CERT_DIR`, it reads each `*.pem`, `*.crt` and hashed `*.0` file in the directory.
   - Each file is capped at 4 MiB. Non-certificate PEM blocks, such as private keys, are skipped and never written.
-  - Unreadable or oversized files produce one warning each and are skipped.
+  - Unreadable or oversized files produce one warning notice to the CLI each and are skipped.
 - **Platform roots:**
   - **Linux:** the system bundle (first of the paths above).
   - **macOS:** the System Roots keychain's anchors, plus certificates from the admin and user trust-settings domains that are trusted as roots for the SSL policy (`SecTrustSettingsCopyCertificates`, `SecTrustSettingsCopyTrustSettings`). Certificates the user or admin marked as distrusted are excluded.
@@ -335,7 +335,7 @@ For every **exact** hostname in `network.allow` (wildcards excluded), EGR append
 `git` then fetches and pushes over HTTPS through the proxy, where CRED supplies the bound token. The `pushInsteadOf` entries are needed because git applies `pushInsteadOf` rather than `insteadOf` to push URLs.
 
 - Requires git ≥ 2.31 (`GIT_CONFIG_COUNT`). Older git uses SSH, which fails because `~/.ssh` is protected and port 22 isn't reachable. airlock checks `git --version` lazily, only when first needed, and warns once.
-- **Conflicts.** git picks the longest matching `insteadOf` prefix. A user rule such as `url."git@github.com:".pushInsteadOf = "https://github.com/"` turns HTTPS pushes back into SSH. After spawning the agent, EGR reads the user's global git config and `{project}`'s git config with a git-config parser (no execution). It prints one warning per rule that rewrites an allowed host's HTTPS URL into an SSH form, naming the file and key.
+- **Conflicts.** git picks the longest matching `insteadOf` prefix. A user rule such as `url."git@github.com:".pushInsteadOf = "https://github.com/"` turns HTTPS pushes back into SSH. After spawning the agent, EGR reads the user's global git config and `{project}`'s git config with a git-config parser (no execution). It emits one warning notice to the CLI per rule that rewrites an allowed host's HTTPS URL into an SSH form, naming the file and key.
 
 ## Decisions & Alternatives
 

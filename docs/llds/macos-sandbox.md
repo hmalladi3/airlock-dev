@@ -74,7 +74,7 @@ All paths are POL canonical forms, for example `/private/tmp`, not `/tmp`. Every
 | `user-preference-read` | allow | Library defaults. |
 | `user-preference-write` | **deny** (explicit) | Verified: blocks persistence through foreign preference domains. |
 | `ipc-posix-sem*` | allow | Python `multiprocessing` locks. |
-| `ipc-posix-shm*` | deny by default | Parity with Linux `/dev/shm`. Opt-in by preset or user config. |
+| `ipc-posix-shm*` | deny by default; allowed when the resolved policy sets `[ipc] posix_shm = true` | Parity with Linux `/dev/shm`. The project layer can't set it (POL). |
 | `mach-lookup` | allowlist (below) | |
 
 ### Filesystem

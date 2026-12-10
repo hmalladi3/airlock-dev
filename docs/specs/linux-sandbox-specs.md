@@ -30,6 +30,7 @@ Terms used throughout:
 - [ ] **LNX-FS-006**: The system shall grant read access to these `/proc` entries only: `cpuinfo`, `meminfo`, `stat`, `loadavg`, `uptime`, `version`, `filesystems`, `mounts`, `sys/kernel`, `sys/vm/overcommit_memory`, and the agent's own `/proc/<pid>` directory, resolved by opening `/proc/self` in the pre-exec child.
 - [ ] **LNX-FS-007**: The base layer shall not grant `/proc` as a tree, `/tmp`, or `/dev/shm`.
 - [ ] **LNX-FS-008**: The system shall set `TMPDIR` in the agent's environment to `{tmp}`.
+- [ ] **LNX-FS-009**: Where the resolved policy sets `[ipc] posix_shm = true`, the system shall grant `/dev/shm` with every handled right.
 
 ## Supervisor Self-Protection
 

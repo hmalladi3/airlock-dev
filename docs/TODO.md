@@ -2,7 +2,7 @@
 
 ## In progress
 
-- Phase 2 Batch 4: CLI (`docs/llds/cli.md`) and REL (`docs/llds/release.md`) drafted and self-reviewed; awaiting decisions C1–C9
+- Phase 3 Batch 4: CLI and REL LLDs updated with C1–C9; EARS specs written (CLI 69, REL 39); POL/AUD/PROC/LNX/MAC/CRED/EGR/GATE/HLD cascaded — awaiting review before the Phase 4 edge audit
 
 ## Up next
 
@@ -18,24 +18,21 @@
   - GATE → CLI: `airlock guard review <session>`
   - LNX/MAC Open Q1 → REL: measure new-pty (pexpect/node-pty) breakage; decide user-layer `/dev/pts` switch
   - REL: compatibility matrix entries for proxy-ignoring clients (Node < 22.21 raw `http`, JVM), Keychain-only clients on intercepted hosts, ECH fallback
-- Before v0.1 publish: check `airlock` availability on crates.io and Homebrew; if crates.io squatted, use crate `airlock-cli` with `[[bin]] name = "airlock"`
-- Repo hygiene before first external PR: `LICENSE` (Apache-2.0), `SECURITY.md`, CLA bot, standalone GitHub org
+- **Pre-launch checklist (before v0.1):**
+  - claim the `airlock-sh` GitHub organization and create `airlock-sh/airlock` and `airlock-sh/homebrew-tap`
+  - enroll `airlock-sh` in the Apple Developer Program ($99/yr) for Developer ID signing + notarization
+  - check `airlock` / `airlock-cli` on crates.io and Homebrew; if `airlock` is taken, use crate `airlock-cli` with `[[bin]] name = "airlock"`
+  - generate the release minisign key (CI secret + offline backup)
+  - record the reference benchmark hardware in `docs/bench.md`
+  - repo hygiene before first external PR: `LICENSE`, `NOTICE`, `SECURITY.md`, CLA Assistant, `CONTRIBUTING.md`, `CODE_OF_CONDUCT.md`
 
 ## Waiting on the user
 
-- Batch 4 decisions:
-  - C1: airlock's own pre-spawn failures exit 125
-  - C2: post-spawn notices deferred to the session-end summary in interactive sessions; components emit notices instead of printing (wording cascade to CRED-WARN, EGR-GIT, GATE-GRD-008)
-  - C3: POL schema for settings locked LLDs already reference: user-layer `[session] shutdown_grace`, `[audit]` retention + `internal_domains`, `[ipc] posix_shm` (cascade to POL/AUD/PROC/LNX/MAC)
-  - C4: `airlock secret set <catalog-name>` also writes the user-layer `[[credentials]]` binding
-  - C5: compiled-in preset ensure-files (e.g. `~/.claude.json` = `{}`)
-  - C6: Apple Developer ID account under the standalone org for signing + notarization
-  - C7: reference benchmark hardware (Apple Silicon Mac, latest macOS; x86_64 Linux, kernel ≥ 6.8), exact models to be recorded
-  - C8: organization and Homebrew tap name
-  - C9: refuse nested `airlock run` via `AIRLOCK_SESSION` (PROC-SPAWN-009 cascade)
-
+- Review Batch 4 (CLI, REL LLDs + specs; C2/C3/C9 cascades)
 
 ## Done
+
+- 2026-12-10: Batch 4 decisions C1–C9 approved (exit 125; deferred interactive notices; `[session]`/`[audit]`/`[ipc] posix_shm`; `secret set` auto-binding; preset `seed_files`; Developer ID signing required; reference hardware; org `airlock-sh`; nested-session refusal)
 
 - 2026-12-10: Batch 3 (EGR, CRED, GATE) and its POL/AUD/PROC cascades approved and locked; CGNAT-as-private, `package-publish` rule and Anthropic foreign-credential deny confirmed; CRED-CHK-004/005 added (Anthropic subscription hint in the 403 body and the session-end summary)
 

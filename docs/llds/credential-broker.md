@@ -202,11 +202,11 @@ An upstream could reflect a real credential back (echo endpoints, error pages qu
 
 ## Exposure Warnings
 
-These are printed after the agent is spawned, off the startup critical path, and once per session each:
+These are emitted as notices to the CLI after the agent is spawned, off the startup critical path, once per session each. The CLI prints them immediately in non-interactive sessions, and in the session-end summary in interactive ones (CLI):
 
-- **`env:` sources on macOS (D2).** For every active `env:` credential, print a warning. The value came from the developer's environment, so it is still in the launching shell's environment block, which any same-uid process can read via `KERN_PROCARGS2`, sandboxed or not. Example: `airlock: GITHUB_TOKEN came from your shell environment; on macOS sandboxed processes can read it there. Store it with: airlock secret set github`. Not printed on Linux, where the sandbox can't read other processes' environments (LNX-FS-006).
+- **`env:` sources on macOS (D2).** For every active `env:` credential, emit a warning. The value came from the developer's environment, so it is still in the launching shell's environment block, which any same-uid process can read via `KERN_PROCARGS2`, sandboxed or not. Example: `airlock: GITHUB_TOKEN came from your shell environment; on macOS sandboxed processes can read it there. Store it with: airlock secret set github`. Not printed on Linux, where the sandbox can't read other processes' environments (LNX-FS-006).
 - **Ancestor environments (macOS, D2).** For `file:` and `os-store:` credentials, after first resolution, CRED walks airlock's ancestors up to launchd, reads each environment, and warns if any contains the real value. This catches a token moved to the Keychain but still exported in `.zshrc`.
-- **Agent credential files (B3-8).** If the resolved policy grants read access to a known agent credential file that exists (`~/.claude/.credentials.json`, `~/.codex/auth.json`), print one warning. The agent's own login token is readable by the agent and is outside airlock's protection in v1.
+- **Agent credential files (B3-8).** If the resolved policy grants read access to a known agent credential file that exists (`~/.claude/.credentials.json`, `~/.codex/auth.json`), emit one warning. The agent's own login token is readable by the agent and is outside airlock's protection in v1.
 - Every warning is also recorded in `sandbox.applied` with credential names and file paths only. Each kind can be silenced in user config: `[warnings]` `env_credential`, `ancestor_env`, `agent_credential_files` (POL).
 
 ## Decisions & Alternatives

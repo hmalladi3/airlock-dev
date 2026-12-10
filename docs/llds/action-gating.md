@@ -264,7 +264,7 @@ The guard never follows a symlink the agent could have planted. Its own storage 
   - Linux: inotify on the hooks dir, `<gitdir>`, each worktree dir, the dirs of included config files, `{project}` and each review-category dir, for `IN_CREATE`, `IN_MODIFY`, `IN_ATTRIB`, `IN_MOVED_TO`, `IN_MOVED_FROM`, `IN_DELETE`, `IN_CLOSE_WRITE`.
   - macOS: kqueue `EVFILT_VNODE` on the same directories and files. Directory watches catch atomic rename-over writes, such as git's `config.lock` → `config`.
   - **Overflow** (`IN_Q_OVERFLOW`, or a kqueue error): the guard **rescans every guarded file** against its snapshot.
-  - **Watch failure:** if a watch can't be set up (inotify watch limit, kqueue fd limit), the guard falls back to rescanning every second for the affected files. It shows one notice on stderr and records it in `sandbox.applied`.
+  - **Watch failure:** if a watch can't be set up (inotify watch limit, kqueue fd limit), the guard falls back to rescanning every second for the affected files. It emits one warning notice to the CLI and records it in `sandbox.applied`.
 - **Quarantining a hook.** When a hook entry appears, changes content or mode, or becomes a symlink:
   1. Read it through the hooks-dir handle (`O_NOFOLLOW`; for a symlink, `readlinkat`). Copy its bytes or link text to `<state dir>/guard/<session>/quarantine/`.
   2. `unlinkat` it.

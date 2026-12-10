@@ -129,6 +129,9 @@ review_paths = ["scripts/git-hooks/**"]
 | `[guard]` | `review_paths` (globs relative to `{project}`; any layer) | Semantics in GATE. |
 | `[env]` | `pass` (environment variable names) | User and managed layers only. Semantics in CRED. |
 | `[warnings]` | `env_credential`, `ancestor_env`, `agent_credential_files` (booleans, default `true`) | User layer only. Semantics in CRED. |
+| `[session]` | `shutdown_grace` (integer seconds, 0–30) | User layer only. Semantics in PROC. |
+| `[audit]` | `retention_days` (≥ 7), `retention_sessions` (≥ 20), `retention_max_bytes`, `internal_domains` (domain patterns) | User layer only. Semantics in AUD. |
+| `[ipc]` | `posix_shm` (boolean, default `false`) | Every layer except the project layer. Semantics in LNX/MAC. |
 | `[managed]` | `path`, `pubkey` | User layer only (see *Signed Managed Policy*). |
 
 **Duplicates within one layer**, such as a repeated path in one list, or a repeated credential `name` or gate `id`, are an error.
@@ -177,7 +180,8 @@ Absolute filesystem paths, canonicalized like other paths. Linux abstract socket
 - **Other lists are a union**: `[gating] git_hosts`, `[gating] protected_refs`, `[guard] review_paths`, `[env] pass`.
 - **Scalars:**
   - `network.unknown` resolves to `"deny"` if any layer sets `"deny"`, otherwise `"prompt"`;
-  - `[gating] prompt_timeout` and the `[warnings]` flags exist only in the user layer, which sets them.
+  - `[gating] prompt_timeout`, the `[warnings]` flags, and the `[session]` and `[audit]` keys exist only in the user layer, which sets them;
+  - `[ipc] posix_shm` resolves to `true` if any layer sets it.
 - **Named entries** are `[[credentials]]` by `name` and `[[gate]]` by `id`. When the same name or id appears in two layers:
   - The user layer may replace an entry from the built-in or preset layers.
   - Any other collision is an error. The project layer can replace nothing, and nothing can replace a managed entry.
@@ -250,7 +254,7 @@ The project layer may **not**:
 6. Use banned domain forms: private-section wildcards, or loopback, link-local, metadata and private IPs.
 7. Replace any named entry from another layer.
 8. Set `network.unknown = "prompt"`. Only `"deny"` is accepted, so a repo can tighten unknown-host handling but never loosen it.
-9. Declare `[env]`, `[warnings]`, `[gating] prompt_timeout` or `[gating] git_hosts`. It may add `[gating] protected_refs` and `[guard] review_paths`, which only tighten.
+9. Declare `[env]`, `[warnings]`, `[session]`, `[audit]`, `[ipc]`, `[gating] prompt_timeout` or `[gating] git_hosts`. It may add `[gating] protected_refs` and `[guard] review_paths`, which only tighten.
 
 Each violation is an error that names the file, line and rule. Nothing is silently dropped. Presets referenced via `extends` keep their own trusted class, because they are compiled in and vetted. **Presets never contain `[[credentials]]`.**
 
@@ -272,7 +276,7 @@ A session resolves its policy once at start. Changes to `airlock.toml` while it 
 - The bundle path must not lie inside any writable grant, `{project}` or `{tmp}`. It is subject to the same ownership and mode checks as airlock's own files.
 - The bundle is a policy file with a required top-level `bundle_version` (u64), signed with a detached **minisign** signature in prehashed mode (`ED`), stored at `<path>.minisig`. Legacy `Ed` signatures are rejected.
 - **Anti-rollback.** The state dir records the highest `bundle_version` accepted per public key. A lower version fails closed.
-- Allowed sections in a bundle: `extends`, `[filesystem]`, `[network]`, `[[credentials]]`, `[[gate]]`, `[gating]` (`git_hosts`, `protected_refs`), `[guard]`, `[env]`. `[managed]` and `[warnings]` are not allowed.
+- Allowed sections in a bundle: `extends`, `[filesystem]`, `[network]`, `[[credentials]]`, `[[gate]]`, `[gating]` (`git_hosts`, `protected_refs`), `[guard]`, `[env]`, `[ipc]`. `[managed]`, `[warnings]`, `[session]` and `[audit]` are not allowed.
 - A missing bundle, a missing or bad signature, a rollback, or a disallowed section fails closed.
 - Merge rules are the same as for other layers. A managed layer can add allows and denies, and its named entries can't be replaced. It **cannot restrict** allows that other layers grant (no ceilings in v1).
 
@@ -328,6 +332,7 @@ When the developer chooses "allowlist permanently" in a break-glass prompt (GATE
 4. ✅ Presets stay trusted when a project references them, and never contain credentials (probe P11).
 5. ✅ Denies inside `{project}` stay rejected; `.git/hooks` and `.git/config` are covered by GATE's project guard (Batch 2, D7).
 6. ✅ Batch 3 schema: `network.unknown`, `[gating]`, `[guard]`, `[env]`, `[warnings]`, credential destination tables, the cache dir, and the conditional credential catalog (2026-12-10).
+7. ✅ Batch 4 settings: `[session]`, `[audit]`, `[ipc] posix_shm` (C3, 2026-12-10).
 
 ### Deferred
 1. **Allow ceilings for managed layers** ("only these domains, whatever local allows say"). Not in v1 merge. The enterprise build will need a resolver strategy, or a later POL change.

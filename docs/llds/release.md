@@ -44,7 +44,7 @@ Guiding principles:
 
 | Artifact | Mechanism |
 |---|---|
-| macOS binary | Codesigned with a **Developer ID Application** certificate, hardened runtime, then **notarized** and stapled. The Keychain access list for `airlock secret set` items trusts the binary's designated requirement (team id + identifier), so upgrades don't cause Keychain dialogs. |
+| macOS binary | **Required for every release:** codesigned (`codesign`) with the `airlock-sh` organization's **Developer ID Application** certificate, hardened runtime, then notarized (`notarytool`) and stapled. A release can't be published unsigned. The Keychain access list for `airlock secret set` items trusts the binary's designated requirement (team id + identifier), so upgrades don't cause Keychain dialogs. |
 | All archives | **minisign** signature (`.minisig`) by the project release key, plus `SHA256SUMS` and `SHA256SUMS.minisig`. The release public key is published in the README, `SECURITY.md` and the installer. |
 | Build provenance | GitHub artifact attestations (SLSA build provenance) for every archive, verifiable with `gh attestation verify`. |
 
@@ -54,9 +54,9 @@ Guiding principles:
 
 ## Installers
 
-1. **Homebrew:** a tap at `<org>/homebrew-tap` with a formula that installs the signed release binary (not a source build) and the license files. `brew install <org>/tap/airlock`. Submission to homebrew-core after v0.1 traction.
+1. **Homebrew:** a tap at `airlock-sh/homebrew-tap` with a formula that installs the signed release binary (not a source build) and the license files. `brew install airlock-sh/tap/airlock`. Submission to homebrew-core after v0.1 traction.
 2. **cargo:** `cargo install airlock --locked` builds from source. macOS needs the Xcode Command Line Tools for `libsandbox`. Unsigned by construction, which `version` and the README say.
-3. **`curl -fsSL https://<org>.github.io/airlock/install.sh | sh`:**
+3. **`curl -fsSL https://airlock-sh.github.io/airlock/install.sh | sh`:**
    - The script body is wrapped in a function called on the last line, so a truncated download runs nothing.
    - It detects OS and architecture, downloads the archive, `SHA256SUMS` and `SHA256SUMS.minisig` from the GitHub release over HTTPS.
    - It verifies `SHA256SUMS.minisig` with the **public key embedded in the script**: with `minisign` if installed, otherwise with OpenSSL ≥ 1.1.1 (`openssl dgst -blake2b512` then `openssl pkeyutl -verify` for Ed25519; minisign's prehashed format is Ed25519 over BLAKE2b-512). If neither can verify, it refuses and explains how to install `minisign`, unless `--insecure-skip-signature` is given, which still checks SHA-256 and prints a warning. Then it checks the archive's SHA-256.
@@ -104,7 +104,7 @@ Runs on the developer's machine; prints a Markdown table and writes `bench/resul
 | Real workload | `cargo build` of a fixed mid-size crate and `npm ci` of a fixed lockfile, offline from a local mirror, with and without airlock | reported (overhead %) |
 | macOS process tracking | fork storm (`cargo build -j`) tracking cost and escape window (PROC pending check) | reported |
 
-- **Reference benchmark hardware** (cited by POL-PERF-001, EGR-PERF-001/002 and the other `*-PERF` specs): an Apple Silicon Mac on the latest macOS, and an x86_64 Linux host on kernel ≥ 6.8, each recorded with exact model, CPU, memory and OS build in `docs/bench.md`. (Decision C7.)
+- **Reference benchmark hardware** (cited by POL-PERF-001, EGR-PERF-001/002 and the other `*-PERF` specs): an Apple Silicon Mac on the latest macOS, and an x86_64 Linux host on kernel ≥ 6.8, each recorded with exact model, CPU, memory and OS build in `docs/bench.md` (C7).
 - `make bench-check` compares a run against the bars and exits non-zero on a miss. CI runs it on hosted runners with bars relaxed 3× (noisy hardware), and the release checklist requires a full-bar pass on the reference hardware.
 
 ## Repository Deliverables
@@ -119,11 +119,11 @@ Runs on the developer's machine; prints a Markdown table and writes `bench/resul
 - **CLA:** CLA Assistant (GitHub App) with an Apache-style Individual CLA and a Corporate CLA, required on every PR before merge. Configured before the first external PR.
 - **`CONTRIBUTING.md`:** the LID workflow (HLD → LLD → EARS → tests → code), `@spec` annotations, how to run tests, bench and the compat suite.
 - **`CODE_OF_CONDUCT.md`:** Contributor Covenant 2.1.
-- **Organization:** a standalone GitHub organization; commits authored by `hmalladi3` or CLA-signed contributors only.
+- **Organization:** the standalone GitHub organization `airlock-sh` (`github.com/airlock-sh/airlock`); commits authored by `hmalladi3` or CLA-signed contributors only.
 - **README** (in this order):
   1. one-sentence pitch;
   2. **the 15 s demo:** an asciinema/GIF recording made by `demo/record.sh` from a scripted fake "agent" (no API keys needed). It (a) tries to read `~/.ssh/id_ed25519` → denied, (b) tries to send `GITHUB_TOKEN` to an attacker host → only the placeholder exists and the host is blocked, (c) triggers a force push → break-glass prompt, denied;
-  3. **3-line quickstart:** `brew install <org>/tap/airlock` · `airlock init` · `airlock run -- claude`;
+  3. **3-line quickstart:** `brew install airlock-sh/tap/airlock` · `airlock init` · `airlock run -- claude`;
   4. presets (`claude-code`, `codex`, `cursor-agent`) and toolchains;
   5. the benchmark table from `make bench` with the reference hardware;
   6. how it works (one diagram), the threat model and its limits (the documented gaps: macOS LAN exposure, `KERN_PROCARGS2`, guard window, Keychain-only clients);
@@ -149,8 +149,11 @@ Runs on the developer's machine; prints a Markdown table and writes `bench/resul
 
 ## Open Questions & Future Decisions
 
-### Decisions for this batch (see TODO)
-C6 Apple Developer account and signing identity; C7 reference hardware; C8 organization and tap name.
+### Resolved
+1. ✅ C6 Developer ID signing and notarization required; C7 reference hardware; C8 organization `airlock-sh` and tap `airlock-sh/tap`. All decided 2026-12-10.
+
+### Pre-launch checklist (TODO)
+Enroll `airlock-sh` in the Apple Developer Program; claim the `airlock-sh` GitHub organization; check `airlock` / `airlock-cli` on crates.io; record the reference hardware in `docs/bench.md`.
 
 ### Deferred
 1. Byte-identical reproducible builds across hosts.
