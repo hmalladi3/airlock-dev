@@ -2,7 +2,7 @@
 
 ## In progress
 
-- Phase 2 Batch 2: draft `LNX`, `MAC`, `PROC` LLDs
+- Phase 2 Batch 2: `docs/llds/linux-sandbox.md`, `macos-sandbox.md`, `process-supervision.md` drafted; LLD edge-case probe running
 
 ## Up next
 
