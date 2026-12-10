@@ -132,7 +132,7 @@ flowchart LR
 - **Syscalls**: a seccomp-bpf filter denies raw and packet sockets, UDP sockets, `ptrace`, and namespace creation (`unshare`/`setns`/`clone` with `CLONE_NEW*`).
 - **Connect supervision**: every `connect()` raises a seccomp user notification. The supervisor duplicates the socket with `pidfd_getfd`, reads the destination address once, decides, and performs the `connect()` itself. This avoids the TOCTOU race of "check, then continue". Allowed destinations are: the proxy, loopback ports the session itself bound (dev servers, LSPs), and allowlisted Unix sockets. Everything else is denied, including `docker.sock`, `ssh-agent`, and D-Bus.
 - **Processes**: the supervisor sets `PR_SET_CHILD_SUBREAPER`, so orphans re-parent to airlock. The agent gets `PR_SET_PDEATHSIG`. On exit, SIGTERM is sent to the full descendant set, then SIGKILL after a grace period. `cgroup.kill` is also used when a delegated cgroup v2 is available.
-- **Older kernels** (no Landlock, or no seccomp user-notify / `pidfd_getfd`) fail closed: airlock refuses to run, with an error naming the requirement (`Linux ≥ 5.13`). The explicit opt-in `--unsafe-no-fs-sandbox` runs anyway and prints a loud stderr banner. This exists so RHEL 8-class hosts can exercise the proxy and credential broker. With the flag, each unavailable kernel layer is skipped, and the banner names exactly which protections are off.
+- **Older kernels** (no Landlock, or no seccomp user-notify / `pidfd_getfd`) fail closed: airlock refuses to run, with an error naming the requirement (`Linux ≥ 5.13`). The explicit opt-in `--unsafe-no-kernel-sandbox` runs anyway and prints a loud stderr banner. This exists so RHEL 8-class hosts can exercise the proxy and credential broker. With the flag, each unavailable kernel layer is skipped, and the banner names exactly which protections are off.
 
 ### macOS containment (Apple Silicon + Intel)
 
@@ -153,12 +153,13 @@ flowchart LR
 - **Selective TLS interception.** Only secret-bearing or gated domains are intercepted. This keeps toolchain TLS breakage and per-request latency confined to the domains that need inspection.
 - **macOS trust**: opt-in `airlock trust install` / `uninstall` for Keychain-only clients. Without it, those clients fail only on intercepted domains, and this is documented.
 - **Git over SSH out of scope for v1.** SSH remotes are rewritten to HTTPS via `GIT_CONFIG_*`, and the token is injected at the proxy. No SSH-agent mediation.
-- **Old Linux kernels fail closed**, with a loud `--unsafe-no-fs-sandbox` escape hatch.
+- **Old Linux kernels fail closed**, with a loud `--unsafe-no-kernel-sandbox` escape hatch.
 - **macOS process cleanup is best-effort**, using kqueue + libproc plus a port sweep. Endpoint Security is not used.
+- **Policy file: `airlock.toml` at the project root**, with user-level defaults in `~/.config/airlock/config.toml`. Visible root config is the modern tooling norm (`Cargo.toml`, `fly.toml`) and shows up in teammates' diffs.
+- **Break-glass via a supervisor-owned pty relay.** The agent runs on a pty airlock opens (`openpty`), so airlock can pause the agent's output and overlay the approval prompt in the same terminal without garbling TUI agents. Cost is about 1 µs per output chunk. *Rejected: a second-terminal `airlock approve` plus OS notification,* which splits the UX across windows. **Non-interactive fallback:** with `--non-interactive`, or when stdin is not a terminal (CI), any break-glass trigger is denied immediately (fail closed).
 
 ### Open (to resolve in Phase 2 LLDs)
 
-- **Terminal ownership for break-glass prompts.** TUI agents (`claude`, `codex`) own the terminal, so printing a prompt into it would corrupt their display. The recommendation is that airlock relays the agent through a pty it owns, so it can pause output and overlay the prompt. The alternative is approvals from a second terminal (`airlock approve`) plus an OS notification.
 - **Tamper-evidence mechanism** for audit logs (hash chain vs. per-session signing key).
 - **Verify in Phase 2:** Landlock coverage of path-based Unix-socket `connect()` (otherwise the connect supervisor alone enforces it), the cost of compiling a Seatbelt profile against the startup budget, and seccomp-notify overhead per `connect()`.
 
