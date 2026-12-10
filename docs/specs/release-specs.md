@@ -22,11 +22,12 @@ Terms used throughout:
 
 ## Signing and Provenance
 
-- [ ] **REL-SIGN-001**: Every macOS release binary shall be codesigned with the `airlock-sh` Developer ID Application certificate with the hardened runtime, notarized with `notarytool`, and stapled. The release workflow shall fail rather than publish an unsigned or unnotarized macOS binary.
+- [ ] **REL-SIGN-001**: Every macOS binary in a public tagged release shall be codesigned with the `airlock-sh` Developer ID Application certificate with the hardened runtime, notarized with `notarytool`, and stapled. The release workflow shall fail rather than publish an unsigned or unnotarized macOS binary.
 - [ ] **REL-SIGN-002**: Every release shall publish `SHA256SUMS` and a minisign signature for it and for each archive, made with the project release key.
 - [ ] **REL-SIGN-003**: Every release archive shall carry a GitHub artifact attestation of build provenance.
 - [ ] **REL-SIGN-004**: The release workflow shall run only for `v*` tags on protected `main`, in an environment requiring manual approval.
 - [ ] **REL-SIGN-005**: The release public key shall be published in the README, in `SECURITY.md` and in `install.sh`.
+- [ ] **REL-SIGN-006**: macOS builds other than public tagged releases shall be ad-hoc signed and shall not require the Developer ID certificate, notarization or the release key.
 
 ## Installers
 
@@ -74,7 +75,7 @@ Terms used throughout:
 - [ ] **REL-REPO-001**: The repository shall contain `LICENSE` (Apache-2.0), `NOTICE`, `SECURITY.md`, `CONTRIBUTING.md`, `CODE_OF_CONDUCT.md` (Contributor Covenant 2.1) and `CHANGELOG.md`.
 - [ ] **REL-REPO-002**: `SECURITY.md` shall state the HLD's threat model boundary, accept reports through GitHub private vulnerability reporting, commit to acknowledgment within 72 h, triage within 7 days and a fix target of 90 days, offer safe harbor for good-faith research, and give the release public key with verification steps.
 - [ ] **REL-REPO-003**: A CLA check (Individual and Corporate, Apache-style) shall be required on every pull request before merge.
-- [ ] **REL-REPO-004**: The README shall present, in order: a one-sentence pitch; the 15-second demo; the three-line quickstart (`brew install airlock-sh/tap/airlock`, `airlock init`, `airlock run -- claude`); presets; the benchmark table with its reference hardware; how it works with the threat model and its documented gaps; install alternatives with verification; the enterprise extension seams; the license.
+- [ ] **REL-REPO-004**: The README shall present, in order: a one-sentence pitch; the 15-second demo; the three-line quickstart (`brew install airlock-sh/tap/airlock`, `airlock init`, `airlock run -- claude`), followed by a note that `airlock init` asks for confirmation before writing `airlock.toml` and that `--yes` skips it; presets; the benchmark table with its reference hardware; how it works with the threat model and its documented gaps; install alternatives with verification; the enterprise extension seams; the license.
 - [ ] **REL-REPO-005**: `demo/record.sh` shall reproduce the README demo with a scripted fake agent and no API keys, showing a denied read of `~/.ssh/id_ed25519`, a blocked exfiltration of `GITHUB_TOKEN` in which only the placeholder exists, and a denied force-push prompt.
 
 ## Versioning

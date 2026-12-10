@@ -2,7 +2,7 @@
 
 ## In progress
 
-- Phase 3 Batch 4: CLI and REL LLDs updated with C1–C9; EARS specs written (CLI 69, REL 39); POL/AUD/PROC/LNX/MAC/CRED/EGR/GATE/HLD cascaded — awaiting review before the Phase 4 edge audit
+- Phase 4 edge audit, Batch 4 + cross-batch seams: findings E1–E8 reported; awaiting resolutions before empirical checks and Phase 5
 
 ## Up next
 
@@ -18,7 +18,7 @@
   - GATE → CLI: `airlock guard review <session>`
   - LNX/MAC Open Q1 → REL: measure new-pty (pexpect/node-pty) breakage; decide user-layer `/dev/pts` switch
   - REL: compatibility matrix entries for proxy-ignoring clients (Node < 22.21 raw `http`, JVM), Keychain-only clients on intercepted hosts, ECH fallback
-- **Pre-launch checklist (before v0.1):**
+- **Pre-launch checklist — blocks only the first public tagged release (REL-SIGN-001/004), not Phase 5–7 work, which uses ad-hoc signing (REL-SIGN-006):**
   - claim the `airlock-sh` GitHub organization and create `airlock-sh/airlock` and `airlock-sh/homebrew-tap`
   - enroll `airlock-sh` in the Apple Developer Program ($99/yr) for Developer ID signing + notarization
   - check `airlock` / `airlock-cli` on crates.io and Homebrew; if `airlock` is taken, use crate `airlock-cli` with `[[bin]] name = "airlock"`
@@ -28,9 +28,19 @@
 
 ## Waiting on the user
 
-- Review Batch 4 (CLI, REL LLDs + specs; C2/C3/C9 cascades)
+- Phase 4 findings (recommendation in parentheses):
+  - E1: inherited env capture (EGR-UP-001 proxy creds, EGR-TRUST-003 CA paths) must precede CRED-ENV-007 zeroing (one capture step before the scrub)
+  - E2: `session.start` needs kernel features + `policy_hash` but is buffered at sink open (move platform detection into the single-threaded phase; compose `session.start` when the writer starts)
+  - E3: background process group is "interactive" by CLI-INT-001 but runs without a pty (PROC-PTY-002) (add "airlock is in the terminal's foreground process group" to CLI-INT-001)
+  - E4: Ctrl-C cancelling pre-spawn review while SIGINT is blocked (PROC-SPAWN-001) (CLI waits on stdin and the signal fd together before spawn)
+  - E5: "always allow" in a preset-hinted session creates `airlock.toml` without `extends`, losing the preset next run (POL persist writes `extends = [hint]` when it creates the file)
+  - E6: seed files could be triggered by an unreviewed project `extends` (seed only after the trust gate; canonicalize preset grants after seeding)
+  - E7: preset write dirs (`~/.claude`, `~/.npm`, `~/.cache/pip`, `~/.cargo/registry`) inert when missing (presets also declare `seed_dirs`, mode 0700)
+  - E8: Python `multiprocessing` needs POSIX shm; no preset enables `[ipc] posix_shm` (keep off; `init` prints how to enable it in user config for Python projects)
 
 ## Done
+
+- 2026-12-10: Batch 4 (CLI, REL) approved and locked; README quickstart notes the `init` confirmation (REL-REPO-004); ad-hoc signing for non-release builds (REL-SIGN-006), pre-launch checklist scoped to public tagged releases
 
 - 2026-12-10: Batch 4 decisions C1–C9 approved (exit 125; deferred interactive notices; `[session]`/`[audit]`/`[ipc] posix_shm`; `secret set` auto-binding; preset `seed_files`; Developer ID signing required; reference hardware; org `airlock-sh`; nested-session refusal)
 

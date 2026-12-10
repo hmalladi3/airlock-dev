@@ -50,7 +50,8 @@ Guiding principles:
 
 - The release key lives only in CI secrets plus an offline backup. Rotation is announced in a signed release note under the old key.
 - Release builds run only from signed tags (`v*`) on protected `main`, in a dedicated workflow with environment protection (manual approval).
-- Unsigned local builds report `signed: no` in `airlock version`.
+- **Development, CI and compatibility builds** are ad-hoc signed (`codesign -s -`), which macOS on Apple Silicon requires to run anything. Phase 5–7 work (tests, `make bench`, the full CI and compatibility matrix) needs nothing more. Only publishing a **public tagged release** requires the Developer ID certificate, notarization and the release minisign key.
+- Ad-hoc and unsigned builds report `signed: no` in `airlock version`. Keychain items created by `secret set` from such a build trust only that exact binary, so a rebuild asks for Keychain access again.
 
 ## Installers
 
@@ -123,7 +124,7 @@ Runs on the developer's machine; prints a Markdown table and writes `bench/resul
 - **README** (in this order):
   1. one-sentence pitch;
   2. **the 15 s demo:** an asciinema/GIF recording made by `demo/record.sh` from a scripted fake "agent" (no API keys needed). It (a) tries to read `~/.ssh/id_ed25519` → denied, (b) tries to send `GITHUB_TOKEN` to an attacker host → only the placeholder exists and the host is blocked, (c) triggers a force push → break-glass prompt, denied;
-  3. **3-line quickstart:** `brew install airlock-sh/tap/airlock` · `airlock init` · `airlock run -- claude`;
+  3. **3-line quickstart:** `brew install airlock-sh/tap/airlock` · `airlock init` · `airlock run -- claude`. Directly under it, one line says that `airlock init` shows the proposed `airlock.toml` and asks `[y/N]` before writing it, and that `airlock init --yes` skips the question for scripts (CLI-INIT-005);
   4. presets (`claude-code`, `codex`, `cursor-agent`) and toolchains;
   5. the benchmark table from `make bench` with the reference hardware;
   6. how it works (one diagram), the threat model and its limits (the documented gaps: macOS LAN exposure, `KERN_PROCARGS2`, guard window, Keychain-only clients);
