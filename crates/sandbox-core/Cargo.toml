@@ -18,11 +18,14 @@ libc = "0.2"
 crossbeam-channel = "0.5"
 getrandom = "0.3"
 regex = "1"
-psl = "2"
+psl = "=2.1.276"
 idna = "1"
 unicode-normalization = "0.1"
 toml_edit = "0.23"
 minisign-verify = "0.2"
+
+[build-dependencies]
+psl = "=2.1.276"
 
 [dev-dependencies]
 tempfile = "3"

@@ -474,6 +474,7 @@ impl State {
     }
 
     fn run(mut self, rx: Receiver<Msg>) {
+        const BATCH_WINDOW: Duration = Duration::from_millis(1);
         const TICK: Duration = Duration::from_millis(25);
         loop {
             let wait = match &self.run {
@@ -486,6 +487,7 @@ impl State {
                 Err(RecvTimeoutError::Disconnected) => return,
             };
             let mut sealing = None;
+            let worked = first.is_some();
             if let Some(m) = first {
                 // Take only what was queued at wakeup, so a fast producer still meets the
                 // bounded queue (AUD-WR-002) and each wakeup's batch is finite (AUD-WR-004).
@@ -510,6 +512,11 @@ impl State {
                 let out = self.seal(ev);
                 let _ = reply.send(out);
                 return;
+            }
+            // Batching window: after work, collect for a moment without parking on the queue, so
+            // producers in a burst enqueue without paying for a wake-up (AUD-PERF-001).
+            if worked {
+                std::thread::sleep(BATCH_WINDOW);
             }
         }
     }

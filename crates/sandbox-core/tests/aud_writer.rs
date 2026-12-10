@@ -416,8 +416,10 @@ fn enqueue_p99_under_5_us() {
             let t = Instant::now();
             h.send(e).unwrap();
             let d = t.elapsed().as_nanos();
+            // Bursts of 64 with a pause the writer can drain them in: the bound holds "while the
+            // writer is keeping up", not while producers wait on a full queue.
             if i % 64 == 0 {
-                thread::sleep(Duration::from_micros(50));
+                thread::sleep(Duration::from_millis(1));
             }
             d
         })

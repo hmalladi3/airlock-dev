@@ -2,9 +2,14 @@
 
 ## In progress
 
-- Phase 5, POL + AUD: failing tests written (300 tests plus 2 `#[ignore]` perf tests, covering all 159 POL/AUD spec IDs) against `todo!()` stubs in `crates/sandbox-core`; every test fails at a stub. Awaiting review before implementing the code to make them pass
+- Phase 6, POL + AUD: `sandbox-core` implemented; all 160 POL/AUD spec IDs are `[x]`, 332 tests pass on macOS, 2 perf tests pass in `--release --ignored` on the dev laptop (not yet the reference hardware). Awaiting review
 
 ## Up next
+
+- **Run the POL/AUD suites on Linux.** The crate and tests type-check for `x86_64-unknown-linux-gnu`, but nothing has run on Linux yet: the Lima VMs (`al-k515`, `al-k68`) have no Rust toolchain and no host mount. Needs approval to install rustup in a VM (or a Linux CI job)
+- **Base-layer content owned by other segments (cross-segment; decide when GATE/LNX/MAC are implemented):** the CLI LLD lists the platform base grants (LNX-FS-004, MAC) and the built-in gate rules (GATE-BI-001) as base-layer content, but POL's `base_layer` holds neither. The sandboxes apply their base grants themselves; GATE-BI-001 rules need the multi-method/multi-path `match` shapes GATE owns. Either GATE adds its rules to the base layer through a POL hook, or the CLI LLD's base-layer list is narrowed
+- **Preset paths left out (CLI segment):** the `claude-code` preset's "npm global prefix" read and the `codex` preset's "codex install dir" read have no fixed path; the compiled-in presets omit them until the CLI defines how they are found
+- **PSL coupling:** `crates/sandbox-core/data/psl-rules.txt` is the rule list of the pinned `psl = "=2.1.276"`; `build.rs` derives the "suffix base" parents (POL-NET-004/005/010) from it. Bump both together
 
 - **Gate before Phase 5 EGR/CRED/CLI tests — still open:** github.com git smart-HTTP Bearer vs Basic (needs a real token); Claude Code custom-key approval keyed on key value (interactive); cursor-agent files and hosts (not installed); claude-code interactive-mode hosts. Settled 2026-12-10: codex root store, pip, httpx, cargo/libgit2, axios, rustls-native-certs, Keychain under Seatbelt, placeholder prefixes, `~/.claude.json` write method and `{}`, LibreSSL
 
@@ -29,10 +34,14 @@
 
 ## Waiting on the user
 
-- Review the POL/AUD test suite (exhaustive list in the session report), then approve implementation
-- Spec ambiguities found while writing tests (each test currently assumes the reading in brackets): session.end `counts` count events, not written records [events]; export pseudonyms `host-N`/`ip-N` numbered per export vs "random salt" [stable within an export, numbering unspecified]; percent-encoded secret forms [uppercase and lowercase hex, RFC 3986 unreserved left raw]; argv secret-name rule [case-insensitive substring, so `--author` matches `auth`]; coalescing [runs of ≥2 identical denials within 1 s collapse to one `audit.coalesced`; a run of 1 stays plain]
+- Review the POL/AUD implementation and the spec/test changes it made (session report): "suffix base" term in POL-NET-004/005/010; AUD-PERF-001 test paced so the writer keeps up
+- Approve installing a Rust toolchain in a Lima VM to run the suites on Linux
 
 ## Done
+
+- 2026-12-10: Phase 6, POL + AUD implemented in `sandbox-core`; all POL/AUD tests pass on macOS; spec markers set to `[x]`. Implementation-time spec change: "suffix base" (a domain with public suffixes beneath it, e.g. `amazonaws.com`) counts as a suffix for wildcard rules (POL-NET-004/005/010, LLD updated). AUD-PERF-001 test re-paced to its "writer is keeping up" precondition (it had measured a full queue)
+
+- 2026-12-10: Review readings locked into the specs: session.end counts are events (AUD-EVT-004); export pseudonyms `host-N`/`ip-N`/`path-N` numbered from 1 in first-seen order, stable within one export, no salt (AUD-EXPORT-003); percent forms in either hex case with unreserved characters raw, and JSON escapes (AUD-SCRUB-002); argv secret names match case-insensitively as substrings; coalescing of ≥2 identical denials within 1 s, a run of 1 stays plain (AUD-FLOOD-001/004). Round-2 edge-case tests added (BOM rejected, CRLF and inline tables, atomic trust entries, minisign bit flips, scrub-before-truncate, flush-before-seal/cap, in-progress replay, `--since`, project-under-home export)
 
 - 2026-12-10: Phase 5 started: Cargo workspace + `sandbox-core` API stubs; POL and AUD failing test suites written and checked to fail only at `todo!()`
 

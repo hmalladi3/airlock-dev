@@ -146,8 +146,16 @@ pub struct Access {
 
 impl AccessMode {
     /// For `Read`/`Write`: the rights granted. For `Deny`/`DenyWrite`: the rights removed.
+    // @spec POL-PATH-006
     pub fn rights(self) -> Access {
-        todo!("POL-PATH-006")
+        let all = Access { read: true, execute: true, write: true, create: true, delete: true, rename: true };
+        let write_only = Access { read: false, execute: false, ..all };
+        match self {
+            AccessMode::Read => Access { read: true, execute: true, ..Default::default() },
+            AccessMode::Write => all,
+            AccessMode::Deny => all,
+            AccessMode::DenyWrite => write_only,
+        }
     }
 }
 
