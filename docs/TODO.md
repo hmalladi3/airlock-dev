@@ -2,7 +2,7 @@
 
 ## In progress
 
-- Phase 4 edge audit, Batch 4 + cross-batch seams: findings E1–E8 reported; awaiting resolutions before empirical checks and Phase 5
+- Empirical gated checks (client behavior on this Mac; Linux kernel checks where a Linux kernel is reachable)
 
 ## Up next
 
@@ -28,17 +28,9 @@
 
 ## Waiting on the user
 
-- Phase 4 findings (recommendation in parentheses):
-  - E1: inherited env capture (EGR-UP-001 proxy creds, EGR-TRUST-003 CA paths) must precede CRED-ENV-007 zeroing (one capture step before the scrub)
-  - E2: `session.start` needs kernel features + `policy_hash` but is buffered at sink open (move platform detection into the single-threaded phase; compose `session.start` when the writer starts)
-  - E3: background process group is "interactive" by CLI-INT-001 but runs without a pty (PROC-PTY-002) (add "airlock is in the terminal's foreground process group" to CLI-INT-001)
-  - E4: Ctrl-C cancelling pre-spawn review while SIGINT is blocked (PROC-SPAWN-001) (CLI waits on stdin and the signal fd together before spawn)
-  - E5: "always allow" in a preset-hinted session creates `airlock.toml` without `extends`, losing the preset next run (POL persist writes `extends = [hint]` when it creates the file)
-  - E6: seed files could be triggered by an unreviewed project `extends` (seed only after the trust gate; canonicalize preset grants after seeding)
-  - E7: preset write dirs (`~/.claude`, `~/.npm`, `~/.cache/pip`, `~/.cargo/registry`) inert when missing (presets also declare `seed_dirs`, mode 0700)
-  - E8: Python `multiprocessing` needs POSIX shm; no preset enables `[ipc] posix_shm` (keep off; `init` prints how to enable it in user config for Python projects)
-
 ## Done
+
+- 2026-12-10: Phase 4 findings E1–E8 applied: single inherited-env snapshot (CLI-RUN-005), complete `session.start` (CLI-RUN-006), foreground-pgrp in the interactive definition (CLI-INT-001, cascaded to POL/PROC/GATE terms), signal-aware pre-spawn waits (CLI-RUN-007), preset recorded when break-glass creates `airlock.toml` (POL-PERSIST-006), seeds after the trust gate with canonicalization after seeding (CLI-SEED-001–003, POL-TRUST-009), `seed_dirs` (CLI-PRE-003), POSIX shm off with an `init` hint (CLI-PRE-004, CLI-INIT-014)
 
 - 2026-12-10: Batch 4 (CLI, REL) approved and locked; README quickstart notes the `init` confirmation (REL-REPO-004); ad-hoc signing for non-release builds (REL-SIGN-006), pre-launch checklist scoped to public tagged releases
 

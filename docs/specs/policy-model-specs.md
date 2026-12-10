@@ -4,7 +4,7 @@
 
 Terms used throughout:
 - **Project layer**: policy loaded from the project's `airlock.toml`.
-- **Interactive**: stdin is a terminal, stdout is a terminal, and `--non-interactive` is not set. **Non-interactive** means not interactive. (Term owned by the CLI LLD.)
+- **Interactive**: stdin is a terminal, stdout is a terminal, airlock is in the terminal's foreground process group at start, and `--non-interactive` is not set (CLI-INT-001). **Non-interactive** means not interactive. (Term owned by the CLI LLD.)
 - **Protected paths** and **persistence paths**: the built-in categories in POL-PROT.
 
 ## Resolved Locations & Integrity
@@ -104,7 +104,7 @@ Terms used throughout:
 - [ ] **POL-TRUST-006**: When showing a project file or diff for review, the system shall display non-ASCII, control, bidi-override and zero-width characters as visible escapes, and flag them.
 - [ ] **POL-TRUST-007**: When a trust entry exists for the project but `airlock.toml` is absent, and the session is interactive, the system shall ask the developer to confirm removal of the project layer. On confirmation it shall delete the entry and continue. On refusal it shall abort session start.
 - [ ] **POL-TRUST-008**: If project-policy review (POL-TRUST-005 or POL-TRUST-007) is required while the session is non-interactive, then the system shall abort session start with an error naming `airlock policy trust`.
-- [ ] **POL-TRUST-009**: The system shall canonicalize project-layer paths only after the project layer has passed the trust gate.
+- [ ] **POL-TRUST-009**: The system shall canonicalize the paths of every layer only after the project layer has passed the trust gate and after the CLI's seed step (CLI-SEED-001) has run.
 - [ ] **POL-TRUST-010**: When a new version of a project file is approved, the system shall replace the previous trust entry so that no earlier version remains trusted.
 
 ## Project-Layer Restrictions
@@ -139,6 +139,7 @@ Terms used throughout:
   5. `fsync` the directory.
 - [ ] **POL-PERSIST-004**: When editing an existing `airlock.toml`, the system shall preserve existing comments, key order and formatting outside the changed entry.
 - [ ] **POL-PERSIST-005**: After writing `airlock.toml`, the system shall replace the project's trust entry with the new content's hash and snapshot, and record a `policy.persisted` audit event.
+- [ ] **POL-PERSIST-006**: When the writer creates `airlock.toml` during a session that applied a preset hint, the new file shall contain `extends` listing that preset.
 
 ## Performance
 

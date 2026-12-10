@@ -64,7 +64,7 @@ supervisor main(), before any thread exists:
 
 ## Interactivity
 
-**Interactive** ≡ stdin is a terminal **and** stdout is a terminal **and** `--non-interactive` is not set (D8; the CLI owns the term). Only interactive sessions get a pty, and only they can show GATE overlays.
+**Interactive** ≡ stdin is a terminal **and** stdout is a terminal **and** airlock is in the terminal's foreground process group at start **and** `--non-interactive` is not set (D8; the CLI owns the term). Only interactive sessions get a pty, and only they can show GATE overlays.
 
 If airlock starts in a background process group (`tcgetpgrp(0) ≠ getpgrp()`), it runs without the pty relay, as though non-interactive. That avoids `SIGTTOU` from `tcsetattr`.
 

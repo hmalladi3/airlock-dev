@@ -19,15 +19,18 @@ Terms used throughout:
 
 ## Interactive
 
-- [ ] **CLI-INT-001**: The system shall consider a session interactive if and only if stdin is a terminal, stdout is a terminal, and `--non-interactive` is not set.
+- [ ] **CLI-INT-001**: The system shall consider a session interactive if and only if stdin is a terminal, stdout is a terminal, airlock is in the terminal's foreground process group at start, and `--non-interactive` is not set.
 - [ ] **CLI-INT-002**: When `run` starts a non-interactive session, the startup line shall state that unknown hosts and gated actions will be denied.
 
 ## Session Start-up
 
-- [ ] **CLI-RUN-001**: The system shall perform session start-up in this order: argument parsing; nested-session check; signal blocking (PROC); location resolution and integrity checks (POL); audit sink opening with records buffered in memory; preset hint and seed files; policy resolution; credential capture, stripping and own-environment scrub (CRED); then audit writer start, sandbox preparation, proxy start, guard set-up, startup line, and agent spawn.
+- [ ] **CLI-RUN-001**: The system shall perform session start-up in this order: argument parsing; nested-session check; signal blocking (PROC-SPAWN-001); inherited-environment snapshot; platform detection; location resolution and integrity checks (POL); audit sink opening with records held in memory; preset hint; policy layer loading and trust gate; seed files and dirs; completion of policy resolution; credential stripping and own-environment scrub (CRED); then audit writer start, sandbox preparation, proxy start, guard set-up, startup line, and agent spawn.
 - [ ] **CLI-RUN-002**: The system shall not start any thread before the credential own-environment scrub (CRED-ENV-007) has completed.
 - [ ] **CLI-RUN-003**: The system shall run the background trust rebuild, the git-config conflict scan and the ancestor-environment scan only after the agent has been executed.
 - [ ] **CLI-RUN-004**: If start-up fails before the agent is executed, including when the developer cancels a review with Ctrl-C, then the system shall print a one-line reason naming the fix, record `session.abort` (AUD-EVT-005), and exit 125.
+- [ ] **CLI-RUN-005**: Before any variable is stripped or zeroed, the system shall copy the inherited environment once into supervisor memory, and components shall read inherited values (EGR-UP-001, EGR-TRUST-003, EGR-ENV-005, CRED-SRC-001) only from that copy.
+- [ ] **CLI-RUN-006**: The system shall write `session.start` when the audit writer starts, containing the detected kernel features and, when resolution succeeded, `policy_hash`. If start-up aborts earlier, it shall write `session.start` with the fields known at that point, followed by `session.abort`.
+- [ ] **CLI-RUN-007**: While waiting for developer input before the agent is spawned, the system shall wait on terminal input and on the blocked signals together, and shall treat a Ctrl-C byte, `SIGINT`, `SIGTERM` or `SIGHUP` as cancellation with reason `user_cancelled`.
 
 ## Preset Hint
 
@@ -75,6 +78,7 @@ Terms used throughout:
 - [ ] **CLI-INIT-011**: On macOS, for each active `env:` credential, `init` shall offer to move it with `airlock secret set <name>` and print the shell-profile line to remove.
 - [ ] **CLI-INIT-012**: `init` shall print the CRED-WARN-003 warning when the selected preset grants read access to an existing agent credential file.
 - [ ] **CLI-INIT-013**: On macOS, when `gh` or `go` is on `PATH`, `init` shall suggest `airlock trust install`.
+- [ ] **CLI-INIT-014**: When `init` adds the `python` preset, it shall state that `multiprocessing` needs POSIX shared memory, which is off by default, and that `[ipc] posix_shm = true` in the user config enables it.
 
 ## `secret`
 
@@ -106,9 +110,11 @@ Terms used throughout:
 - [ ] **CLI-BASE-001**: The built-in base layer shall grant `filesystem.write` to `{project}` and `{tmp}`, allow no network hosts, and set `network.unknown = "prompt"`.
 - [ ] **CLI-PRE-001**: The system shall compile in the agent presets `claude-code`, `codex` and `cursor-agent`, and the toolchain presets `rust`, `node`, `python` and `go`, with the filesystem and network grants listed in the CLI LLD's preset tables.
 - [ ] **CLI-PRE-002**: No preset shall grant write access to a persistence path or include credentials or telemetry-only hosts.
-- [ ] **CLI-PRE-003**: The `claude-code` preset shall declare `~/.claude.json` as a seed file with initial content `{}`.
-- [ ] **CLI-SEED-001**: Before resolving policy, `run` and `init` shall create each seed file declared by an applied preset that doesn't exist, with its declared content and mode `0600`, using exclusive creation without following symlinks, relative to a handle on the home directory. They shall never modify an existing file.
-- [ ] **CLI-SEED-002**: The system shall accept seed files only from compiled-in presets, and only at paths under home that are outside protected and persistence paths.
+- [ ] **CLI-PRE-003**: The presets shall declare these seeds: `claude-code` — dir `~/.claude`, file `~/.claude.json` with content `{}`; `codex` — `~/.codex`; `cursor-agent` — `~/.cursor`; `rust` — `~/.cargo/registry`, `~/.cargo/git`; `node` — `~/.npm`; `python` — `~/.cache/pip`, `~/.cache/uv`; `go` — `~/go/pkg/mod` and the Go build cache.
+- [ ] **CLI-PRE-004**: No preset shall set `[ipc] posix_shm`.
+- [ ] **CLI-SEED-001**: After the trust gate and before path canonicalization, `run` and `init` shall create each seed directory declared by an applied preset that doesn't exist, with mode `0700` and missing parents under home created the same way, and then each seed file that doesn't exist, with its declared content and mode `0600`. Every creation shall be exclusive, relative to a directory handle, and shall not follow symlinks. Existing files and directories shall never be modified.
+- [ ] **CLI-SEED-002**: The system shall accept seed files and dirs only from compiled-in presets, and only at paths under home that are outside protected and persistence paths.
+- [ ] **CLI-SEED-003**: The system shall create seed files and dirs only for presets applied by the preset hint, the built-in, managed or user layers, or a project file that has passed the trust gate.
 
 ## User Settings
 

@@ -174,7 +174,7 @@ Addresses that fail are dropped. If none remain, the request gets `403` (`destin
 
 Many corporate networks reach the internet only through a mandatory proxy, and some re-sign TLS with a corporate root.
 
-- **Capture.** At startup, before overwriting them for the agent, EGR records the inherited proxy settings:
+- **Capture.** EGR reads the inherited proxy settings from the CLI's inherited-environment snapshot, taken before anything is stripped or zeroed (CLI-RUN-005):
   - `https_proxy`/`HTTPS_PROXY`, `http_proxy`/`HTTP_PROXY`, `all_proxy`/`ALL_PROXY` (lowercase preferred, as curl does);
   - `no_proxy`/`NO_PROXY`.
 
@@ -264,7 +264,7 @@ The agent must be able to read the trust files, so they can't live in the protec
 
 ### Bundle contents
 
-- **Inherited CA certificates.** At startup EGR records the inherited values of `SSL_CERT_FILE`, `SSL_CERT_DIR`, `NODE_EXTRA_CA_CERTS`, `REQUESTS_CA_BUNDLE`, `CURL_CA_BUNDLE`, `PIP_CERT`, `GIT_SSL_CAINFO`, `CARGO_HTTP_CAINFO` and `AWS_CA_BUNDLE`.
+- **Inherited CA certificates.** From the inherited-environment snapshot, EGR takes the values of `SSL_CERT_FILE`, `SSL_CERT_DIR`, `NODE_EXTRA_CA_CERTS`, `REQUESTS_CA_BUNDLE`, `CURL_CA_BUNDLE`, `PIP_CERT`, `GIT_SSL_CAINFO`, `CARGO_HTTP_CAINFO` and `AWS_CA_BUNDLE`.
   - For each that names a readable file, it reads the PEM certificates. For `SSL_CERT_DIR`, it reads each `*.pem`, `*.crt` and hashed `*.0` file in the directory.
   - Each file is capped at 4 MiB. Non-certificate PEM blocks, such as private keys, are skipped and never written.
   - Unreadable or oversized files produce one warning notice to the CLI each and are skipped.

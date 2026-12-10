@@ -181,7 +181,7 @@ The agent can write anything in `{project}/.git`, so the walk trusts nothing tha
 |---|---|---|
 | `o` | `approve_once`: this request only | `approve_once`: this request only |
 | `s` | `allow_session`: the session key is added to the overlay | `allow_session`: the session key is added to the overlay |
-| `a`, then `Enter` | `allowlist`: persist the exact host (with port, if not 443) to the project's `network.allow` through POL's writer. | **Not offered.** A rule's prompt can't be removed from the project layer (most-restrictive-wins), and allowing destructive actions permanently is a policy edit, not a break-glass choice. |
+| `a`, then `Enter` | `allowlist`: persist the exact host (with port, if not 443) to the project's `network.allow` through POL's writer. If that creates `airlock.toml` in a preset-hinted session, the file also records the preset (POL-PERSIST-006). | **Not offered.** A rule's prompt can't be removed from the project layer (most-restrictive-wins), and allowing destructive actions permanently is a policy edit, not a break-glass choice. |
 | `d`, `Esc`, `Ctrl-C`, `Ctrl-Z`, `Ctrl-D`, timeout | `deny` | `deny` |
 
 - **Session keys:**

@@ -3,7 +3,7 @@
 **LLD:** `docs/llds/action-gating.md` · **Prefix:** `GATE`
 
 Terms used throughout:
-- **Interactive**: as defined by the CLI (stdin and stdout are terminals and `--non-interactive` is not set).
+- **Interactive**: as defined by CLI-INT-001 (stdin is a terminal, stdout is a terminal, airlock is in the terminal's foreground process group at start, and `--non-interactive` is not set).
 - **Evaluated request**: an intercepted request, a TLS-originated `https://` forward request, or a plain-HTTP forward request (EGR).
 - **Session key**: for a network-access prompt, `host:port`; for an action prompt, the matched rule ids, `host:port`, method and concrete path, plus, for a git push, the repository path and the set of refs pushed.
 - **Overlay**: the prompt drawn through PROC's pause/overlay/resume operations (PROC-PTY-003).
@@ -93,7 +93,7 @@ Terms used throughout:
 - [ ] **GATE-CH-001**: In a prompt, the system shall map `o` to approve-once, `s` to allow for the session, `a` to permanent allowlisting (network-access prompts only), and `d`, `Esc`, `Ctrl-C`, `Ctrl-Z` and `Ctrl-D` to deny.
 - [ ] **GATE-CH-002**: When the developer presses `a`, the system shall ask for confirmation, and allowlist only if the next key is `Enter`. Any other key shall return to the choice line.
 - [ ] **GATE-CH-003**: The system shall not offer permanent allowlisting in action prompts.
-- [ ] **GATE-CH-004**: When the developer confirms permanent allowlisting, the system shall persist the exact host, with its port if not 443, to the project's `network.allow` through POL's writer. If POL refuses (POL-PERSIST-002), then the system shall grant approve-once and show the refusal reason and diff in a second overlay.
+- [ ] **GATE-CH-004**: When the developer confirms permanent allowlisting, the system shall persist the exact host, with its port if not 443, to the project's `network.allow` through POL's writer, which records the hinted preset when it creates the file (POL-PERSIST-006). If POL refuses (POL-PERSIST-002), then the system shall grant approve-once and show the refusal reason and diff in a second overlay.
 - [ ] **GATE-CH-005**: When the developer allows for the session, the system shall add the prompt's session key to the session overlay.
 - [ ] **GATE-CH-006**: If the developer has not decided within the prompt timeout (default 60 s; `[gating] prompt_timeout`), then the system shall deny with reason `timeout`.
 - [ ] **GATE-CH-007**: While a prompt for a request is pending, the system shall hold that request without responding.

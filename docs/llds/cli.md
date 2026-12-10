@@ -49,7 +49,9 @@ airlock version
 
 ## Interactive (D8)
 
-**Interactive** ≡ stdin is a terminal **and** stdout is a terminal **and** `--non-interactive` is not set.
+**Interactive** ≡ stdin is a terminal **and** stdout is a terminal **and** airlock is in the terminal's foreground process group at start (`tcgetpgrp(0) == getpgrp()`) **and** `--non-interactive` is not set.
+
+A background job (`airlock run … &`) is therefore non-interactive: it gets no pty (PROC-PTY-002), no prompts, and no project-file review.
 
 - `CI=true`, `CI=1` or a missing controlling terminal do **not** silently change this. They only matter through the two terminal tests.
 - Consumers: POL (project review), PROC (pty relay), GATE (prompts, guard review), CLI (notices, init prompts).
@@ -73,18 +75,25 @@ Session settings live in the user config file alongside policy (POL schema), nev
 
 ```
 ── single-threaded ──────────────────────────────────────────────────────────────
-parse args ─▶ nested-session check ─▶ block signals (PROC) ─▶ resolve locations + integrity (POL)
-  ─▶ open audit sinks; buffer session.start (AUD) ─▶ preset hint; seed files
-  ─▶ resolve policy (POL; may review the project file)
-  ─▶ credentials: env capture, strip, own-environment scrub (CRED-ENV-007)
+parse args ─▶ nested-session check ─▶ block signals (PROC)
+  ─▶ snapshot the inherited environment (one copy, read by EGR and CRED)
+  ─▶ platform detection (LNX-DET / macOS version) ─▶ resolve locations + integrity (POL)
+  ─▶ open audit sinks (records held in memory) ─▶ preset hint
+  ─▶ load policy layers ─▶ trust gate (may review the project file) ─▶ seed files and dirs ─▶ finish resolution (POL)
+  ─▶ credentials: strip, own-environment scrub (CRED-ENV-007)
 ── threads may start from here ──────────────────────────────────────────────────
-  ─▶ audit writer starts, flushes buffered records ─▶ platform detection + sandbox preparation (LNX / MAC)
-  ─▶ proxy listener + token; trust files check (EGR) ─▶ guard snapshot + watches (GATE)
+  ─▶ audit writer starts: session.start (complete), then the held records
+  ─▶ sandbox preparation (LNX / MAC) ─▶ proxy listener + token; trust files check (EGR) ─▶ guard snapshot + watches (GATE)
   ─▶ startup line ─▶ spawn agent (PROC) ─────────────▶ [agent runs]
   ─▶ deferred work: background trust rebuild, git-config conflict scan, ancestor-env scan
 ```
 
-- **Why this order.** CRED-ENV-007 must overwrite airlock's environment block while no other thread can read it, and PROC must block signals before any thread exists. So nothing before the credential step may start a thread: the audit writer holds its first records in memory until then.
+- **Why this order.**
+  - CRED-ENV-007 must overwrite airlock's environment block while no other thread can read it, and PROC must block signals before any thread exists. Nothing before the credential step starts a thread.
+  - **One environment snapshot (E1).** Everything any component needs from the inherited environment (proxy settings and `NO_PROXY`, CA file variables, `GIT_CONFIG_*`, `env:` credential sources) is copied once, into supervisor memory, before anything is stripped or zeroed. Components read only the snapshot, so zeroing a secret-looking `HTTPS_PROXY=http://user:pass@…` can't break corporate proxy chaining.
+  - **`session.start` is complete (E2).** Detection runs before the sinks open, and `session.start` is written when the writer starts, after resolution. It always carries the kernel features and, when resolution succeeded, `policy_hash`. On a pre-spawn abort it is written with what is known, followed by `session.abort`.
+  - **Seeding after review (E6).** Seed files and dirs are created only for presets applied by trusted sources (the hint, the user and managed layers, built-ins) and by a project file that has passed the trust gate. Paths are canonicalized afterwards (POL-TRUST-009), so the new files and dirs are covered by the grants.
+- **Signals before spawn (E4).** SIGINT and the other signals are blocked from the start (PROC-SPAWN-001). While waiting for the developer (project-file review, Keychain-free prompts), the CLI waits on terminal input and the blocked signals together (`signalfd` on Linux, `kqueue` `EVFILT_SIGNAL` on macOS). Ctrl-C delivered as a byte, or SIGINT/SIGTERM/SIGHUP as signals, cancels with `user_cancelled`.
 - **Before spawn**, any failure aborts with exit **125** and a `session.abort` record (AUD-EVT-005).
 - **Deferred work** runs after `exec` succeeds, so it never counts against the start-up budget.
 - **Ctrl-C** before spawn (e.g. during project-file review) aborts with reason `user_cancelled`.
@@ -163,8 +172,9 @@ Goal: a working, reviewed `airlock.toml` in under 30 s, with no network access.
    - **API key bound while a subscription is in use:** if `ANTHROPIC_API_KEY` is set, state that it takes precedence and blocks subscription auth (CRED-CHK-004);
    - on macOS, for each `env:` credential, offer to move it to the Keychain (`airlock secret set <name>`) and print the line to remove from the shell profile.
 7. **Agent credential files (B3-8):** if the preset grants read access to an existing `~/.claude/.credentials.json` or `~/.codex/auth.json`, print the CRED-WARN-003 warning.
-8. **macOS trust:** if Keychain-only clients that hit intercepted hosts are on `PATH` (`gh`, `go`), suggest `airlock trust install`.
-9. Print the quickstart's next line: `airlock run -- <agent>`.
+8. **Python and shared memory (E8):** when the `python` preset is added, print that `multiprocessing` primitives need POSIX shared memory, which is off by default because it is shared with every same-user app, and that `[ipc] posix_shm = true` in the user config turns it on.
+9. **macOS trust:** if Keychain-only clients that hit intercepted hosts are on `PATH` (`gh`, `go`), suggest `airlock trust install`.
+10. Print the quickstart's next line: `airlock run -- <agent>`.
 
 ## `airlock secret`
 
@@ -212,7 +222,17 @@ The content below is policy data compiled into POL's `BuiltinProvider`. Its exac
 
 Agent presets never include credentials (POL-FILE-007), and never include telemetry endpoints that aren't needed to work (e.g. error-reporting hosts). An agent that fails without its telemetry host gets it added after REL verification, with a note.
 
-**State files that may not exist yet.** A grant on a missing path is inert for the session (POL-PATH-007), so `~/.claude.json` would be unwritable on Claude Code's first run. Compiled-in presets may declare **`seed_files`**: before resolving policy, `run` and `init` create each declared file if missing, with the preset's declared initial content (e.g. `{}` for JSON), mode `0600`, using `O_CREAT|O_EXCL|O_NOFOLLOW` relative to a home directory handle. Only compiled-in presets can declare them (they aren't a policy-file key), and only under home, outside protected and persistence paths. An existing file is never touched. If the gated check shows Claude Code replaces `~/.claude.json` by temp file and rename, the preset gets a narrower adjustment then (C5).
+**State files that may not exist yet.** A grant on a missing path is inert for the session (POL-PATH-007), so `~/.claude.json` would be unwritable on Claude Code's first run. Compiled-in presets may declare **`seed_files`** and **`seed_dirs`**. After the trust gate and before canonicalization, `run` and `init` create each declared directory if missing (mode `0700`, with missing parents under home created the same way, each with `mkdirat` relative to the previous directory handle, never following symlinks), and each declared file if missing, with the preset's declared initial content (e.g. `{}` for JSON), mode `0600`, using `O_CREAT|O_EXCL|O_NOFOLLOW` relative to a home directory handle. Only compiled-in presets can declare them (they aren't a policy-file key), and only under home, outside protected and persistence paths. Existing files and directories are never touched.
+
+| Preset | `seed_dirs` | `seed_files` |
+|---|---|---|
+| `claude-code` | `~/.claude` | `~/.claude.json` = `{}` |
+| `codex` | `~/.codex` | — |
+| `cursor-agent` | `~/.cursor` | — |
+| `rust` | `~/.cargo/registry`, `~/.cargo/git` | — |
+| `node` | `~/.npm` | — |
+| `python` | `~/.cache/pip`, `~/.cache/uv` | — |
+| `go` | `~/go/pkg/mod`, the Go build cache | — | If the gated check shows Claude Code replaces `~/.claude.json` by temp file and rename, the preset gets a narrower adjustment then (C5).
 
 ### Toolchain presets
 

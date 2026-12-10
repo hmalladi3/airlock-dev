@@ -151,7 +151,7 @@ review_paths = ["scripts/git-hooks/**"]
 - After token expansion, paths must be absolute. A relative path, an empty component, or a `..` component is an error.
 - **Canonicalization.** The longest existing prefix of the path is canonicalized (symlinks resolved; on macOS this maps `/tmp` → `/private/tmp`, `/var` → `/private/var`, `/etc` → `/private/etc`). The non-existent remainder is appended literally. A grant whose path doesn't exist at session start is **inert for that whole session on both OSes** (LNX and MAC skip it), so the meaning doesn't depend on whether the platform could follow a later-created path. This applies to protected paths too. Each protected path is kept in **both** its literal and canonical forms, so a symlinked `~/.ssh` is protected at its target.
 - **Comparison** is by path component, never by string prefix: `~/.ssh2` is not inside `~/.ssh`. On case-insensitive volumes (the macOS default, detected per volume) components are compared case-insensitively and with Unicode normalization.
-- For **project-layer** paths, canonicalization runs only *after* the trust gate passes. An unreviewed file can't trigger automounts or slow network-filesystem lookups.
+- Canonicalization of **every** layer runs only *after* the trust gate passes and after the CLI's seed hook. An unreviewed file can't trigger automounts or slow network-filesystem lookups, and preset grants see the files and directories the seed hook just created.
 
 ### Domain grammar (`network.allow`)
 
@@ -241,7 +241,7 @@ Consequence: commands that install into those PATH dirs (`cargo install`, `go in
   - non-ASCII, control, bidi and zero-width characters, escaped and flagged.
 
   The developer answers yes or no. Yes replaces the trust entry. No aborts the session.
-- **Non-interactive** (not interactive, i.e. not [stdin and stdout are both terminals and `--non-interactive` is unset]; the term is owned by the CLI LLD): abort, with an error naming `airlock policy trust`.
+- **Non-interactive** (not interactive as defined by CLI-INT-001: stdin and stdout are terminals, airlock is in the foreground process group, and `--non-interactive` is unset): abort, with an error naming `airlock policy trust`.
 
 ### Project-layer restrictions (apply even after review)
 
@@ -284,8 +284,9 @@ A session resolves its policy once at start. Changes to `airlock.toml` while it 
 
 ```
 resolve locations (home via getpwuid, config/state dirs) ─▶ integrity checks on airlock's own files
-  ─▶ discover {project} ─▶ providers load layers (parse, shape-validate, expand tokens; trusted layers canonicalized)
-  ─▶ trust gate (project layer approved, or abort) ─▶ canonicalize project-layer paths
+  ─▶ discover {project} ─▶ providers load layers (parse, shape-validate, expand tokens; no canonicalization yet)
+  ─▶ trust gate (project layer approved, or abort) ─▶ seed hook (CLI creates applied presets' seed files and dirs)
+  ─▶ canonicalize every layer's paths
   ─▶ project-layer restrictions ─▶ merge (union allows/denies; named-entry collision rules)
   ─▶ validate (nesting rule, protected/persistence rules, dir-not-in-writable-grant, cross-references)
   ─▶ ResolvedPolicy { rules + provenance, policy_hash }
@@ -304,6 +305,8 @@ When the developer chooses "allowlist permanently" in a break-glass prompt (GATE
 3. Edits the content with a format-preserving TOML editor, so comments and ordering survive.
 4. Writes to a random temp name with `openat(O_CREAT|O_EXCL|O_NOFOLLOW, 0600)`, then `fsync`, then `renameat` over `airlock.toml`, then `fsync`s the directory.
 5. Replaces the trust entry (hash and snapshot) with the new content, and emits an audit event.
+
+When the writer **creates** `airlock.toml` during a session that used a preset hint (POL-PROV-005), the new file also contains `extends = ["<hinted preset>"]`. Otherwise the hint would stop applying from the next session on, because the file now exists.
 
 `airlock init` writes `airlock.toml` with the same procedure. The running session receives the grant through GATE's in-memory overlay, not by re-resolving.
 

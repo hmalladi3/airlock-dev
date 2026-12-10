@@ -76,7 +76,7 @@ Terms used throughout:
 
 ## Corporate Upstream Proxy
 
-- [ ] **EGR-UP-001**: At session start, the system shall capture the inherited `https_proxy`, `HTTPS_PROXY`, `http_proxy`, `HTTP_PROXY`, `all_proxy`, `ALL_PROXY`, `no_proxy` and `NO_PROXY` values, preferring the lowercase form of each pair.
+- [ ] **EGR-UP-001**: The system shall read from the inherited-environment snapshot (CLI-RUN-005) the inherited `https_proxy`, `HTTPS_PROXY`, `http_proxy`, `HTTP_PROXY`, `all_proxy`, `ALL_PROXY`, `no_proxy` and `NO_PROXY` values, preferring the lowercase form of each pair.
 - [ ] **EGR-UP-002**: Where an inherited `http://` or `https://` upstream proxy is set, for each destination not excluded by the inherited no-proxy list (curl's matching rules), the system shall reach that destination through the upstream proxy, using `CONNECT` for TLS and tunnels and an absolute-form request for plain HTTP.
 - [ ] **EGR-UP-003**: The system shall send userinfo credentials from the inherited proxy URL as Basic `Proxy-Authorization` to that upstream proxy only, and shall not place them in the agent's environment.
 - [ ] **EGR-UP-004**: If the inherited proxy URL uses a `socks` scheme, then the system shall not use it, and shall print one startup warning.
