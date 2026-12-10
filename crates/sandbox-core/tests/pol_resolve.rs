@@ -870,3 +870,44 @@ fn project_layer_own_rules_stay_restricted_even_next_to_presets() {
     let e = resolve(&w, &ctx, vec![Box::new(BuiltinProvider), Fixed::new("project-file", Project, "extends = [\"rust\"]\n[filesystem]\nwrite = [\"~/.cargo/registry\"]\n")]);
     assert_eq!(e.unwrap_err().spec, "POL-PROJ-003");
 }
+
+// ================================================================== review round 2
+
+// @spec POL-MERGE-005, POL-PATH-004
+#[cfg(target_os = "macos")]
+#[test]
+fn persistence_paths_match_case_insensitively_on_macos() {
+    let w = World::new();
+    fs::write(w.home.join(".zshrc"), "").unwrap();
+    w.mkdir(".local/bin");
+    merge_err(&w, &[(User, "[filesystem]\nwrite = [\"~/.ZSHRC\"]\n")], "POL-MERGE-005");
+    merge_err(&w, &[(User, "[filesystem]\nwrite = [\"~/.Local/Bin\"]\n")], "POL-MERGE-005");
+    merge_err(&w, &[(User, "[filesystem]\nwrite = [\"~/.LOCAL\"]\n")], "POL-MERGE-005");
+}
+
+// @spec POL-MERGE-004, POL-PATH-003
+#[test]
+fn innocent_looking_project_symlink_into_protected_dir_is_caught_after_canonicalization() {
+    let w = World::new();
+    let ssh = w.mkdir(".ssh");
+    symlink(&ssh, w.project.join("innocent-link")).unwrap();
+    merge_err(&w, &[(User, "[filesystem]\nread = [\"{project}/innocent-link\"]\n")], "POL-MERGE-004");
+    merge_err(&w, &[(Project, "[filesystem]\nread = [\"{project}/innocent-link\"]\n")], "POL-MERGE-004");
+    merge_err(&w, &[(User, "[filesystem]\nread = [\"{project}/innocent-link/id_ed25519\"]\n")], "POL-MERGE-004");
+    let e = merge(&w, &[(Project, "[filesystem]\nwrite = [\"{project}/innocent-link\"]\n")]).unwrap_err();
+    assert!(e.spec == "POL-MERGE-004" || e.spec == "POL-PROJ-003", "{e}");
+    // A symlink to a harmless dir is fine and resolves to its target.
+    let ok = w.mkdir("shared");
+    symlink(&ok, w.project.join("shared-link")).unwrap();
+    let p = merge_ok(&w, &[(User, "[filesystem]\nread = [\"{project}/shared-link\"]\n")]);
+    assert!(paths(&p.filesystem.read).contains(&ok));
+}
+
+// @spec POL-MERGE-005, POL-PATH-003
+#[test]
+fn project_symlink_into_persistence_path_cannot_be_written() {
+    let w = World::new();
+    let bin = w.mkdir(".local/bin");
+    symlink(&bin, w.project.join("tools")).unwrap();
+    merge_err(&w, &[(User, "[filesystem]\nwrite = [\"{project}/tools\"]\n")], "POL-MERGE-005");
+}

@@ -722,3 +722,97 @@ fn export_has_its_own_verifiable_chain_and_references_source() {
     let head_b: Value = serde_json::from_slice(&line_vec(&b)[0]).unwrap();
     assert_ne!(head["prev"], head_b["prev"], "each export gets a fresh nonce");
 }
+
+// ================================================================== review round 2
+
+use sandbox_core::audit::replay::{parse_since, render_file};
+
+// @spec AUD-REPLAY-001
+#[test]
+fn replay_of_a_live_session_shows_in_progress_and_its_records() {
+    let (_t, dir) = sessions_dir();
+    let p = dir.join("live.jsonl");
+    let ls = line_vec(&sealed_log());
+    fs::write(&p, join(&ls[..3])).unwrap();
+    let holder = File::open(&p).unwrap();
+    assert!(lock_ex_nb(&holder));
+    let out = render_file(&p, &Filter::default()).unwrap();
+    assert!(out.lines().next().unwrap().contains("in progress"), "{out}");
+    assert!(out.contains("github.com") && out.contains("10.0.0.5:5432"), "records written so far are shown:\n{out}");
+    assert!(!out.contains("unverified"), "an in-progress prefix that chains correctly is not unverified");
+    drop(holder);
+    assert!(render_file(&p, &Filter::default()).unwrap().lines().next().unwrap().contains("unsealed"));
+    fs::write(&p, sealed_log()).unwrap();
+    assert!(render_file(&p, &Filter::default()).unwrap().lines().next().unwrap().contains("intact and sealed"));
+    assert!(render_file(&dir.join("missing.jsonl"), &Filter::default()).is_err());
+}
+
+// @spec AUD-REPLAY-003
+#[test]
+fn since_accepts_rfc3339_and_relative_durations() {
+    let now = SystemTime::UNIX_EPOCH + Duration::from_secs(1_800_000_000);
+    let at = |s: u64, ns: u32| SystemTime::UNIX_EPOCH + Duration::new(s, ns);
+    assert_eq!(parse_since("2023-11-14T22:13:20Z", now).unwrap(), at(1_700_000_000, 0));
+    assert_eq!(parse_since("2023-11-14T22:13:20.5Z", now).unwrap(), at(1_700_000_000, 500_000_000));
+    assert_eq!(parse_since("2023-11-14T22:13:20.000000001Z", now).unwrap(), at(1_700_000_000, 1));
+    assert_eq!(parse_since("2023-11-14T23:13:20+01:00", now).unwrap(), at(1_700_000_000, 0));
+    assert_eq!(parse_since("2023-11-14T21:43:20-00:30", now).unwrap(), at(1_700_000_000, 0));
+    assert_eq!(parse_since("2023-11-14t22:13:20z", now).unwrap(), at(1_700_000_000, 0), "RFC 3339 allows lowercase t/z");
+    assert_eq!(parse_since("90s", now).unwrap(), now - Duration::from_secs(90));
+    assert_eq!(parse_since("30m", now).unwrap(), now - Duration::from_secs(1800));
+    assert_eq!(parse_since("2h", now).unwrap(), now - Duration::from_secs(7200));
+    assert_eq!(parse_since("7d", now).unwrap(), now - DAY * 7);
+    assert_eq!(parse_since("0s", now).unwrap(), now);
+    for bad in [
+        "", "5", "5w", "-5m", "+5m", "5 m", " 5m", "5m ", "m", "1.5h", "yesterday", "2023-13-01T00:00:00Z", "2023-02-30T00:00:00Z",
+        "2023-11-14 22:13:20Z", "2023-11-14T22:13:20", "2023-11-14", "2023-11-14T25:00:00Z", "99999999999999999999d",
+    ] {
+        assert!(parse_since(bad, now).is_err(), "{bad:?} accepted");
+    }
+}
+
+// @spec AUD-EXPORT-002
+#[test]
+fn project_under_home_is_replaced_before_home() {
+    let log = build_log(&[
+        ("session.start", json!({"project_root": "/home/alice/work/repo"})),
+        ("net.request", json!({
+            "a": "/home/alice/work/repo/src/main.rs",
+            "b": "see /home/alice/work/repo/src/main.rs:12 and /home/alice/notes.txt",
+            "c": "/home/alice",
+            "d": "/home/alice/work/repository/x",
+            "e": "/home/alicex/y",
+            "f": "/home/alice/work/repo"
+        })),
+        ("session.end", json!({})),
+    ]);
+    let v: Vec<Value> = export_text(&log, &opts()).lines().map(|l| serde_json::from_str(l).unwrap()).collect();
+    let d = &v.iter().find(|r| r["type"] == "net.request").unwrap()["data"];
+    assert_eq!(d["a"], "{project}/src/main.rs");
+    assert_eq!(d["b"], "see {project}/src/main.rs:12 and ~/notes.txt");
+    assert_eq!(d["c"], "~");
+    assert_eq!(d["d"], "~/work/repository/x", "a longer sibling name is not the project");
+    assert_eq!(d["e"], "/home/alicex/y", "home is matched on a component boundary only");
+    assert_eq!(d["f"], "{project}");
+}
+
+// @spec AUD-EXPORT-003
+#[test]
+fn pseudonyms_are_numbered_in_first_seen_order_per_kind() {
+    let o = ExportOptions { redact_hosts: true, ..opts() };
+    let v: Vec<Value> = export_text(&rich_log(), &o).lines().map(|l| serde_json::from_str(l).unwrap()).collect();
+    let data = |i: usize, k: &str| v[i]["data"][k].as_str().unwrap().to_string();
+    // Index 0 is the export's own header, so rich_log record i is export record i + 1.
+    // rich_log order: wiki.corp.example (host), 10.1.2.3 twice, fd12::1, 169.254.10.10, buildbox, socket path.
+    assert_eq!(data(3, "host"), "host-1");
+    assert_eq!(data(4, "dest"), "ip-1:5432");
+    assert_eq!(data(5, "dest"), "ip-1:6379");
+    assert_eq!(data(6, "dest"), "[ip-2]:80");
+    assert_eq!(data(7, "dest"), "ip-3:80");
+    assert_eq!(data(9, "host"), "host-2");
+    assert_eq!(data(10, "dest"), "path-1");
+    // Deterministic per export: a second export of the same log has the same contents (only the chain differs).
+    let again: Vec<Value> = export_text(&rich_log(), &o).lines().map(|l| serde_json::from_str(l).unwrap()).collect();
+    let datas = |v: &[Value]| v.iter().map(|r| r["data"].clone()).collect::<Vec<_>>();
+    assert_eq!(datas(&v), datas(&again));
+}

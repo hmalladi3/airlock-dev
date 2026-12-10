@@ -21,3 +21,16 @@ pub fn escape_terminal(s: &str) -> String {
     let _ = s;
     todo!("AUD-REPLAY-004")
 }
+
+/// Render a log file, reporting "in progress" while a live session holds its lock
+/// (AUD-REPLAY-001).
+pub fn render_file(path: &std::path::Path, filter: &Filter) -> Result<String, crate::audit::verify::VerifyError> {
+    let _ = (path, filter);
+    todo!("AUD-REPLAY-001")
+}
+
+/// Parse `--since`: an RFC 3339 timestamp or `<n>s|m|h|d` back from `now` (AUD-REPLAY-003).
+pub fn parse_since(text: &str, now: SystemTime) -> Result<SystemTime, String> {
+    let _ = (text, now);
+    todo!("AUD-REPLAY-003")
+}

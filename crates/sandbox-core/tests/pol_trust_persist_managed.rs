@@ -879,3 +879,154 @@ fn loaded_bundle_layer_has_managed_kind_and_provenance() {
     assert_eq!(r.prov.source, b.path().to_str().unwrap());
     assert_eq!((r.prov.line, r.prov.col), (3, 10));
 }
+
+// ================================================================== review round 2
+
+// @spec POL-TRUST-001
+#[test]
+fn concurrent_sessions_never_see_a_partial_trust_entry() {
+    let w = World::new();
+    let projects: Vec<PathBuf> = (0..4)
+        .map(|i| {
+            let p = w.home.join(format!("work/p{i}"));
+            fs::create_dir_all(&p).unwrap();
+            p
+        })
+        .collect();
+    let dir = w.loc.state_dir.clone();
+    std::thread::scope(|s| {
+        // Writers: every thread rewrites the shared project and its own one, with sizes that vary.
+        for (i, own) in projects.iter().enumerate() {
+            let dir = dir.clone();
+            let shared = w.project.clone();
+            s.spawn(move || {
+                let st = TrustStore::open(&dir).unwrap();
+                for n in 0..60 {
+                    let body = format!("# writer {i} round {n}\n{}", "x".repeat((n * 997 + i * 131) % 20_000));
+                    st.set(&shared, body.as_bytes()).unwrap();
+                    st.set(own, body.as_bytes()).unwrap();
+                }
+            });
+        }
+        // Readers: every observed entry must be internally consistent.
+        for _ in 0..4 {
+            let dir = dir.clone();
+            let shared = w.project.clone();
+            s.spawn(move || {
+                let st = TrustStore::open(&dir).unwrap();
+                for _ in 0..300 {
+                    if let Some(e) = st.get(&shared).unwrap() {
+                        assert_eq!(e.sha256, sha(&e.snapshot), "torn trust entry observed");
+                        assert!(e.snapshot.starts_with(b"# writer "));
+                    }
+                }
+            });
+        }
+    });
+    let st = store(&w);
+    for p in projects.iter().chain([&w.project]) {
+        let e = st.get(p).unwrap().expect("entry survives concurrent writers");
+        assert_eq!(e.sha256, sha(&e.snapshot));
+    }
+    // Only entries remain in the store: no leftover temp files.
+    for f in fs::read_dir(w.loc.state_dir.join("trust")).unwrap() {
+        let n = f.unwrap().file_name().into_string().unwrap();
+        assert!(!n.contains("tmp") && !n.starts_with('.'), "leftover temp file {n}");
+    }
+}
+
+// @spec POL-PERSIST-004
+#[test]
+fn persist_into_inline_network_table() {
+    let original = "# team policy\nnetwork = { allow = [\"a.example\"], unknown = \"deny\" }\n[filesystem]\nread = [\"/opt/x\"]\n";
+    let mut p = Persist::new(Some(original));
+    p.add("b.example", None).unwrap();
+    let text = p.file();
+    assert!(text.starts_with("# team policy\n"), "{text}");
+    assert!(text.contains("[filesystem]\nread = [\"/opt/x\"]\n"), "rest of file untouched:\n{text}");
+    let t: toml::Table = text.parse().unwrap();
+    let hosts: Vec<&str> = t["network"]["allow"].as_array().unwrap().iter().map(|v| v.as_str().unwrap()).collect();
+    assert_eq!(hosts, ["a.example", "b.example"]);
+    assert_eq!(t["network"]["unknown"].as_str(), Some("deny"));
+    assert_eq!(text.matches("network").count(), 1, "no second [network] table added:\n{text}");
+}
+
+// @spec POL-PERSIST-004
+#[test]
+fn persist_keeps_crlf_line_endings() {
+    let original = "# windows-edited\r\n[network]\r\nallow = [\"a.example\"]\r\n\r\n[filesystem]\r\nread = [\"/opt/x\"]\r\n";
+    let mut p = Persist::new(Some(original));
+    p.add("b.example", None).unwrap();
+    let text = p.file();
+    assert!(text.contains("b.example"));
+    assert!(!text.replace("\r\n", "").contains('\n'), "LF without CR introduced:\n{text:?}");
+    assert!(text.starts_with("# windows-edited\r\n[network]\r\n"), "{text:?}");
+    assert!(text.ends_with("[filesystem]\r\nread = [\"/opt/x\"]\r\n"), "{text:?}");
+}
+
+// @spec POL-PERSIST-004
+#[test]
+fn persist_creating_network_table_in_crlf_file_uses_crlf() {
+    let original = "[filesystem]\r\nread = [\"/opt/x\"]\r\n";
+    let mut p = Persist::new(Some(original));
+    p.add("a.example", None).unwrap();
+    let text = p.file();
+    assert!(text.starts_with(original), "{text:?}");
+    assert!(!text.replace("\r\n", "").contains('\n'), "LF-only line added: {text:?}");
+}
+
+fn sig_lines(b: &Bundle) -> Vec<String> {
+    fs::read_to_string(b.dir.join("bundle.toml.minisig")).unwrap().lines().map(String::from).collect()
+}
+
+// @spec POL-MGD-003
+#[test]
+fn single_bit_flips_anywhere_in_the_signature_are_rejected() {
+    let b = Bundle::new();
+    b.write("bundle_version = 1\n");
+    let good = sig_lines(&b);
+    let b64 = base64::engine::general_purpose::STANDARD;
+    let raw = b64.decode(&good[1]).unwrap();
+    assert_eq!(raw.len(), 74, "alg(2) + key id(8) + signature(64)");
+    // Key id flipped: must not verify (and must not be treated as another key silently).
+    // Signature bytes flipped at the start, middle and end.
+    for (pos, what) in [(2, "key id"), (9, "key id end"), (10, "sig start"), (42, "sig middle"), (73, "sig end")] {
+        let mut r = raw.clone();
+        r[pos] ^= 0x01;
+        let mut lines = good.clone();
+        lines[1] = b64.encode(&r);
+        fs::write(b.dir.join("bundle.toml.minisig"), lines.join("\n") + "\n").unwrap();
+        assert_eq!(b.load().unwrap_err().spec, "POL-MGD-003", "{what} bit flip accepted");
+    }
+    // The global signature (line 4) flipped.
+    let mut g = b64.decode(&good[3]).unwrap();
+    g[0] ^= 0x80;
+    let mut lines = good.clone();
+    lines[3] = b64.encode(&g);
+    fs::write(b.dir.join("bundle.toml.minisig"), lines.join("\n") + "\n").unwrap();
+    assert_eq!(b.load().unwrap_err().spec, "POL-MGD-003", "global signature bit flip accepted");
+    // Restoring the original makes it load again: the failures were the flips.
+    fs::write(b.dir.join("bundle.toml.minisig"), good.join("\n") + "\n").unwrap();
+    b.load().unwrap();
+}
+
+// @spec POL-MGD-003
+#[test]
+fn truncated_or_malformed_signature_files_are_rejected() {
+    let b = Bundle::new();
+    b.write("bundle_version = 1\n");
+    let good = sig_lines(&b);
+    let b64 = base64::engine::general_purpose::STANDARD;
+    let short = b64.encode(&b64.decode(&good[1]).unwrap()[..40]);
+    for (what, text) in [
+        ("1 line", good[..1].join("\n") + "\n"),
+        ("2 lines", good[..2].join("\n") + "\n"),
+        ("3 lines", good[..3].join("\n") + "\n"),
+        ("empty", String::new()),
+        ("short signature blob", format!("{}\n{short}\n{}\n{}\n", good[0], good[2], good[3])),
+        ("non-base64 global sig", format!("{}\n{}\n{}\n!!!!\n", good[0], good[1], good[2])),
+    ] {
+        fs::write(b.dir.join("bundle.toml.minisig"), text).unwrap();
+        assert_eq!(b.load().unwrap_err().spec, "POL-MGD-003", "{what} accepted");
+    }
+}

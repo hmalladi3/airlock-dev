@@ -381,3 +381,16 @@ fn git_in_home_itself_does_not_make_home_the_root() {
     fs::create_dir_all(&d).unwrap();
     assert_eq!(discover_project_root(&d, &w.home).unwrap(), d, "walk stops before home");
 }
+
+// ================================================================== review round 2
+
+// @spec POL-LOC-004, POL-PATH-004
+#[cfg(target_os = "macos")]
+#[test]
+fn placement_inside_project_detected_case_insensitively_on_macos() {
+    let w = World::new();
+    let upper = PathBuf::from(w.project.to_str().unwrap().to_uppercase()).join("cache");
+    let mut loc = w.loc.clone();
+    loc.cache_dir = upper;
+    assert_eq!(loc.check_placement(&w.project, &w.tmp, &[]).unwrap_err().spec, "POL-LOC-004");
+}

@@ -90,7 +90,7 @@ The walk ends *before* the canonical home and at `/`. If neither marker is found
 
 ## File Syntax
 
-TOML, with `deny_unknown_fields` everywhere. The file size limit is 256 KiB.
+TOML, with `deny_unknown_fields` everywhere. The file size limit is 256 KiB. An empty file is an empty layer. A leading UTF-8 byte-order mark is rejected rather than silently stripped, because the trusted bytes and the parsed bytes must be the same.
 
 ```toml
 version = 1
@@ -222,7 +222,7 @@ Consequence: commands that install into those PATH dirs (`cargo install`, `go in
 ### Trust store
 
 - The trust store lives at `<state dir>/trust/`, which is a protected path. It holds **one current entry per (canonical project root, `airlock.toml`)**. Each entry records the SHA-256 of the trusted bytes and a **snapshot** of those bytes, so later changes can be shown as a diff.
-- Approving a new version **replaces** the entry. Older versions are not kept as trusted, so a rollback to a previously approved looser file counts as a change.
+- Entries are replaced atomically (temp file and rename), so concurrent sessions in the same project never read a half-written entry. Approving a new version **replaces** the entry. Older versions are not kept as trusted, so a rollback to a previously approved looser file counts as a change.
 
 ### Loading the project file
 
@@ -302,7 +302,7 @@ When the developer chooses "allowlist permanently" in a break-glass prompt (GATE
 
 1. **Checks trust first.** It reads `airlock.toml` (`O_NOFOLLOW`, regular file) and requires its hash to equal the current trust entry. A missing file counts as matching only when the trust store has no entry for this project. If the file was changed since it was trusted, persisting is refused: the grant degrades to approve-once, the developer sees the diff, and an audit event records it.
 2. Opens the project root as a directory handle (`O_DIRECTORY|O_NOFOLLOW`) and checks that its device and inode still match the session's `{project}`.
-3. Edits the content with a format-preserving TOML editor, so comments and ordering survive.
+3. Edits the content with a format-preserving TOML editor, so comments, ordering and line endings (LF or CRLF) survive, whether `allow` sits in a `[network]` table or an inline table.
 4. Writes to a random temp name with `openat(O_CREAT|O_EXCL|O_NOFOLLOW, 0600)`, then `fsync`, then `renameat` over `airlock.toml`, then `fsync`s the directory.
 5. Replaces the trust entry (hash and snapshot) with the new content, and emits an audit event.
 

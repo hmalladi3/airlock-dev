@@ -704,3 +704,46 @@ fn sensitive_port_neighbours_allowed() {
 fn project_credentials_rejected_even_for_harmless_hosts() {
     rejects(Project, "[[credentials]]\nname = \"x\"\nsource = \"env:X\"\ndestinations = [\"github.com\"]\n", "POL-PROJ-001");
 }
+
+// ================================================================== review round 2
+
+// @spec POL-FILE-001
+#[test]
+fn empty_whitespace_and_comment_only_files_are_empty_layers() {
+    for body in ["", "\n", "   \n\t\n", "\r\n", "# just a comment\n# another\n"] {
+        let l = accepts(Project, body);
+        assert!(l.extends.is_empty() && l.filesystem.read.is_empty() && l.filesystem.write.is_empty(), "{body:?}");
+        assert!(l.network.allow.is_empty() && l.network.unknown.is_none() && l.gates.is_empty() && l.credentials.is_empty(), "{body:?}");
+        assert_eq!(l.version, 1, "absent version defaults to 1");
+    }
+}
+
+// @spec POL-FILE-001
+#[test]
+fn leading_byte_order_mark_is_rejected() {
+    let e = rejects(User, "\u{feff}[network]\nallow = [\"a.example\"]\n", "POL-FILE-001");
+    assert_eq!(e.line, Some(1));
+    assert!(e.message.to_lowercase().contains("byte-order mark") || e.message.contains("BOM"), "{e}");
+    rejects(Project, "\u{feff}", "POL-FILE-001");
+    // A BOM-like character later in a string is just content (and still LDH-checked where it matters).
+    rejects(User, "[network]\nallow = [\"a\u{feff}.example\"]\n", "POL-NET-003");
+}
+
+// @spec POL-FILE-001
+#[test]
+fn crlf_files_parse_with_correct_positions() {
+    let l = accepts(User, "version = 1\r\n[network]\r\nallow = [\"a.example\"]\r\n");
+    assert_eq!(l.network.allow[0].value.host, "a.example");
+    assert_eq!((l.network.allow[0].prov.line, l.network.allow[0].prov.col), (3, 10));
+    let e = parse(User, "version = 1\r\n[network]\r\nallw = []\r\n").unwrap_err();
+    assert_eq!(e.line, Some(3));
+}
+
+// @spec POL-FILE-001
+#[test]
+fn inline_network_table_is_equivalent() {
+    let l = accepts(User, "network = { allow = [\"a.example\"], loopback_ports = [3000] }\n");
+    assert_eq!(l.network.allow[0].value.host, "a.example");
+    assert_eq!(l.network.loopback_ports[0].value, 3000);
+    rejects(User, "network = { allw = [] }\n", "POL-FILE-001");
+}

@@ -595,3 +595,175 @@ fn sync_happens_within_about_a_second_while_running() {
     s.write(&[sealed(2, "{}")]).unwrap();
     assert!(s.stats.syncs.load(Ordering::SeqCst) > base, "no sync after a second of writes");
 }
+
+// ================================================================== review round 2
+
+// @spec AUD-FLOOD-004, AUD-EVT-004
+#[test]
+fn open_run_is_flushed_before_the_seal() {
+    let (_t, dir) = sessions_dir();
+    let (w, h) = AuditWriter::start(config(&dir), vec![], header()).unwrap();
+    for i in 0..5 {
+        h.send(denied_connect(100 + i, "10.9.9.9:22")).unwrap();
+    }
+    w.seal(end(200));
+    let v = local_json(&dir);
+    assert_eq!(types(&v), ["session.start", "audit.coalesced", "session.end"]);
+    assert_eq!(v[1]["data"]["count"], "5");
+    assert_eq!(v[1]["data"]["first_ev_ns"], "100");
+    assert_eq!(v[1]["data"]["last_ev_ns"], "104");
+    assert_eq!(v[1]["data"]["dest"], "10.9.9.9:22");
+    assert_eq!(v[1]["data"]["type"], "net.connect");
+    assert_eq!(v[1]["data"]["decision"], "deny");
+    assert_eq!(v[2]["data"]["counts"]["net.connect"]["deny"], "5", "counts are events, not records");
+    assert!(v[2]["data"]["counts"].get("audit.coalesced").is_none(), "writer records are not counted as events");
+}
+
+// @spec AUD-FLOOD-004
+#[test]
+fn open_run_is_flushed_before_cap_reached() {
+    let (_t, dir) = sessions_dir();
+    let mut c = config(&dir);
+    c.cap_bytes = 2048;
+    let (w, h) = AuditWriter::start(c, vec![], header()).unwrap();
+    for i in 0..5 {
+        h.send(denied_connect(100 + i, "10.9.9.9:22")).unwrap();
+    }
+    h.send(event(300, EventType::DnsResolve, json!({"host": "big.example", "decision": "allow", "pad": "x".repeat(3000)}))).unwrap();
+    w.seal(end(400));
+    let v = local_json(&dir);
+    assert_eq!(types(&v), ["session.start", "audit.coalesced", "audit.cap_reached", "session.end"]);
+    assert_eq!(v[1]["data"]["count"], "5");
+    let end = &v[3]["data"];
+    assert_eq!(end["suppressed"]["dns.resolve"]["allow"], "1");
+    assert_eq!(end["counts"]["net.connect"]["deny"], "5");
+    assert_eq!(end["counts"]["dns.resolve"]["allow"], "1", "suppressed events were still received");
+}
+
+// @spec AUD-FLOOD-004, AUD-WR-004
+#[test]
+fn open_run_is_flushed_within_about_a_second_without_further_events() {
+    let (_t, dir) = sessions_dir();
+    let (w, h) = AuditWriter::start(config(&dir), vec![], header()).unwrap();
+    h.send(denied_connect(1, "10.9.9.9:22")).unwrap();
+    h.send(denied_connect(2, "10.9.9.9:22")).unwrap();
+    thread::sleep(Duration::from_millis(1400));
+    let mid = local_json(&dir);
+    assert_eq!(types(&mid), ["session.start", "audit.coalesced"], "run not flushed while idle");
+    assert_eq!(mid[1]["data"]["count"], "2");
+    // The run is closed: an identical denial now starts a new run, here a run of one.
+    h.send(denied_connect(3, "10.9.9.9:22")).unwrap();
+    w.seal(end(10));
+    let v = local_json(&dir);
+    assert_eq!(types(&v), ["session.start", "audit.coalesced", "net.connect", "session.end"]);
+    assert_eq!(v[2]["ev_ns"], "3");
+    assert_eq!(v[3]["data"]["counts"]["net.connect"]["deny"], "3");
+}
+
+// @spec AUD-FLOOD-001
+#[test]
+fn run_window_is_measured_from_the_first_event() {
+    let (_t, dir) = sessions_dir();
+    let (w, h) = AuditWriter::start(config(&dir), vec![], header()).unwrap();
+    // 0, 0.6 s, 1.0 s are within 1 s of the first; 1.2 s is not, even though it is 0.2 s after the previous.
+    for ns in [0u64, 600_000_000, 1_000_000_000, 1_200_000_000] {
+        h.send(denied_connect(ns, "10.9.9.9:22")).unwrap();
+    }
+    w.seal(end(2_000_000_000));
+    let v = local_json(&dir);
+    assert_eq!(types(&v), ["session.start", "audit.coalesced", "net.connect", "session.end"]);
+    assert_eq!(v[1]["data"]["count"], "3");
+    assert_eq!(v[1]["data"]["last_ev_ns"], "1000000000");
+    assert_eq!(v[2]["ev_ns"], "1200000000");
+}
+
+// @spec AUD-FLOOD-001
+#[test]
+fn coalescing_key_includes_type_and_decision() {
+    let (_t, dir) = sessions_dir();
+    let (w, h) = AuditWriter::start(config(&dir), vec![], header()).unwrap();
+    h.send(event(1, EventType::NetConnect, json!({"dest": "a.example:443", "decision": "deny"}))).unwrap();
+    h.send(event(2, EventType::NetRequest, json!({"dest": "a.example:443", "decision": "deny"}))).unwrap();
+    h.send(event(3, EventType::NetRequest, json!({"dest": "a.example:443", "decision": "deny_degraded"}))).unwrap();
+    w.seal(end(10));
+    assert_eq!(types(&local_json(&dir)), ["session.start", "net.connect", "net.request", "net.request", "session.end"]);
+}
+
+// @spec AUD-STORE-003, AUD-ANCHOR-002, AUD-WR-001
+#[test]
+fn concurrent_sessions_in_one_sessions_dir_stay_separate_and_intact() {
+    let (_t, dir) = sessions_dir();
+    let ids: Vec<String> = (0..6).map(|i| ulid::Ulid::from_parts(1_700_000_000_000 + i, i as u128).to_string()).collect();
+    let finals: Vec<[u8; 32]> = thread::scope(|s| {
+        let hs: Vec<_> = ids
+            .iter()
+            .map(|id| {
+                let dir = dir.clone();
+                let id = id.clone();
+                s.spawn(move || {
+                    let mut c = config(&dir);
+                    c.session_id = id.clone();
+                    let (w, h) = AuditWriter::start(c, vec![], header()).unwrap();
+                    for i in 0..300 {
+                        h.send(event(i, EventType::DnsResolve, json!({"host": format!("{id}-{i}.example"), "decision": "allow"}))).unwrap();
+                    }
+                    w.seal(end(1_000)).final_hash
+                })
+            })
+            .collect();
+        hs.into_iter().map(|h| h.join().unwrap()).collect()
+    });
+    for (id, fin) in ids.iter().zip(&finals) {
+        let p = dir.join(format!("{id}.jsonl"));
+        assert_eq!(sandbox_core::audit::verify::verify_file(&p).unwrap(), sandbox_core::audit::verify::VerifyStatus::IntactSealed);
+        let text = std::fs::read_to_string(&p).unwrap();
+        for other in ids.iter().filter(|o| *o != id) {
+            assert!(!text.contains(&format!("{other}-")), "records of {other} leaked into {id}");
+        }
+        assert_eq!(text.lines().count(), 302);
+        let _ = fin;
+    }
+    let idx = read_index(&dir).unwrap();
+    assert_eq!(idx.len(), 6);
+    for (id, fin) in ids.iter().zip(&finals) {
+        let e = idx.iter().find(|e| &e.session_id == id).expect("index entry per session");
+        assert_eq!(&e.final_hash, fin);
+    }
+}
+
+// @spec AUD-ANCHOR-002
+#[test]
+fn concurrent_index_appends_never_interleave() {
+    use sandbox_core::audit::store::{IndexEntry, append_index};
+    let (_t, dir) = sessions_dir();
+    thread::scope(|s| {
+        for t in 0..16u8 {
+            let dir = dir.clone();
+            s.spawn(move || {
+                for n in 0..50u8 {
+                    let e = IndexEntry {
+                        session_id: format!("{t:02}-{n:02}-{}", "Z".repeat(200)),
+                        start: SystemTime::UNIX_EPOCH + Duration::from_secs(1),
+                        end: SystemTime::UNIX_EPOCH + Duration::from_secs(2),
+                        status: SealStatus::Sealed,
+                        final_hash: [t ^ n; 32],
+                    };
+                    append_index(&dir, &e).unwrap();
+                }
+            });
+        }
+    });
+    let raw = std::fs::read_to_string(dir.join("index.jsonl")).unwrap();
+    assert!(raw.ends_with('\n'));
+    let lines: Vec<&str> = raw.lines().collect();
+    assert_eq!(lines.len(), 800);
+    for l in &lines {
+        serde_json::from_str::<Value>(l).unwrap_or_else(|e| panic!("interleaved line {l:?}: {e}"));
+    }
+    let idx = read_index(&dir).unwrap();
+    assert_eq!(idx.len(), 800);
+    let mut ids: Vec<&str> = idx.iter().map(|e| e.session_id.as_str()).collect();
+    ids.sort();
+    ids.dedup();
+    assert_eq!(ids.len(), 800, "every entry present exactly once");
+}

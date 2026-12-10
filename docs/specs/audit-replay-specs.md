@@ -16,7 +16,7 @@ Terms used throughout:
 - [ ] **AUD-REC-005**: The system shall encode every unsigned 64-bit value in an audit record as a decimal string.
 - [ ] **AUD-REC-006**: The system shall compute each record's `hash` as SHA-256 over the raw 32 bytes of `prev` concatenated with the JCS serialization of the record without its `hash` field. Record 0's `prev` shall be a 32-byte random session nonce.
 - [ ] **AUD-REC-007**: The system shall encode a byte string that is not valid UTF-8 as an object `{"b64": "<standard base64>"}` in place of a JSON string.
-- [ ] **AUD-REC-008**: The system shall truncate any audit string field longer than 4 KiB to 4 KiB, followed by the suffix `…[+N bytes]`, and shall cap a record's total argv content at 16 KiB.
+- [ ] **AUD-REC-008**: After scrubbing (AUD-SCRUB-001), the system shall truncate any audit string field longer than 4 KiB to at most 4 KiB, cut on a UTF-8 character boundary and followed by the suffix `…[+N bytes]`, where N is the number of bytes removed. It shall cap a record's total argv content at 16 KiB.
 
 ## Events
 
@@ -27,7 +27,7 @@ Terms used throughout:
   - `policy_hash` when policy resolution succeeded.
 - [ ] **AUD-EVT-002**: Where `--unsafe-no-kernel-sandbox` is in effect, `session.start` shall record `protection: "unprotected"` and list each protection that is disabled. Otherwise it shall record `protection: "kernel"`.
 - [ ] **AUD-EVT-003**: `session.start` shall record the audit coverage that applies on the host platform: which denial kinds (network, direct connect, filesystem, credential, gating) are observable.
-- [ ] **AUD-EVT-004**: When a session's agent has exited and cleanup is complete, the system shall write `session.end` as the final record. It shall carry the exit code, duration, record counts by type and decision, and suppressed counts by type and decision.
+- [ ] **AUD-EVT-004**: When a session's agent has exited and cleanup is complete, the system shall write `session.end` as the final record. It shall carry the exit code, duration, counts of the events received from producers by type and decision (each event in a coalesced run counted individually; events without a decision counted under `none`), and suppressed counts by type and decision.
 - [ ] **AUD-EVT-005**: When a session aborts before the agent is spawned, the system shall still write a session log containing `session.start` and a final `session.abort`. `session.start` shall omit `policy_hash` if resolution failed. `session.abort` shall carry a reason code (`policy_untrusted`, `policy_invalid`, `kernel_unsupported`, `integrity_check_failed`, or `sink_open_failed`) and the error detail.
 - [ ] **AUD-EVT-006**: In `net.request` records, the system shall omit URL userinfo and record query parameter names without their values.
 - [ ] **AUD-EVT-007**: `cred.inject` and `cred.withheld` records shall contain the credential name and the destination host, and shall never contain a credential value.
@@ -37,7 +37,7 @@ Terms used throughout:
 ## Seal Anchoring
 
 - [ ] **AUD-ANCHOR-001**: When a session log is sealed, the system shall print one line to stderr containing the session id and a prefix of the final record's hash.
-- [ ] **AUD-ANCHOR-002**: When a session log is sealed or its seal fails, the system shall append an entry to `<state dir>/sessions/index.jsonl`. The entry shall contain the session id, start time, end time, status (`sealed`, `aborted`, or `seal_failed`) and the final hash.
+- [ ] **AUD-ANCHOR-002**: When a session log is sealed or its seal fails, the system shall append an entry to `<state dir>/sessions/index.jsonl`. The entry shall contain the session id, start time, end time, status (`sealed`, `aborted`, or `seal_failed`) and the final hash. Each entry shall be appended as one complete line in a single `O_APPEND` write, so entries from concurrent sessions never interleave.
 
 ## Writer
 
@@ -51,7 +51,8 @@ Terms used throughout:
 
 ## Flood Control
 
-- [ ] **AUD-FLOOD-001**: The audit writer shall collapse consecutive denied events with the same `type`, destination and decision occurring within a 1 s window into one `audit.coalesced` record, carrying `count`, `first_ev_ns` and `last_ev_ns`.
+- [ ] **AUD-FLOOD-001**: The audit writer shall collapse a run of two or more consecutive denied events with the same `type`, destination and decision, each within 1 s (by `ev_ns`) of the run's first event, into one `audit.coalesced` record carrying the `type`, destination, decision, `count`, `first_ev_ns` and `last_ev_ns`. A run of one event shall be written as that event's own record.
+- [ ] **AUD-FLOOD-004**: The audit writer shall close an open run, writing it per AUD-FLOOD-001, before handling any non-matching event, before `audit.cap_reached`, before the seal, and at the latest 1 s after dequeuing the run's first event.
 - [ ] **AUD-FLOOD-002**: When writing a record would make a session log exceed 100 MiB, the audit writer shall write one `audit.cap_reached` record. From then on it shall write only seal and `audit.degraded` records, and shall count every other event by type and decision.
 - [ ] **AUD-FLOOD-003**: The system shall include the suppressed-event counts accumulated under AUD-FLOOD-002 in the seal record's data, chained like every other record.
 
@@ -62,8 +63,8 @@ Terms used throughout:
   - the raw value;
   - standard and URL-safe base64 at all three byte alignments, with alignment-dependent edge characters trimmed;
   - lowercase and uppercase hex;
-  - percent-encoding with lowercase and uppercase hex digits;
-  - the JSON-escaped form.
+  - the value's UTF-8 bytes with any of them percent-encoded, in lowercase or uppercase hex (so `%C3%A4` for `ä`, and RFC 3986 unreserved characters either encoded or not);
+  - the value with any of its characters written as a JSON escape: `\"`, `\\`, `\/`, `\b`, `\f`, `\n`, `\r`, `\t`, or `\uXXXX` in either hex case, including surrogate pairs for characters outside the BMP.
 - [ ] **AUD-SCRUB-003**: When the credential broker registers an additional credential value during a session, the scrubber shall apply it to every record processed afterward. The redaction set shall never shrink during a session.
 - [ ] **AUD-SCRUB-004**: The scrubber shall replace each match of a registered credential value form with `[REDACTED:<credential-name>]`.
 - [ ] **AUD-SCRUB-005**: The scrubber shall detect these token formats in any string field, including URL paths and argv, and replace each match with `[REDACTED:pattern:<kind>]`:
@@ -110,9 +111,9 @@ Terms used throughout:
 
 ## Replay
 
-- [ ] **AUD-REPLAY-001**: When `airlock replay` is given a session, the system shall verify the log's chain before rendering. It shall display one status in a header: intact and sealed, unsealed, in progress, or broken at a given `seq`.
+- [ ] **AUD-REPLAY-001**: When `airlock replay` is given a session, the system shall verify the log's chain before rendering. It shall display one status in a header: intact and sealed, unsealed, in progress (the log is locked by a running session; the records written so far are still rendered), or broken at a given `seq`.
 - [ ] **AUD-REPLAY-002**: If `airlock replay` finds a broken chain, then the system shall still render all records and mark every record after the break as unverified.
-- [ ] **AUD-REPLAY-003**: `airlock replay` shall support filtering records by type (`--type`), by denied decisions (`--denied`), and by start time (`--since`).
+- [ ] **AUD-REPLAY-003**: `airlock replay` shall support filtering records by type (`--type`), by denied decisions (`--denied`), and by start time (`--since`). `--since` shall accept an RFC 3339 timestamp or a relative duration (`<n>s`, `<n>m`, `<n>h`, `<n>d`, counted back from now), and shall reject any other value with a usage error.
 - [ ] **AUD-REPLAY-004**: When rendering audit content to a terminal, the system shall display C0 and C1 control characters, bidi-override characters and zero-width characters as visible escapes.
 
 ## Verify
@@ -134,13 +135,13 @@ Terms used throughout:
   1. the project root becomes `{project}`;
   2. the home directory becomes `~`;
   3. the username becomes `<user>`.
-- [ ] **AUD-EXPORT-003**: Where `--redact-hosts` is given, `airlock export` shall replace these with pseudonyms (`host-N`, `ip-N`):
+- [ ] **AUD-EXPORT-003**: Where `--redact-hosts` is given, `airlock export` shall replace these with pseudonyms (`host-N` for hostnames, `ip-N` for addresses, `path-N` for unix paths):
   - hostnames under no public suffix;
   - hostnames under the user config's `[audit] internal_domains`;
   - RFC 1918, ULA and link-local addresses;
   - unix paths under home.
 
-  The pseudonyms shall be derived with a random salt generated per export and never stored.
+  Pseudonyms shall be numbered from 1 in first-seen order within one export, separately for each kind. The same value shall get the same pseudonym throughout one export. The mapping shall never be stored or written.
 - [ ] **AUD-EXPORT-004**: `airlock export` shall re-apply the scrubber's pattern detectors and structural rules (AUD-SCRUB-005, AUD-SCRUB-006, AUD-EVT-006) to every exported record.
 - [ ] **AUD-EXPORT-005**: If the source log is broken or unsealed, then `airlock export` shall refuse unless `--force` is given. With `--force`, it shall state the source's verification status in the export header and, for Markdown, at the top of the output.
 - [ ] **AUD-EXPORT-006**: `airlock export` shall chain the exported records with a new nonce. The export header shall carry the source log's final hash and verification status.

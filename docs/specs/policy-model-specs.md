@@ -35,7 +35,7 @@ Terms used throughout:
 
 ## File Syntax
 
-- [ ] **POL-FILE-001**: The system shall parse every policy file (user, project, managed bundle) as TOML, and shall reject any unknown key at any nesting level.
+- [ ] **POL-FILE-001**: The system shall parse every policy file (user, project, managed bundle) as TOML, and shall reject any unknown key at any nesting level. An empty or whitespace-only file shall parse as an empty layer. A file starting with a UTF-8 byte-order mark shall be rejected.
 - [ ] **POL-FILE-002**: If any policy file exceeds 256 KiB, then the system shall reject it.
 - [ ] **POL-FILE-003**: The system shall accept a policy file whose `version` key is absent or equal to `1`, and shall reject any other value.
 - [ ] **POL-FILE-004**: The system shall reject any `extends` entry that does not name a compiled-in preset.
@@ -92,7 +92,7 @@ Terms used throughout:
 
 ## Project Policy Trust
 
-- [ ] **POL-TRUST-001**: The system shall keep the trust store under `<state dir>/trust/`, with at most one entry per (canonical project root, `airlock.toml`). Each entry holds the SHA-256 of the trusted bytes and a snapshot of those bytes.
+- [ ] **POL-TRUST-001**: The system shall keep the trust store under `<state dir>/trust/`, with at most one entry per (canonical project root, `airlock.toml`). Each entry holds the SHA-256 of the trusted bytes and a snapshot of those bytes. Each entry shall be replaced atomically (temp file and rename), so concurrent sessions never read a partial entry.
 - [ ] **POL-TRUST-002**: When loading the project file, the system shall open `airlock.toml` without following symlinks, and shall abort session start unless it is a regular file of at most 256 KiB.
 - [ ] **POL-TRUST-003**: When loading the project file, the system shall read its bytes once and use those same bytes for review display, hashing and parsing.
 - [ ] **POL-TRUST-004**: When the project file's SHA-256 equals its trust entry's hash, the system shall load the project layer without prompting.
@@ -137,7 +137,7 @@ Terms used throughout:
   3. write and `fsync` the temp file;
   4. rename it over `airlock.toml`;
   5. `fsync` the directory.
-- [ ] **POL-PERSIST-004**: When editing an existing `airlock.toml`, the system shall preserve existing comments, key order and formatting outside the changed entry.
+- [ ] **POL-PERSIST-004**: When editing an existing `airlock.toml`, the system shall preserve existing comments, key order, formatting and line endings (LF or CRLF) outside the changed entry, whether `network.allow` is in a `[network]` table, a multi-line array or an inline table.
 - [ ] **POL-PERSIST-005**: After writing `airlock.toml`, the system shall replace the project's trust entry with the new content's hash and snapshot, and record a `policy.persisted` audit event.
 - [ ] **POL-PERSIST-006**: When the writer creates `airlock.toml` during a session that applied a preset hint, the new file shall contain `extends` listing that preset.
 

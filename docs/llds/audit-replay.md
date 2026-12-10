@@ -45,7 +45,7 @@ A session log is a sequence of **records**. Record 0 is the header (`session.sta
 - `seq` order is arrival order at the writer, and may differ slightly from `ev_ns` order. Readers that care about causality sort by `ev_ns`. All u64 values are encoded as decimal strings, so they survive JSON parsers that lose precision above 2^53.
 - **JCS** means RFC 8785 JSON Canonicalization Scheme, exactly. Each stored line is the JCS serialization of the full record, `hash` included. The verifier rejects duplicate keys, and rejects any line that is not byte-identical to its own JCS form. A SIEM's parser and airlock's verifier therefore cannot read different values from the same bytes.
 - **Byte strings that aren't valid UTF-8**, such as Linux paths and argv, are encoded as `{"b64": "<base64>"}` instead of plain strings.
-- **Field limits:** any string field is capped at 4 KiB. A truncated field ends with `…[+N bytes]`. Total argv is capped at 16 KiB.
+- **Field limits:** any string field is capped at 4 KiB, after scrubbing, cut on a UTF-8 boundary. A truncated field ends with `…[+N bytes]`. Total argv is capped at 16 KiB.
 
 ### Event types (v1)
 
@@ -117,7 +117,7 @@ producers ──(bounded MPSC, 4096 records; bounded-wait send)──▶ writer 
 
 An agent can generate cheap denied events (connect or DNS attempts) to bloat logs or force pruning. Three limits apply:
 
-- **Coalescing.** Consecutive denied events with the same `type`, destination and decision within a 1 s window collapse into one `audit.coalesced` record carrying `count`, `first_ev_ns` and `last_ev_ns`.
+- **Coalescing.** A run of two or more consecutive denied events with the same `type`, destination and decision, each within 1 s (by `ev_ns`) of the run's first, collapses into one `audit.coalesced` record carrying `count`, `first_ev_ns` and `last_ev_ns`. A run of one is written as itself, so a single denial keeps its full fields. The writer holds an open run only as an event, not a record: it closes the run before any non-matching event, before `audit.cap_reached`, before the seal, and at most 1 s after dequeuing its first event, so at most ~1 s of denials is at risk in a crash (the same bound as durability). `session.end` counts events, so a coalesced run of 50 counts as 50.
 - **Per-session cap: 100 MiB.** When the log would exceed it, the writer writes one `audit.cap_reached` record. After that it writes only seal-relevant records, and **counts** everything else by type and decision. The counts go into the seal (`session.end.data.suppressed`), so the chain stays intact and the gap is recorded inside it.
 - **Field limits** (see Envelope).
 
@@ -129,8 +129,8 @@ Every string field passes through an Aho–Corasick matcher before the record is
 - the raw value,
 - standard and URL-safe base64 at all three byte offsets, with the edge characters that depend on surrounding bytes trimmed, so secrets *embedded* in base64 (e.g. Basic auth `x-access-token:<token>`) are caught,
 - lowercase and uppercase hex,
-- percent-encoding in both hex cases,
-- the JSON-escaped form.
+- the value with any of its bytes percent-encoded in either hex case (matched by decoding, so mixed and partial encodings are caught),
+- the value with any characters JSON-escaped (`\"`, `\\`, `\/`, `\uXXXX` in either case, surrogate pairs), also matched by decoding.
 
 CRED **pushes** additions to the writer during the session, for example when a refreshed token arrives. The set only grows. Secrets shorter than 8 bytes are not matched by substring, and CRED warns about them at load. Matches become `[REDACTED:<credential-name>]`.
 
@@ -196,7 +196,8 @@ pub trait AuditSink: Send {
 All three are offline, read-only operations over a log file.
 
 - **`airlock replay <id>`** renders a terminal timeline with filters (`--type`, `--denied`, `--since`).
-  - It verifies the chain first and shows the status in a header: ✓ intact and sealed / ⚠ unsealed / ⧗ in progress / ✗ broken at seq N.
+  - It verifies the chain first and shows the status in a header: ✓ intact and sealed / ⚠ unsealed / ⧗ in progress / ✗ broken at seq N. An in-progress log still renders what has been written.
+  - `--since` takes an RFC 3339 timestamp or a relative duration (`90s`, `30m`, `2h`, `7d`).
   - On a broken chain, records after the break are marked unverified.
   - **All record content is escaped before display.** C0 and C1 control characters (including ESC, so no ANSI or OSC sequences), bidi overrides and zero-width characters are shown as visible escapes. An agent-chosen hostname cannot rewrite the terminal or the clipboard.
 - **`airlock verify <id>`** runs the chain check only, and reports through its exit code:
@@ -213,7 +214,7 @@ All three are offline, read-only operations over a log file.
 - **`airlock export <id>`** produces a shareable copy:
   - **Format:** JSONL (default), or a Markdown summary (`--format md`). In Markdown, all record content sits inside fenced code blocks, so links and images from agent-controlled strings never render.
   - **Redaction is on by default.** It is applied in a fixed order, on path and word boundaries only: project root → `{project}`, home → `~`, username → `<user>` (only where it appears as a whole path component or word).
-  - **`--redact-hosts`** replaces internal hosts and addresses with pseudonyms (`host-1`, `ip-1`). Internal means: hosts under no public suffix, hosts under the user config's `[audit] internal_domains`, RFC 1918 / ULA / link-local addresses, and unix paths under home. Pseudonyms use a random salt per export, which is never stored, so they can't be reversed with a dictionary.
+  - **`--redact-hosts`** replaces internal hosts, addresses and unix paths with pseudonyms (`host-1`, `ip-1`, `path-1`). Internal means: hosts under no public suffix, hosts under the user config's `[audit] internal_domains`, RFC 1918 / ULA / link-local addresses, and unix paths under home. Pseudonyms are numbered in first-seen order within the export and the mapping is never stored, so they carry no information beyond order and can't be reversed or correlated across exports.
   - **Second scrub.** Export re-runs the pattern detectors and structural rules. CRED-managed secrets were never written, so no secret redaction set is needed at export time.
   - **Bad sources.** If the source log is broken or unsealed, export refuses unless `--force` is given. With `--force`, the source status appears in the export header and at the top of Markdown output.
   - **Its own chain.** The export gets its own chain, because redaction changes contents. Its header carries the source's final hash and verification status, **for reference**. Redaction is lossy, so verifying an export proves only the export's own integrity, not that it derives from a given source.
