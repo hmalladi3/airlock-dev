@@ -256,7 +256,7 @@ fn prune_skips_logs_locked_by_running_sessions_and_takes_prune_lock() {
 
 // @spec AUD-STORE-008
 #[test]
-fn concurrent_prune_waits_for_or_skips_while_lock_held() {
+fn prune_does_nothing_while_another_prune_holds_the_lock() {
     let (_t, dir) = sessions_dir();
     let now = SystemTime::now();
     for i in 0..25 {
