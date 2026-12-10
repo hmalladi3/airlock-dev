@@ -89,11 +89,7 @@ Terms used throughout:
   - stop writing to that sink;
   - write an `audit.degraded` record to every remaining working sink;
   - enter the degraded state, which shall not be exited for the rest of the session.
-- [ ] **AUD-FAIL-003**: While the session is degraded, the system shall:
-  - deny new egress requests and close open egress tunnels and intercepted connections;
-  - deny new `connect()` calls from the sandbox;
-  - withhold all credential injection;
-  - deny every action subject to break-glass gating.
+- [ ] **AUD-FAIL-003**: While the session is degraded, no enforcement component shall make a new permissive decision: no new egress, no new `connect()`, no credential injection, and no gated action allowed. Each enforcement component specifies its concrete degraded-state behavior in its own specs, citing AUD-FAIL-003. Those components are the egress proxy (EGR), the Linux connect supervisor (LNX), the credential broker (CRED), and action gating (GATE).
 - [ ] **AUD-FAIL-004**: While the session is degraded, the system shall not terminate the agent process tree because of the audit failure.
 - [ ] **AUD-FAIL-005**: When the session enters the degraded state, the system shall print one notice to the developer's terminal. The notice shall name the failed sink and give the count of records that were queued but not persisted to it.
 - [ ] **AUD-FAIL-006**: If an optional sink fails, then the system shall stop writing to that sink for the rest of the session, write an `audit.degraded` record to the remaining sinks, and not enter the degraded state.
