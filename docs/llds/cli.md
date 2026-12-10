@@ -232,7 +232,7 @@ Agent presets never include credentials (POL-FILE-007), and never include teleme
 | `rust` | `~/.cargo/registry`, `~/.cargo/git` | — |
 | `node` | `~/.npm` | — |
 | `python` | `~/.cache/pip`, `~/.cache/uv` | — |
-| `go` | `~/go/pkg/mod`, the Go build cache | — | If the gated check shows Claude Code replaces `~/.claude.json` by temp file and rename, the preset gets a narrower adjustment then (C5).
+| `go` | `~/go/pkg/mod`, the Go build cache | — | The gated check showed Claude Code replaces `~/.claude.json` by rename; the preset's approach is pending decision F1.
 
 ### Toolchain presets
 
@@ -269,10 +269,13 @@ Toolchain presets never grant writes to persistence paths (`~/.cargo/bin`, `~/go
 - LNX/MAC: `[ipc] posix_shm` grants `/dev/shm` (Linux) and `ipc-posix-shm*` (macOS).
 - CRED-WARN, EGR-GIT-002/003, EGR-TRUST-003 and GATE-GRD-008 emit notices to the CLI instead of printing.
 
-### Gated checks before Phase 5 tests (TODO)
-- Each agent preset's exact files and hosts.
-- Whether Claude Code writes `~/.claude.json` in place or via a sibling temp file and rename. A file grant can't cover creating a sibling in `~`; if it renames, the preset needs another approach.
-- Whether Claude Code accepts `{}` as an initial `~/.claude.json`.
+### Gated checks: results (2026-12-10, macOS 15 (Darwin 24.6, arm64), against a local TLS fixture signed by a test CA)
+- **`~/.claude.json` is replaced by rename, with a lock file (Claude Code 2.1.341).** Each save creates `~/.claude.json.lock` and `~/.claude.json.tmp.<pid>.<hex>` in home, then renames over the file (its inode changes). When only in-place writes are allowed, Claude Code still works but never saves state, so every session is a first run. A grant on the file alone is not enough. Linux can't grant creation of those siblings without granting create and delete on all of `~`. **Pending decision F1.**
+- **`{}` is accepted** as an initial `~/.claude.json`; Claude Code fills it in.
+- **`CLAUDE_CONFIG_DIR`** moves everything, `.claude.json` included, into that directory; nothing is written directly in home.
+- **Hosts seen** in a `-p` session through a logging proxy: claude-code — `api.anthropic.com` only; codex 0.175.0 — `api.openai.com`, `chatgpt.com`, plus `github.com` and `api.github.com` (not needed to work; left out of the preset, prompted as usual).
+- **Files:** codex wrote only under `~/.codex` (SQLite with `-wal`/`-shm`, covered by the directory grant).
+- **Still open:** cursor-agent (not installed here); interactive-mode hosts for claude-code (`statsig.anthropic.com`, `console.anthropic.com`, `claude.ai` stay until measured).
 
 ### Deferred
 1. `airlock run --profile <name>` (named user-defined session profiles).

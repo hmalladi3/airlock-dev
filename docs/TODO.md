@@ -2,11 +2,11 @@
 
 ## In progress
 
-- Empirical gated checks (client behavior on this Mac; Linux kernel checks where a Linux kernel is reachable)
+- Empirical gated checks: macOS client checks done (results in EGR/CRED/CLI/REL LLDs); Linux kernel checks blocked on a Linux VM
 
 ## Up next
 
-- **Gate before Phase 5 EGR/CRED tests — client behavior checks on real tools:** codex reqwest root store (webpki vs native); `PIP_CERT` vs pip ≥24.2 truststore; httpx 0.28 `SSL_CERT_FILE`; cargo libgit2 + `CARGO_HTTP_CAINFO` on macOS; github.com git smart-HTTP with Bearer vs Basic; axios HTTPS-over-proxy (absolute-form?); Claude Code custom-key approval keyed on key value; `rustls-native-certs` ≥0.7 honoring `SSL_CERT_FILE` on macOS; Claude Code macOS Keychain credential storage under Seatbelt; Claude Code / Anthropic SDK prefix validation of `sk-ant-` / `sk-ant-oat01-` placeholders; agent preset file and host lists (claude-code, codex, cursor-agent); Claude Code `~/.claude.json` write method (in place vs temp+rename) and `{}` initial content; macOS LibreSSL verifying minisign signatures in `install.sh`
+- **Gate before Phase 5 EGR/CRED/CLI tests — still open:** github.com git smart-HTTP Bearer vs Basic (needs a real token); Claude Code custom-key approval keyed on key value (interactive); cursor-agent files and hosts (not installed); claude-code interactive-mode hosts. Settled 2026-12-10: codex root store, pip, httpx, cargo/libgit2, axios, rustls-native-certs, Keychain under Seatbelt, placeholder prefixes, `~/.claude.json` write method and `{}`, LibreSSL
 
 - **Gate before Phase 5 Linux tests:** Linux empirical tests (need 5.15 + 6.x VMs): `open(O_RDONLY|O_TRUNC)` truncation under Landlock ABI<3; stacked seccomp `NEW_LISTENER` + `CONTINUE` bypass; `CONFIG_PROC_CHILDREN` availability on Ubuntu/Debian/RHEL/Fedora/Arch
 
@@ -28,7 +28,13 @@
 
 ## Waiting on the user
 
+- F1: Claude Code saves `~/.claude.json` by lock file + temp file + rename in `~` (recommend: `claude-code` preset sets `CLAUDE_CONFIG_DIR=~/.claude` unless already set, and seeds `~/.claude/.claude.json` once as a copy of `~/.claude.json`, or `{}` if missing)
+- F2: stock macOS can't verify minisign in `install.sh` (recommend: on macOS, fall back to verifying the binary's Developer ID signature pinned to the `airlock-sh` Team ID, plus notarization, plus SHA-256)
+- Linux kernel checks need a Linux environment: Docker daemon is not running and no VM tool is installed (recommend: `brew install lima` and two VMs, Ubuntu 22.04 (5.15) and a 6.x kernel)
+
 ## Done
+
+- 2026-12-10: macOS empirical client checks run; results recorded in EGR (all six confirm design), CRED (Keychain unreachable under Seatbelt; placeholders accepted), CLI (`~/.claude.json` rename → F1; codex hosts/files), REL (LibreSSL can't verify → REL-INST-004 wording, F2)
 
 - 2026-12-10: Phase 4 findings E1–E8 applied: single inherited-env snapshot (CLI-RUN-005), complete `session.start` (CLI-RUN-006), foreground-pgrp in the interactive definition (CLI-INT-001, cascaded to POL/PROC/GATE terms), signal-aware pre-spawn waits (CLI-RUN-007), preset recorded when break-glass creates `airlock.toml` (POL-PERSIST-006), seeds after the trust gate with canonicalization after seeding (CLI-SEED-001–003, POL-TRUST-009), `seed_dirs` (CLI-PRE-003), POSIX shm off with an `init` hint (CLI-PRE-004, CLI-INIT-014)
 

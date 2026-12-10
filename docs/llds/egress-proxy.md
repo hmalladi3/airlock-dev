@@ -361,14 +361,19 @@ For every **exact** hostname in `network.allow` (wildcards excluded), EGR append
 ### Resolved
 1. ✅ Corporate proxy chaining and inherited CAs (B3-1); trust files in `<cache dir>/trust/` (B3-2); axios `https://` forward requests (B3-3); private ranges for exact-host allows only (B3-4); code-and-package hosts always intercepted (B3-6). All decided 2026-12-10.
 
-### Gated checks before Phase 5 tests (TODO)
-Client behavior that can't be settled from documentation:
-- codex's root store;
-- `PIP_CERT` with pip's truststore default;
-- httpx and `SSL_CERT_FILE`;
-- cargo/libgit2 and `CARGO_HTTP_CAINFO` on macOS;
-- axios's forward form;
-- `rustls-native-certs` honoring `SSL_CERT_FILE` on macOS.
+### Gated checks: results (2026-12-10, macOS 15 (Darwin 24.6, arm64), against a local TLS fixture signed by a test CA)
+All six confirm the design. No spec changes.
+
+| Check | Result |
+|---|---|
+| codex 0.175.0 root store | Honors `SSL_CERT_FILE` on both its HTTPS and WebSocket transports (also its own `CODEX_CA_CERTIFICATE`). Sends `Authorization: Bearer <placeholder>`. |
+| pip 26.2 (truststore default) | Honors `PIP_CERT` and `REQUESTS_CA_BUNDLE`; ignores `SSL_CERT_FILE`. Both are set (EGR-ENV-004). |
+| httpx 0.29 | Honors `SSL_CERT_FILE`. |
+| cargo 1.x, macOS | `CARGO_HTTP_CAINFO` honored by both the sparse registry (curl) and libgit2 git dependencies. |
+| axios 1.22 | Tunnels HTTPS with `CONNECT`. Absolute-form `https://` support stays for older axios. |
+| `rustls-native-certs` 0.8.5 | Honors `SSL_CERT_FILE` on macOS, replacing the system roots, so `bundle.pem` must keep the system roots (it does). |
+| Node 25 (extra) | Honors `NODE_EXTRA_CA_CERTS` and `SSL_CERT_FILE`. |
+| Go 1.26 (extra) | Ignores `SSL_CERT_FILE` on macOS, as designed (Keychain-only client: `trust install`). |
 
 ### Deferred
 1. SOCKS5, for clients and as an upstream.

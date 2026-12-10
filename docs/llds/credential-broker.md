@@ -229,11 +229,14 @@ These are emitted as notices to the CLI after the agent is spawned, off the star
 ### Resolved
 1. ✅ Foreign-credential denial (B3-5), stable placeholders with prefixes (B3-7), subscription OAuth via `CLAUDE_CODE_OAUTH_TOKEN` and agent credential files out of scope with a warning (B3-8). All decided 2026-12-10.
 
-### Gated checks before Phase 5 tests (TODO)
-- github.com git smart-HTTP accepting Bearer versus Basic.
-- Claude Code's custom-key approval keyed on the key value.
-- Claude Code's macOS Keychain credential storage under Seatbelt.
-- Whether Claude Code or the Anthropic SDKs validate the `sk-ant-`/`sk-ant-oat01-` prefixes.
+### Gated checks
+Results (2026-12-10, macOS 15 (Darwin 24.6, arm64), against a local TLS fixture signed by a test CA; Claude Code 2.1.341):
+- **Keychain under Seatbelt: confirmed.** Claude Code keeps its subscription login in the login-keychain item `Claude Code-credentials` (no `~/.claude/.credentials.json`). With securityd lookups denied, as MAC denies them, the item can't be read. The `init` walkthrough (`claude setup-token` → `airlock secret set claude-oauth`) is required.
+- **Placeholder prefixes: accepted.** `ANTHROPIC_API_KEY=sk-ant-airlock_…` is sent unchanged as `x-api-key`, and `CLAUDE_CODE_OAUTH_TOKEN=sk-ant-oat01-airlock_…` as `Authorization: Bearer`. Neither is validated locally.
+
+Still open (before Phase 5 CRED tests):
+- github.com git smart-HTTP accepting Bearer versus Basic (needs a real token).
+- Claude Code's custom-key approval keyed on the key value (interactive only; the `customApiKeyResponses` field exists in 2.1.341).
 
 ### Cascade obligations
 - CLI (Batch 4): `airlock secret set|reset-placeholders`; the `init` subscription-auth walkthrough.
