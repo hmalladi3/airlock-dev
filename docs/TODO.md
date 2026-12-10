@@ -2,11 +2,11 @@
 
 ## In progress
 
-- Phase 3 Batch 2: LNX/MAC/PROC LLDs rewritten with probe fixes + D1–D9; specs drafted in `docs/specs/{linux-sandbox,macos-sandbox,process-supervision}-specs.md`; awaiting review
+- Phase 2 Batch 3: draft `EGR`, `CRED`, `GATE` LLDs (incorporating Batch 1–2 obligations)
 
 ## Up next
 
-- Linux empirical tests (need 5.15 + 6.x VMs): `open(O_RDONLY|O_TRUNC)` truncation under Landlock ABI<3; stacked seccomp `NEW_LISTENER` + `CONTINUE` bypass; `CONFIG_PROC_CHILDREN` availability on Ubuntu/Debian/RHEL/Fedora/Arch
+- **Gate before Phase 5 Linux tests:** Linux empirical tests (need 5.15 + 6.x VMs): `open(O_RDONLY|O_TRUNC)` truncation under Landlock ABI<3; stacked seccomp `NEW_LISTENER` + `CONTINUE` bypass; `CONFIG_PROC_CHILDREN` availability on Ubuntu/Debian/RHEL/Fedora/Arch
 
 - Phase 2 Batch 2 (LNX, MAC, PROC), then Batch 3 (EGR, CRED, GATE), then Batch 4 (CLI, REL)
 - **Binding interface obligations from Batch 1** (each consumer LLD/spec must implement and cite):
@@ -30,6 +30,8 @@
 ## Waiting on the user
 
 ## Done
+
+- 2026-12-10: Batch 2 (LNX, MAC, PROC) approved and locked through Phase 4; D4 `/proc/self` (agent pid only) and D6 sensitive-port rejection confirmed — revisit `/proc` if REL matrix shows runtime breakage
 
 - 2026-12-10: Batch 2 decisions D1–D9 applied; POL updated (D6 `network.loopback_ports` + sensitive-port list, D8 interactive term, POL-PATH-007 inert missing-path grants); HLD cascaded
 
