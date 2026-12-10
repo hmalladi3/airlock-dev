@@ -2,9 +2,11 @@
 
 ## In progress
 
-- Phase 2 Batch 2: `docs/llds/linux-sandbox.md`, `macos-sandbox.md`, `process-supervision.md` drafted; LLD edge-case probe running
+- Phase 2 Batch 2: LNX/MAC/PROC drafted, probed, macOS empirically spiked (2026-12-10); awaiting user decisions D1–D9 before applying fixes
 
 ## Up next
+
+- Linux empirical tests (need 5.15 + 6.x VMs): `open(O_RDONLY|O_TRUNC)` truncation under Landlock ABI<3; stacked seccomp `NEW_LISTENER` + `CONTINUE` bypass; `CONFIG_PROC_CHILDREN` availability on Ubuntu/Debian/RHEL/Fedora/Arch
 
 - Phase 2 Batch 2 (LNX, MAC, PROC), then Batch 3 (EGR, CRED, GATE), then Batch 4 (CLI, REL)
 - **Binding interface obligations from Batch 1** (each consumer LLD/spec must implement and cite):
