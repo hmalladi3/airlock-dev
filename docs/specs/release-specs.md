@@ -35,8 +35,9 @@ Terms used throughout:
 - [ ] **REL-INST-002**: The crate shall install with `cargo install --locked` and produce a binary named `airlock`.
 - [ ] **REL-INST-003**: `install.sh` shall define all its logic in a function invoked on the script's last line.
 - [ ] **REL-INST-004**: `install.sh` shall verify `SHA256SUMS.minisig` against its embedded public key using `minisign`, or else OpenSSL ≥ 1.1.1 (not LibreSSL, which lacks BLAKE2b and Ed25519), and verify the archive's SHA-256 against `SHA256SUMS`, before writing any binary.
-- [ ] **REL-INST-005**: If `install.sh` cannot verify the signature, then it shall exit non-zero with instructions to install `minisign`, unless `--insecure-skip-signature` is given, in which case it shall still verify SHA-256 and print a warning.
+- [ ] **REL-INST-005**: If `install.sh` cannot verify the signature by REL-INST-004 or REL-INST-007, then it shall exit non-zero with instructions to install `minisign`, unless `--insecure-skip-signature` is given, in which case it shall still verify SHA-256 and print a warning.
 - [ ] **REL-INST-006**: `install.sh` shall install to `~/.local/bin` by default or to `--prefix`, never invoke `sudo`, and support `--version vX.Y.Z`.
+- [ ] **REL-INST-007**: On macOS, where neither `minisign` nor OpenSSL ≥ 1.1.1 is available, `install.sh` shall accept the archive only if its SHA-256 matches `SHA256SUMS` and the unpacked binary passes `codesign --verify --strict` against a requirement pinning the `airlock-sh` Team ID embedded in the script, and `spctl --assess --type execute`.
 
 ## CI
 

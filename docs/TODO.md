@@ -2,7 +2,7 @@
 
 ## In progress
 
-- Empirical gated checks: macOS client checks done (results in EGR/CRED/CLI/REL LLDs); Linux kernel checks blocked on a Linux VM
+- Empirical gated checks: macOS client checks done (results in EGR/CRED/CLI/REL LLDs); Linux kernel checks next: create Lima VMs (Ubuntu 22.04 / 5.15, Ubuntu 24.04 / 6.8) and run O_TRUNC, stacked seccomp notifier, CONFIG_PROC_CHILDREN
 
 ## Up next
 
@@ -28,11 +28,9 @@
 
 ## Waiting on the user
 
-- F1: Claude Code saves `~/.claude.json` by lock file + temp file + rename in `~` (recommend: `claude-code` preset sets `CLAUDE_CONFIG_DIR=~/.claude` unless already set, and seeds `~/.claude/.claude.json` once as a copy of `~/.claude.json`, or `{}` if missing)
-- F2: stock macOS can't verify minisign in `install.sh` (recommend: on macOS, fall back to verifying the binary's Developer ID signature pinned to the `airlock-sh` Team ID, plus notarization, plus SHA-256)
-- Linux kernel checks need a Linux environment: Docker daemon is not running and no VM tool is installed (recommend: `brew install lima` and two VMs, Ubuntu 22.04 (5.15) and a 6.x kernel)
-
 ## Done
+
+- 2026-12-10: F1 applied (`CLAUDE_CONFIG_DIR=~/.claude`, seed copy of `~/.claude.json`, state split documented: CLI-PRE-003/005/006, CLI-INIT-015, CLI-SEED-001); F2 applied (macOS codesign + spctl + SHA-256 fallback: REL-INST-005/007); Lima approved for Linux checks
 
 - 2026-12-10: macOS empirical client checks run; results recorded in EGR (all six confirm design), CRED (Keychain unreachable under Seatbelt; placeholders accepted), CLI (`~/.claude.json` rename → F1; codex hosts/files), REL (LibreSSL can't verify → REL-INST-004 wording, F2)
 

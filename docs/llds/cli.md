@@ -216,7 +216,7 @@ The content below is policy data compiled into POL's `BuiltinProvider`. Its exac
 
 | Preset | Filesystem | Network |
 |---|---|---|
-| `claude-code` | write `~/.claude`, `~/.claude.json` (seed file `{}`); read `~/.local/share/claude`, `~/.local/bin/claude`, the npm global prefix | `api.anthropic.com`, `statsig.anthropic.com`, `console.anthropic.com`, `claude.ai` |
+| `claude-code` | write `~/.claude` (Claude Code's whole config dir, `.claude.json` included, via `CLAUDE_CONFIG_DIR`); read `~/.claude.json`; read `~/.local/share/claude`, `~/.local/bin/claude`, the npm global prefix | `api.anthropic.com`, `statsig.anthropic.com`, `console.anthropic.com`, `claude.ai` |
 | `codex` | write `~/.codex`; read the codex install dir | `api.openai.com`, `chatgpt.com`, `auth.openai.com` |
 | `cursor-agent` | write `~/.cursor`, read `~/.local/share/cursor-agent` | `api2.cursor.sh`, `api3.cursor.sh`, `repo42.cursor.sh` |
 
@@ -226,13 +226,17 @@ Agent presets never include credentials (POL-FILE-007), and never include teleme
 
 | Preset | `seed_dirs` | `seed_files` |
 |---|---|---|
-| `claude-code` | `~/.claude` | `~/.claude.json` = `{}` |
+| `claude-code` | `~/.claude` | `~/.claude/.claude.json` = a copy of `~/.claude.json`, or `{}` if it doesn't exist |
 | `codex` | `~/.codex` | — |
 | `cursor-agent` | `~/.cursor` | — |
 | `rust` | `~/.cargo/registry`, `~/.cargo/git` | — |
 | `node` | `~/.npm` | — |
 | `python` | `~/.cache/pip`, `~/.cache/uv` | — |
-| `go` | `~/go/pkg/mod`, the Go build cache | — | The gated check showed Claude Code replaces `~/.claude.json` by rename; the preset's approach is pending decision F1.
+| `go` | `~/go/pkg/mod`, the Go build cache | — |
+
+**Claude Code's config location (F1).** Claude Code saves `~/.claude.json` with a lock file and a temp file in home, then a rename. Allowing that on Linux would mean granting create and delete on all of `~`, including `~/.bashrc`. Instead, the `claude-code` preset sets `CLAUDE_CONFIG_DIR=~/.claude` in the agent's environment when the developer hasn't set it (if they have, the preset grants write on that directory instead and seeds nothing). Claude Code then keeps `.claude.json`, its lock and temp files inside `~/.claude`.
+- **Seed by copy.** On first use, `~/.claude/.claude.json` is created as a copy of `~/.claude.json` (MCP servers, project trust, onboarding state), or `{}` if that doesn't exist. The copy is read through a handle opened without following symlinks, and written with the same exclusive-create rules as other seed files.
+- **State split.** After seeding, sessions inside airlock use `~/.claude/.claude.json` and Claude Code run outside airlock keeps using `~/.claude.json`. Changes in one (new MCP servers, trusted folders) don't appear in the other. `init` and the `claude-code` preset notes in `policy explain` say so, and say that deleting `~/.claude/.claude.json` re-seeds it from `~/.claude.json` on the next session.
 
 ### Toolchain presets
 

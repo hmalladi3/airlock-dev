@@ -61,7 +61,8 @@ Guiding principles:
    - The script body is wrapped in a function called on the last line, so a truncated download runs nothing.
    - It detects OS and architecture, downloads the archive, `SHA256SUMS` and `SHA256SUMS.minisig` from the GitHub release over HTTPS.
    - It verifies `SHA256SUMS.minisig` with the **public key embedded in the script**: with `minisign` if installed, otherwise with OpenSSL ≥ 1.1.1 (`openssl dgst -blake2b512` then `openssl pkeyutl -verify` for Ed25519; minisign's prehashed format is Ed25519 over BLAKE2b-512). If neither can verify, it refuses and explains how to install `minisign`, unless `--insecure-skip-signature` is given, which still checks SHA-256 and prints a warning. Then it checks the archive's SHA-256.
-   - macOS's bundled LibreSSL (3.3.6 on macOS 15) can't: it has neither BLAKE2b nor Ed25519 (verified 2026-12-10). Homebrew's OpenSSL 3 can. A stock Mac without `minisign` or Homebrew OpenSSL therefore hits the refusal below; pending decision F2. Homebrew users don't need the script.
+   - macOS's bundled LibreSSL (3.3.6 on macOS 15) can't: it has neither BLAKE2b nor Ed25519 (verified 2026-12-10).
+   - **macOS fallback (F2).** When neither `minisign` nor OpenSSL ≥ 1.1.1 is available on macOS, the script checks the archive's SHA-256 against `SHA256SUMS`, unpacks it to a private temp dir, and accepts the binary only if `codesign --verify --strict` passes with a requirement pinning the `airlock-sh` Team ID (`anchor apple generic and certificate leaf[subject.OU] = "<TEAMID>"`, Team ID embedded in the script) and `spctl --assess --type execute` accepts it (notarized). Linux has no fallback: minisign or OpenSSL is mandatory there.
    - It installs to `~/.local/bin` by default (or `--prefix`), never with `sudo`, and prints how to add it to `PATH`.
    - `--version vX.Y.Z` pins a release. The script itself is versioned in the repo and served from GitHub Pages.
 
