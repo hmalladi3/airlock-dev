@@ -4,35 +4,37 @@
 
 ## Context and Design Philosophy
 
-Policy is the only input that says what a session may do. Every other component consumes one immutable `ResolvedPolicy` value: the sandboxes, the egress proxy, the credential broker, gating and audit. None of them reads files or flags of its own. This LLD owns:
+Policy is the only input that says what a session may do. Every other component consumes one immutable `ResolvedPolicy` value, and none reads files or flags of its own. The consumers are the sandboxes, the egress proxy, the credential broker, gating and audit. This LLD owns:
 
 - where policy comes from (providers),
 - how layers combine (resolution),
-- the file syntax framework and its validation,
+- the file syntax framework and validation,
 - the trust model for policy files,
+- the integrity of airlock's own configuration,
 - the `PolicyProvider` extension seam.
 
-It does **not** own the meaning of each section. `[filesystem]` and `[network]` are interpreted by the sandbox and egress LLDs, `[[credentials]]` by CRED, and `[[gate]]` by GATE. POL parses, validates the shape, merges, and records where every rule came from. Each consumer LLD defines what its section means.
+It does **not** own the meaning of each section. `[filesystem]` and `[network]` are interpreted by the sandbox and egress LLDs, `[[credentials]]` by CRED, and `[[gate]]` by GATE. POL parses them, validates their shape, merges them, applies the trust restrictions, and records where every rule came from.
 
 Guiding principles:
 
-1. **Fail closed.** Any error in reading, parsing, validating, verifying or trusting a policy is fatal to session start. There is no partial policy and no "best effort" layer skipping.
+1. **Fail closed.** Any error in reading, parsing, validating, verifying or trusting a policy is fatal to session start. There is no partial policy and no best-effort layer skipping.
 2. **Same syntax, same meaning on both OSes.** A rule either means the same thing on macOS and Linux, or it is rejected on both.
-3. **A cloned repository is untrusted input.** A project's `airlock.toml` arrives with whatever repo the developer cloned. The agent can also write to it, because it sits inside the writable project directory. Policy from the project layer must be reviewed before use, and it is barred from the most dangerous grants.
-4. **Pure resolution.** Resolution is a pure function from the layers to a `ResolvedPolicy`. That makes it testable, explainable (`provenance`), and replayable against past audit logs.
-5. **Startup budget.** POL's share of the < 1.5 ms startup is **≤ 200 µs** for a typical policy (built-ins, one preset, user config, project file). It does no network I/O and spawns no subprocesses.
+3. **The project file is untrusted input.** A project's `airlock.toml` arrives with whatever repo was cloned. The agent can also write it, because it sits in the writable project directory. It must be reviewed before use, and even after review it is barred from the dangerous grants.
+4. **No ambient authority over policy.** Where policy lives is not decided by anything the agent can influence: environment variables, symlinks, or files in writable trees.
+5. **Pure after load.** Loading touches the filesystem (reading files, canonicalizing paths). Everything after load is a pure function from layers to a `ResolvedPolicy`, which makes it testable and explainable.
+6. **Startup budget.** POL's share of the < 1.5 ms startup is **≤ 200 µs** for a typical policy (built-ins, one preset, user config, project file). No network I/O and no subprocesses.
 
 ## Layers and Providers
 
-A session's policy is the merge of ordered **layers**. Each layer is produced by a `PolicyProvider`:
+A session's policy is the merge of ordered **layers**, each produced by a `PolicyProvider`:
 
 | Order | Layer | Provider (v1 default) | Source | Trust class |
 |---|---|---|---|---|
-| 0 | Built-in base | `BuiltinProvider` | Compiled into the binary | trusted |
-| 1 | Presets | `BuiltinProvider` | Compiled-in named presets referenced via `extends` | trusted |
-| 2 | Managed | `SignedFileProvider` (opt-in) | Signed policy bundle file, configured in user config | trusted (signature-verified) |
-| 3 | User | `UserFileProvider` | `$XDG_CONFIG_HOME/airlock/config.toml` (default `~/.config/airlock/config.toml`, on both OSes) | trusted |
-| 4 | Project | `ProjectFileProvider` | `airlock.toml` at the project root | **untrusted until reviewed** |
+| 0 | Built-in base | `BuiltinProvider` | compiled into the binary | trusted |
+| 1 | Presets | `BuiltinProvider` | compiled-in named presets referenced via `extends` (from any layer) or the CLI's preset hint | trusted |
+| 2 | Managed | `SignedFileProvider` (opt-in) | signed policy bundle configured in user config | trusted (signature-verified) |
+| 3 | User | `UserFileProvider` | `<config dir>/config.toml` | trusted |
+| 4 | Project | `ProjectFileProvider` | `airlock.toml` at the project root | **untrusted until reviewed, and always restricted** |
 
 Runtime flags such as `--non-interactive` and `--unsafe-no-kernel-sandbox` are **not policy**. They are session options owned by the CLI LLD and never appear in a `ResolvedPolicy`.
 
@@ -49,184 +51,260 @@ pub trait PolicyProvider: Send + Sync {
 }
 ```
 
-- `LoadContext` carries the project root, home directory, platform, and the chosen preset hint from the CLI. It is read-only.
-- `PolicyLayer` is the parsed, shape-validated, path-normalized content of one source, with provenance (`provider id`, `source path or URI`, and a `line:col` for each rule).
-- The resolver receives an ordered `Vec<Box<dyn PolicyProvider>>`. The CLI builds the default list. An enterprise build adds or replaces providers by building a different list. Core resolution code is untouched. That is the whole extension seam.
-- Providers may not perform blocking network I/O during `load` in v1 (startup budget). A remote provider must serve from a local cache it refreshes out of band. That refresh mechanism is enterprise territory.
+- `LoadContext` is read-only. It carries:
+  - the project root,
+  - the resolved home, config and state dirs (see *Resolved locations*),
+  - the platform,
+  - an optional **preset hint**. When no project `airlock.toml` exists, the CLI may pass a preset detected from the wrapped command (e.g. `claude` → `claude-code`). It is applied as an implicit `extends` of the built-in layer.
+- `PolicyLayer` is the parsed, shape-valid, token-expanded content of one source. It carries provenance: the provider id, the source path or URI, and `line:col` for each rule.
+- The resolver takes an ordered `Vec<Box<dyn PolicyProvider>>`. The CLI builds the default list, and an enterprise build supplies a different list. Core resolution code is untouched. That is the whole extension seam.
+- Providers may not do blocking network I/O during `load` (startup budget). A remote provider serves from a local cache that it refreshes out of band.
+
+### Resolved locations
+
+airlock's own directories are resolved before any policy is loaded, without trusting the agent-influenced environment:
+
+- **Home** comes from the password database (`getpwuid(getuid())`), never from `$HOME`.
+- **Config dir** is `$XDG_CONFIG_HOME/airlock`, or `<home>/.config/airlock` by default. **State dir** is `$XDG_STATE_HOME/airlock`, or `<home>/.local/state/airlock`. Both rules apply on both OSes. An `XDG_*` value is honored only if it is absolute.
+- After resolution, both dirs are canonicalized. Resolution **fails** if either dir lies inside `{project}`, `{tmp}`, or any path the resolved policy grants for writing.
+- The protected-path set (below) is built from these **resolved** dirs, not from literal `~/.config/airlock`.
+
+### Integrity of airlock's own files
+
+Landlock does not mediate `chmod`, `chown`, `utimes` or `setxattr`, and path-based `truncate(2)` is mediated only from Landlock ABI v3. The Linux sandbox LLD denies path-based `truncate` via seccomp. Before loading, POL verifies:
+
+- The config dir, the state dir, `config.toml`, the trust store and the managed bundle are owned by the current uid and are not group- or world-writable.
+- None of them is a symlink. Each is the expected file type.
+- Any violation aborts the session with a message naming the file and the expected owner and mode. A `chmod 000` by an agent therefore becomes a fail-closed refusal, never a silent fallback to defaults.
+
+Under `--unsafe-no-kernel-sandbox`, none of airlock's files are kernel-protected from the agent. The CLI's warning banner states this, and so does the audit header.
 
 ### Project root discovery
 
-`{project}` is resolved once, at session start:
+`{project}` is resolved once at session start. Walk up from the canonical current directory. At each directory:
 
-1. Walk up from the current directory looking for `airlock.toml`. Stop *before* `$HOME`, and at the filesystem root.
-2. Otherwise, walk up looking for a `.git` entry (directory or file), with the same bounds.
-3. Otherwise, use the current directory.
+1. If it contains `airlock.toml`, it is the root. Stop.
+2. Otherwise, if it contains a `.git` entry (directory or file), it is the root. Stop.
 
-If the result is `$HOME` itself, `/`, or an ancestor of `$HOME`, resolution fails. airlock refuses to treat the home directory as a project.
+The walk ends *before* the canonical home and at `/`. If neither marker is found, the current directory is the root. A root equal to the canonical home, to `/`, or to an ancestor of home fails resolution. An `airlock.toml` above a repository's `.git` therefore never captures sibling repositories.
 
 ## File Syntax
 
-TOML, `deny_unknown_fields` everywhere. Example:
+TOML, with `deny_unknown_fields` everywhere. The file size limit is 256 KiB.
 
 ```toml
 version = 1
 extends = ["claude-code"]
 
 [filesystem]
-read  = ["~/.rustup/toolchains", "/opt/homebrew"]
-write = ["{project}", "~/.cargo/registry", "{tmp}"]
-deny  = ["{project}/.env.production"]
+read       = ["/opt/homebrew/Cellar"]
+write      = ["{project}", "{tmp}"]
+deny       = ["~/Documents"]          # denies inside {project} pending LNX (Deferred 1)
 
 [network]
-allow = ["github.com", "*.githubusercontent.com", "registry.npmjs.org", "pypi.org:443"]
-unix_sockets = []
+allow = ["github.com", "registry.npmjs.org", "pypi.org:443"]
 
-[[credentials]]          # user / managed layers only — see Trust Model
-name = "github"
-# ...remaining fields owned by CRED
-
-[[gate]]
-# ...fields owned by GATE
+[[gate]]            # fields owned by GATE
+id = "no-force-push"
 ```
 
 ### Top-level keys
 
 | Key | Type | Rule |
 |---|---|---|
-| `version` | integer | Optional, default `1`. Any other value is an error. Schema changes bump it, and old versions stay readable. |
-| `extends` | array of preset names | Each name must be a compiled-in preset. Unknown names are an error. Presets cannot `extends` other presets. |
-| `[filesystem]`, `[network]`, `[[credentials]]`, `[[gate]]` | sections | Shape owned here; semantics owned by the consumer LLDs. |
+| `version` | integer | Optional, default `1`. Any other value is an error. |
+| `extends` | array of preset names | Each must be a compiled-in preset. Unknown names are an error. Presets cannot themselves `extends`. Multiple presets merge in listed order, under the normal merge rules. |
+| `[filesystem]` | `read`, `write`, `deny`, `deny_write` (arrays of paths) | Shape here; semantics in LNX/MAC. |
+| `[network]` | `allow` (domain patterns), `unix_sockets` (paths) | Shape here; semantics in EGR/LNX/MAC. |
+| `[[credentials]]` | array of tables keyed by `name` | Shape here; semantics in CRED. |
+| `[[gate]]` | array of tables keyed by `id` | Shape here; semantics in GATE. |
+| `[managed]` | `path`, `pubkey` | User layer only (see *Signed Managed Policy*). |
 
-### Path grammar (`[filesystem]`)
+**Duplicates within one layer**, such as a repeated path in one list, or a repeated credential `name` or gate `id`, are an error.
 
-- Tokens: `~` and `{home}` mean the home directory, `{project}` the resolved project root, and `{tmp}` the per-session temp directory created by the supervisor. Environment-variable expansion is **not** supported, because it would make policy depend on ambient state.
-- Paths must be absolute after token expansion. A relative path is an error.
-- **Canonicalization.** Existing paths have symlinks resolved, and the *canonical* path is what gets checked and granted. A path that doesn't exist at session start is kept literally. The sandbox LLDs decide how they handle it, because Landlock requires an open handle and Seatbelt does not.
-- Modes: `read` covers read and execute, `write` covers read, write, create and delete. `deny` removes access.
+### Access modes
 
-### Domain grammar (`[network]`)
+| Mode | Grants | Notes |
+|---|---|---|
+| `read` | read and execute | |
+| `write` | read, write, create, delete, rename | |
+| `deny` | nothing | Removes read and write. |
+| `deny_write` | read only | Removes write. Read stays available if otherwise granted. |
+
+### Path grammar
+
+- Tokens: `~` and `{home}` stand for the resolved home, `{project}` for the project root, and `{tmp}` for the per-session temp directory the supervisor creates. **Environment-variable expansion is not supported.**
+- After token expansion, paths must be absolute. A relative path, an empty component, or a `..` component is an error.
+- **Canonicalization.** The longest existing prefix of the path is canonicalized (symlinks resolved; on macOS this maps `/tmp` → `/private/tmp`, `/var` → `/private/var`, `/etc` → `/private/etc`). The non-existent remainder is appended literally. This applies to protected paths too. Each protected path is kept in **both** its literal and canonical forms, so a symlinked `~/.ssh` is protected at its target.
+- **Comparison** is by path component, never by string prefix: `~/.ssh2` is not inside `~/.ssh`. On case-insensitive volumes (the macOS default, detected per volume) components are compared case-insensitively and with Unicode normalization.
+- For **project-layer** paths, canonicalization runs only *after* the trust gate passes. An unreviewed file can't trigger automounts or slow network-filesystem lookups.
+
+### Domain grammar (`network.allow`)
 
 - `host` matches that exact host. `*.host` matches subdomains at any depth but **not** the apex. A bare `*` is an error.
-- `:port` is optional. The default allows port 443 only. Port 80 and other ports must be listed explicitly.
-- Hosts are lowercased, IDNA-encoded to punycode, and stripped of a trailing dot before matching.
-- IP literals are allowed only as exact entries. CIDR ranges are not supported in v1.
+- An optional `:port` (1–65535) may follow. With no port, only 443 is allowed. Port 80 and every other port must be listed explicitly. IPv6 literals use brackets: `[2001:db8::1]:443`.
+- Normalization: lowercase, IDNA → punycode, strip any trailing dot. Empty labels are an error. Labels must be LDH (letters, digits, hyphen).
+- **Wildcards on public suffixes.** `*.<suffix>` is an error in every layer when `<suffix>` is an ICANN-section public suffix (`*.com`, `*.co.uk`). It is an error in the **project layer** when `<suffix>` is a private-section public suffix (`*.amazonaws.com`, `*.githubusercontent.com`, `*.ngrok-free.app`). The public suffix list is compiled in.
+- **IP literals.** Only canonical dotted-quad IPv4 and RFC 5952 IPv6 are accepted. Non-canonical forms such as `127.1`, `0x7f000001` or `2130706433` are errors.
+- **Banned in the project layer:** loopback, link-local (`169.254.0.0/16`, `fe80::/10`), cloud-metadata (`169.254.169.254`, `fd00:ec2::254`), and private-range (RFC 1918, `fc00::/7`) addresses.
 
-### Merge semantics
+### `unix_sockets` grammar
+
+Absolute filesystem paths, canonicalized like other paths. Linux abstract sockets (`@name`) are an error, because they have no macOS meaning. **Banned in the project layer.**
+
+## Merge Semantics
 
 - **Allows are a union** across layers: `filesystem.read`, `filesystem.write`, `network.allow`, `network.unix_sockets`.
-- **Denies are a union and always win** over allows, whatever layer they come from.
-- `[[credentials]]` and `[[gate]]` entries are concatenated in layer order. A later entry with the same `name` (credentials) or the same rule `id` (gate) replaces the earlier one. Consumer LLDs define evaluation order beyond that.
-- **The deny/allow nesting rule (parity).** Landlock can only allow, so an allow whose subtree contains a denied or protected path cannot be enforced on Linux. Resolution therefore **rejects** any resolved `read` or `write` path that is an ancestor of, or equal to, a denied or protected path, on **both** platforms.
-  - Exception: a `deny` inside `{project}` (e.g. `{project}/.env.production`) is accepted. The Linux sandbox LLD must show it can enforce it. Otherwise this exception is removed (see Open Questions).
+- **Denies are a union and always win**: `filesystem.deny` and `filesystem.deny_write`.
+- **Named entries** are `[[credentials]]` by `name` and `[[gate]]` by `id`. When the same name or id appears in two layers:
+  - The user layer may replace an entry from the built-in or preset layers.
+  - Any other collision is an error. The project layer can replace nothing, and nothing can replace a managed entry.
+  - Otherwise entries are concatenated in layer order. Consumers define evaluation order beyond that.
+- **Nesting rule (parity).** Landlock can only grant, so an allow cannot be carved out on Linux. Resolution therefore **rejects**, on both OSes:
+  - any `read` or `write` path that equals, is an ancestor of, or is a descendant of a `deny` or protected path;
+  - any `write` path that equals, is an ancestor of, or is a descendant of a `deny_write` or persistence path.
 
-### Protected paths (built-in, non-removable)
+  Pending exception: `deny` and `deny_write` entries located *inside `{project}`* are accepted only if the Linux sandbox LLD shows it can enforce them (Open Question 1). Until then they are rejected.
 
-The built-in base declares a set of **protected paths**: denies that no layer can lift. Categories, with the exact list owned by the EARS specs:
+## Protected and Persistence Paths (built-in, non-removable)
 
+Two built-in categories that no layer, including user and managed, can lift. The exact lists are owned by the EARS specs.
+
+**Protected (`deny`: no read, no write):**
 - SSH and GPG: `~/.ssh`, `~/.gnupg`
 - Cloud credentials: `~/.aws`, `~/.config/gcloud`, `~/.azure`, `~/.kube`, `~/.docker/config.json`, `~/.oci`
 - Tool tokens: `~/.netrc`, `~/.git-credentials`, `~/.npmrc`, `~/.pypirc`, `~/.cargo/credentials.toml`, `~/.config/gh`
 - Password stores and keychains: `~/.password-store`, `~/Library/Keychains`
-- Browser profiles: Chrome, Firefox, Safari and Brave profile directories on both OSes
-- **airlock's own state:** `~/.config/airlock`, the trust store and the audit directory. The agent must never be able to rewrite its own policy, trust, or audit trail.
+- Browser profiles: Chrome, Chromium, Firefox, Safari and Brave profile dirs on both OSes
+- **airlock's own resolved config and state dirs** (policy, trust store, audit logs, anti-rollback state)
+
+**Persistence (`deny_write`: readable, never writable).** These are files and dirs where a write plants code that later runs *outside* the sandbox:
+- Shell startup files: `~/.bashrc`, `~/.bash_profile`, `~/.bash_login`, `~/.profile`, `~/.zshrc`, `~/.zshenv`, `~/.zprofile`, `~/.zlogin`, `~/.config/fish`
+- Login and service autostart: `~/Library/LaunchAgents`, `~/.config/systemd/user`, `~/.config/autostart`
+- Directories on PATH: `~/.local/bin`, `~/.cargo/bin`, `~/go/bin`, `/usr/local/bin`, `/opt/homebrew/bin`
+- Git and direnv: `~/.gitconfig`, `~/.config/git`, the direnv allow store (`~/.local/share/direnv`)
+
+Consequence: commands that install into those PATH dirs (`cargo install`, `go install`, `pip install --user`) fail inside a session. That is intended.
 
 ## Trust Model for Project Policy
 
-`airlock.toml` lives in the project directory, which the agent can write to. It also arrives with cloned repositories. Two hazards follow:
+### Trust store
 
-1. A malicious repository can ship a permissive `airlock.toml`.
-2. A prompt-injected agent can edit `airlock.toml` to widen its *next* session.
+- The trust store lives at `<state dir>/trust/`, which is a protected path. It holds **one current entry per (canonical project root, `airlock.toml`)**. Each entry records the SHA-256 of the trusted bytes and a **snapshot** of those bytes, so later changes can be shown as a diff.
+- Approving a new version **replaces** the entry. Older versions are not kept as trusted, so a rollback to a previously approved looser file counts as a change.
 
-Landlock cannot protect a single file inside a writable tree, so on Linux the file cannot be made read-only to the agent. The defense is therefore **review-before-use**, as in `direnv allow`, and it works the same way on both OSes:
+### Loading the project file
 
-- The **trust store**, at `$XDG_STATE_HOME/airlock/trust.toml` (default `~/.local/state/airlock/`, and a protected path), records `(canonical airlock.toml path, SHA-256 of its contents)` pairs the developer has approved.
-- At session start, if the project file's hash is in the trust store, it loads. Otherwise:
-  - **Interactive:** airlock shows the file, or a diff against the last trusted version when one is recorded, and asks the developer to trust it (yes or no). Yes records the hash. No aborts the session.
-  - **Non-interactive** (`--non-interactive` or no TTY on stdin): the session aborts with an error naming `airlock policy trust`.
-- **Restrictions that apply even after review.** Project-layer policy may **not**:
-  - (a) declare `[[credentials]]`, so a repo cannot bind your token to its chosen destination,
-  - (b) lift or override protected paths, which no layer may do anyway, or
-  - (c) declare a managed-policy source.
+1. Open `airlock.toml` with `O_NOFOLLOW`. It must be a regular file of at most 256 KiB. A symlink, directory, FIFO or oversized file aborts the session.
+2. Read the bytes **once**. Those same bytes are displayed, hashed and parsed.
+3. Compare the hash with the trust entry:
+   - **Match:** load.
+   - **No entry, or a different hash:** go to *Review*.
+   - **Entry exists but the file is gone:** treat it as a change, and ask the developer to confirm that the project layer was removed. Interactive: confirm, or abort. Non-interactive: abort.
 
-  Each of these is an error, not a silent drop.
-- When airlock itself writes `airlock.toml`, through `airlock init` or a break-glass "allowlist permanently", it updates the trust store in the same operation. The developer is not re-prompted for airlock's own writes.
-- A change made to `airlock.toml` **during** a session has no effect on that session, which resolved its policy at start. It surfaces at the next session start as "changed since last trusted" and is shown as a diff.
+### Review
+
+- **Interactive.** airlock shows:
+  - the file (first-time trust) or a diff against the trusted snapshot;
+  - the layer's **effective grants**, i.e. what the file adds after restrictions: write paths, domains, gates;
+  - non-ASCII, control, bidi and zero-width characters, escaped and flagged.
+
+  The developer answers yes or no. Yes replaces the trust entry. No aborts the session.
+- **Non-interactive** (`--non-interactive`, or stdin is not a TTY): abort, with an error naming `airlock policy trust`.
+
+### Project-layer restrictions (apply even after review)
+
+The project layer may **not**:
+1. Declare `[[credentials]]`. A repo must never pick the destination for your token.
+2. Declare `[managed]`.
+3. Grant `write` outside `{project}` and `{tmp}`.
+4. Declare `network.unix_sockets`. `docker.sock` is root-equivalent, and `ssh-agent` would hand over your keys.
+5. Use banned domain forms: private-section wildcards, or loopback, link-local, metadata and private IPs.
+6. Replace any named entry from another layer.
+
+Each violation is an error that names the file, line and rule. Nothing is silently dropped. Presets referenced via `extends` keep their own trusted class, because they are compiled in and vetted. **Presets never contain `[[credentials]]`.**
+
+### Changes during a session
+
+A session resolves its policy once at start. Changes to `airlock.toml` while it runs have no effect on it. They surface at the next session start as "changed since last trusted".
 
 ## Signed Managed Policy
 
-The brief requires remote-policy ingestion to be possible in the OSS binary. v1 ships `SignedFileProvider`:
+`SignedFileProvider` satisfies the brief's remote-policy-ingestion requirement within the OSS binary.
 
 - It is configured only in the user layer:
 
   ```toml
   [managed]
-  path = "/path/bundle.toml"
-  pubkey = "<minisign ed25519 public key>"
+  path = "/abs/path/bundle.toml"
+  pubkey = "<minisign Ed25519 public key>"
   ```
-- The bundle is an ordinary policy file plus a detached **minisign** (Ed25519) signature at `<path>.minisig`. Verification costs about 50 µs.
-- A missing bundle, a missing signature, a bad signature, or an untrusted key: the session fails closed.
-- Merge rules are the same as for other layers: union of allows, and denies win. So in v1 a managed layer can *add* allows and denies, but cannot *restrict* the user's or project's allows. Ceiling or lock semantics for fleet governance are left to the enterprise layer (see Open Questions).
+- The bundle path must not lie inside any writable grant, `{project}` or `{tmp}`. It is subject to the same ownership and mode checks as airlock's own files.
+- The bundle is a policy file with a required top-level `bundle_version` (u64), signed with a detached **minisign** signature in prehashed mode (`ED`), stored at `<path>.minisig`. Legacy `Ed` signatures are rejected.
+- **Anti-rollback.** The state dir records the highest `bundle_version` accepted per public key. A lower version fails closed.
+- Allowed sections in a bundle: `extends`, `[filesystem]`, `[network]`, `[[credentials]]`, `[[gate]]`. `[managed]` is not allowed.
+- A missing bundle, a missing or bad signature, a rollback, or a disallowed section fails closed.
+- Merge rules are the same as for other layers. A managed layer can add allows and denies, and its named entries can't be replaced. It **cannot restrict** allows that other layers grant (no ceilings in v1).
 
 ## Resolution Pipeline
 
 ```
-providers ──load──▶ layers (parsed, shape-valid, tokens expanded, canonicalized, provenance attached)
-          ──trust gate──▶ project layer approved or session aborted
-          ──layer restrictions──▶ project-layer bans enforced
-          ──merge──▶ union allows, union denies, concat credentials/gates
-          ──validate──▶ nesting rule, protected-path rule, cross-reference checks
-          ──▶ ResolvedPolicy { rules + provenance, policy_hash }
+resolve locations (home via getpwuid, config/state dirs) ─▶ integrity checks on airlock's own files
+  ─▶ discover {project} ─▶ providers load layers (parse, shape-validate, expand tokens; trusted layers canonicalized)
+  ─▶ trust gate (project layer approved, or abort) ─▶ canonicalize project-layer paths
+  ─▶ project-layer restrictions ─▶ merge (union allows/denies; named-entry collision rules)
+  ─▶ validate (nesting rule, protected/persistence rules, dir-not-in-writable-grant, cross-references)
+  ─▶ ResolvedPolicy { rules + provenance, policy_hash }
 ```
 
 - `policy_hash` is the SHA-256 of a canonical serialization of the `ResolvedPolicy`. It is recorded in the audit session header.
-- Every rule in `ResolvedPolicy` keeps its provenance (`provider`, `source`, `line:col`). Consumers include it when they emit audit events. `airlock policy explain` (owned by the CLI LLD) prints the resolved policy with provenance.
-- Errors point to `file:line:col` and name the rule violated.
+- Every rule carries its provenance (`provider`, `source`, `line:col`). Consumers include it in their audit events. `airlock policy explain` (CLI LLD) prints the resolved policy with provenance.
+- Errors name `file:line:col` and the rule that was violated.
 
 ## Persisting Break-Glass Allowlists
 
 When the developer chooses "allowlist permanently" in a break-glass prompt (GATE), POL's writer:
 
-1. Adds the entry to the **project** `airlock.toml`, creating the file if absent, using a format-preserving TOML editor so comments and ordering survive.
-2. Writes atomically (temp file plus rename).
-3. Updates the trust store with the new hash.
-4. Emits an audit event.
+1. **Checks trust first.** It reads `airlock.toml` (`O_NOFOLLOW`, regular file) and requires its hash to equal the current trust entry. A missing file counts as matching only when the trust store has no entry for this project. If the file was changed since it was trusted, persisting is refused: the grant degrades to approve-once, the developer sees the diff, and an audit event records it.
+2. Opens the project root as a directory handle (`O_DIRECTORY|O_NOFOLLOW`) and checks that its device and inode still match the session's `{project}`.
+3. Edits the content with a format-preserving TOML editor, so comments and ordering survive.
+4. Writes to a random temp name with `openat(O_CREAT|O_EXCL|O_NOFOLLOW, 0600)`, then `fsync`, then `renameat` over `airlock.toml`, then `fsync`s the directory.
+5. Replaces the trust entry (hash and snapshot) with the new content, and emits an audit event.
 
-The *running* session receives the grant through GATE's in-memory session overlay, not by re-resolving policy.
+`airlock init` writes `airlock.toml` with the same procedure. The running session receives the grant through GATE's in-memory overlay, not by re-resolving.
 
 ## Decisions & Alternatives
 
 | Decision | Chosen | Alternatives Considered | Rationale |
 |----------|--------|------------------------|-----------|
-| Format | TOML, `deny_unknown_fields` | YAML; JSON; Rego/CEL | TOML is the Rust-ecosystem norm (`Cargo.toml`), and strict unknown-key rejection is fail-closed. A policy language is overkill for v1 and slows startup. |
-| Layer merge | Union of allows; denies win; credentials/gates concatenated with replace-by-name | Last-layer-wins override; full per-key override | Least surprise, and denies can only tighten. Matches how security teams reason about deny-lists. |
-| Allow containing a deny | Rejected on both OSes (except denies inside `{project}`, pending proof) | Allow on macOS only; emulate on Linux | Landlock can only allow, and the parity requirement forbids OS-specific meaning. |
-| Project file integrity | Review-before-use trust store (direnv model), plus project-layer bans | Make file read-only in sandbox; ignore project files | Read-only is impossible with Landlock inside a writable tree. Ignoring project files breaks the team-shared-config story. |
-| Credentials in project layer | Forbidden | Allowed with review | A wrong review of a credential binding lets a repo send your token anywhere. That is the worst failure in the product, so remove the possibility. |
-| Managed policy signature | minisign (Ed25519) detached signature | X.509/PKCS#7; Sigstore | Tiny verification code, fast, and a well-known format. Sigstore needs network access and is enterprise-grade machinery. |
-| Env var expansion in paths | Not supported | `$VAR` / `${VAR}` | Keeps policy independent of ambient state, and avoids surprises from repo-supplied files. |
-| Hot reload | None. Policy is fixed for the session | Watch files and re-resolve | Simpler reasoning, no TOCTOU between sandbox and proxy views. Break-glass covers in-session changes. |
-| Config location on macOS | `~/.config/airlock` (XDG) on both OSes | `~/Library/Application Support/airlock` | One documented path for both platforms, which helps CLI parity. |
+| Format | TOML, `deny_unknown_fields`, 256 KiB cap | YAML; JSON; Rego/CEL | Rust-ecosystem norm; strict unknown-key rejection is fail-closed; a policy language is overkill and slows startup. |
+| Layer merge | Union of allows; denies win; named-entry collisions are errors except user over built-in/preset | Last-layer-wins; per-key override | Denies can only tighten. Collision errors stop a lower-trust layer from silently widening a gate. |
+| Allow nested with a deny | Rejected on both OSes in both directions (ancestor and descendant) | Allow on macOS only; emulate on Linux | Landlock can only grant, and parity forbids OS-specific meaning. |
+| Project file integrity | Review-before-use trust store with one current hash and a snapshot per project | Read-only file in sandbox; ignore project files | Read-only is impossible with Landlock inside a writable tree. Ignoring the file breaks shared team config. |
+| Project-layer powers | No credentials, unix sockets or managed config; writes only in `{project}`/`{tmp}`; no private-suffix wildcards or sensitive IPs | Allow all, gated only by review | One tired "yes" must not hand over a token, root-equivalent sockets, or a persistent escape. |
+| Persistence protection | Built-in, non-removable `deny_write` category | Rely on users not granting it | Delayed escapes through shell rc, autostart or PATH files are the same severity as credential theft. |
+| Home / config location | `getpwuid` home; XDG honored only if absolute and outside writable grants | Trust `$HOME`/`$XDG_*` | Environment variables are agent-influenced (e.g. via `.envrc`). |
+| Managed signature | minisign prehashed Ed25519 + signed `bundle_version` anti-rollback | X.509/PKCS#7; Sigstore | Small, fast, well-known. Sigstore needs network and is enterprise machinery. Anti-rollback closes the replay-old-bundle hole. |
+| Env var expansion in paths | Not supported | `$VAR` | Policy must not depend on ambient state. |
+| Hot reload | None; policy fixed per session | Watch and re-resolve | No disagreement between the sandbox's and proxy's views of policy. Break-glass covers changes within a session. |
+| Config location on macOS | XDG on both OSes | `~/Library/Application Support` | One documented path for both platforms. |
 
 ## Open Questions & Future Decisions
 
 ### Resolved
-1. ✅ Policy file name and location: `airlock.toml` at the project root, plus `~/.config/airlock/config.toml` (HLD).
-2. ✅ Extension seam: an ordered list of `PolicyProvider`s, with local-file defaults (HLD).
+1. ✅ Policy file name and location: `airlock.toml` at the project root plus the user config file (HLD).
+2. ✅ Extension seam: an ordered `PolicyProvider` list with local-file defaults (HLD).
+3. ✅ Project-layer powers restricted, and a persistence `deny_write` category added (probe P5, user decision 2026-12-10).
+4. ✅ Presets stay trusted when a project references them, and never contain credentials (probe P11).
 
 ### Deferred
-1. **Denies inside `{project}` on Linux.** Landlock cannot revoke a file inside a granted tree. Options: (a) grant `{project}` as a set of per-child rules that skip denied entries, (b) enforce via the connect/seccomp path, or (c) drop the exception and reject. To be decided in the Linux sandbox LLD (Batch 2).
-2. **Allow ceilings for managed layers** ("org says only these domains, regardless of local allows"). Left out of v1 merge. Needed if enterprise lockout is to be a provider-only change. Otherwise the enterprise build needs its own resolver strategy.
-3. **Presets referencing presets** (`extends` chains). Disallowed in v1 to keep resolution flat.
-4. **Delayed escape through files written in the project.** The agent can write files that run code *outside* the sandbox later, when the developer acts:
-   - `.git/hooks/*`
-   - `.git/config` (`core.fsmonitor`, `core.hooksPath`, `core.sshCommand`, aliases)
-   - `.envrc`
-   - `.vscode/tasks.json`
-
-   Should the built-in base deny writes to `{project}/.git/hooks` and `{project}/.git/config` by default? Legitimate costs: `git push -u` and `git remote add` write `.git/config`. This depends on Deferred #1, because it is a deny inside `{project}`.
+1. **Denies inside `{project}` on Linux.** Landlock cannot revoke access to a file inside a granted tree. Options: per-child grants that skip denied entries, supervision of `openat`, or reject. To be decided in the Linux sandbox LLD (Batch 2).
+2. **Default `deny_write` for `{project}/.git/hooks` and `{project}/.git/config`.** These prevent delayed escapes through git hooks, `core.fsmonitor`, `core.hooksPath` or `core.sshCommand`. Costs: `git push -u` and `git remote add` write `.git/config`. Held until Deferred 1 is settled in LNX.
+3. **Allow ceilings for managed layers** ("only these domains, whatever local allows say"). Not in v1 merge. The enterprise build will need a resolver strategy, or a later POL change.
+4. **Presets referencing presets** (`extends` chains). Disallowed in v1 to keep resolution flat.
 
 ## References
 
 - HLD: `docs/high-level-design.md` — Approach §5, Threat model boundary, Key Design Decisions
-- Consumers: Linux sandbox (LNX), macOS sandbox (MAC), Egress (EGR), Credential broker (CRED), Action gating (GATE), Audit (AUD), CLI (CLI)
-- direnv `allow` model; minisign signature format
+- Consumers: LNX, MAC, EGR, CRED, GATE, AUD, CLI
+- direnv `allow` model; minisign; Public Suffix List; RFC 5952 (IPv6 text form)

@@ -1,0 +1,130 @@
+# Policy Model & Providers — EARS Specs
+
+**LLD:** `docs/llds/policy-model.md` · **Prefix:** `POL`
+
+Terms used throughout:
+- **Project layer**: policy loaded from the project's `airlock.toml`.
+- **Non-interactive**: `--non-interactive` is set, or stdin is not a TTY.
+- **Protected paths** and **persistence paths**: the built-in categories in POL-PROT.
+
+## Resolved Locations & Integrity
+
+- [ ] **POL-LOC-001**: The system shall determine the user's home directory from the password-database entry for the current uid, and shall not read `$HOME` to locate any policy, trust, or audit file.
+- [ ] **POL-LOC-002**: On both macOS and Linux, the system shall resolve the config dir as `$XDG_CONFIG_HOME/airlock` when `XDG_CONFIG_HOME` is set to an absolute path, and as `<home>/.config/airlock` otherwise.
+- [ ] **POL-LOC-003**: On both macOS and Linux, the system shall resolve the state dir as `$XDG_STATE_HOME/airlock` when `XDG_STATE_HOME` is set to an absolute path, and as `<home>/.local/state/airlock` otherwise.
+- [ ] **POL-LOC-004**: If the canonical config dir or state dir lies inside `{project}`, inside `{tmp}`, or inside any path the resolved policy grants for writing, then the system shall abort session start with an error naming the directory.
+- [ ] **POL-LOC-005**: Before loading policy, the system shall verify that each of the following is owned by the current uid, is not group- or world-writable, is not a symlink, and has the expected file type: the config dir, the state dir, the user `config.toml` (if present), the trust store, and the configured managed bundle with its signature (if configured).
+- [ ] **POL-LOC-006**: If any check in POL-LOC-005 fails, then the system shall abort session start with an error naming the file, its observed owner, mode and type, and the expected values.
+
+## Providers
+
+- [ ] **POL-PROV-001**: The system shall resolve policy from an ordered list of `PolicyProvider` implementations. Each provider reports a stable id and a trust class (trusted or untrusted), and yields zero or more policy layers.
+- [ ] **POL-PROV-002**: The default provider list shall be, in order: built-in base, presets, managed signed file (only when configured), user config file, project file.
+- [ ] **POL-PROV-003**: If any provider returns an error while loading, then the system shall abort session start.
+- [ ] **POL-PROV-004**: The system shall record provenance for every rule in the resolved policy: provider id, source path or URI, and line and column.
+- [ ] **POL-PROV-005**: Where no project `airlock.toml` exists and the CLI supplies a preset hint, the system shall apply that preset as though the built-in base layer had listed it in `extends`.
+- [ ] **POL-PROV-006**: Session options (`--non-interactive`, `--unsafe-no-kernel-sandbox`) shall not be represented in the resolved policy and shall not contribute to `policy_hash`.
+
+## Project Root Discovery
+
+- [ ] **POL-ROOT-001**: When resolving the project root, the system shall walk upward from the canonical current directory and select the first directory that contains either `airlock.toml` or a `.git` entry (file or directory).
+- [ ] **POL-ROOT-002**: The project-root walk shall stop before the canonical home directory and at the filesystem root. If no marker was found, the system shall use the canonical current directory as the project root.
+- [ ] **POL-ROOT-003**: If the selected project root equals the canonical home directory, equals `/`, or is an ancestor of the canonical home directory, then the system shall abort session start.
+
+## File Syntax
+
+- [ ] **POL-FILE-001**: The system shall parse every policy file (user, project, managed bundle) as TOML, and shall reject any unknown key at any nesting level.
+- [ ] **POL-FILE-002**: If any policy file exceeds 256 KiB, then the system shall reject it.
+- [ ] **POL-FILE-003**: The system shall accept a policy file whose `version` key is absent or equal to `1`, and shall reject any other value.
+- [ ] **POL-FILE-004**: The system shall reject any `extends` entry that does not name a compiled-in preset.
+- [ ] **POL-FILE-005**: The system shall reject duplicates within a single layer: a repeated path in the same filesystem list, a repeated domain pattern, a repeated unix-socket path, a repeated `[[credentials]]` `name`, or a repeated `[[gate]]` `id`.
+- [ ] **POL-FILE-006**: If any policy file fails to parse or validate, then the system shall report the file path, line, column, and the violated rule, and shall abort session start.
+- [ ] **POL-FILE-007**: Compiled-in presets shall contain neither `extends` nor `[[credentials]]`.
+
+## Path Grammar
+
+- [ ] **POL-PATH-001**: In policy paths, the system shall expand `~` and `{home}` to the resolved home directory, `{project}` to the project root, and `{tmp}` to the per-session temp directory. It shall not expand environment variables.
+- [ ] **POL-PATH-002**: The system shall reject a policy path that, after token expansion, is relative or contains an empty or `..` component.
+- [ ] **POL-PATH-003**: The system shall canonicalize each policy path by resolving symlinks in its longest existing prefix and appending the non-existent remainder literally.
+- [ ] **POL-PATH-004**: The system shall compare policy paths component by component, never by string prefix. On volumes that report case-insensitivity, it shall compare components case-insensitively after Unicode normalization.
+- [ ] **POL-PATH-005**: The system shall treat both the literal expanded form and the canonical form of each protected and persistence path as covered by that category.
+- [ ] **POL-PATH-006**: The system shall interpret filesystem access modes as follows: `read` grants read and execute; `write` grants read, write, create, delete and rename; `deny` removes all access; `deny_write` removes write access only.
+
+## Domain and Socket Grammar
+
+- [ ] **POL-NET-001**: The system shall interpret a `network.allow` entry `host` as matching exactly that host, and `*.host` as matching any subdomain of `host` at any depth but not `host` itself.
+- [ ] **POL-NET-002**: The system shall reject a bare `*` domain pattern. It shall treat a pattern without a port as allowing port 443 only, accept an explicit port in 1–65535, and require brackets around IPv6 literals that carry a port.
+- [ ] **POL-NET-003**: The system shall normalize domain patterns by lowercasing, IDNA-to-punycode conversion and trailing-dot removal, and shall reject patterns with empty labels or non-LDH characters.
+- [ ] **POL-NET-004**: In every layer, the system shall reject a wildcard pattern `*.<base>` where `<base>` is an ICANN-section public suffix.
+- [ ] **POL-NET-005**: In the project layer, the system shall reject a wildcard pattern `*.<base>` where `<base>` is a private-section public suffix.
+- [ ] **POL-NET-006**: The system shall accept IP literals only in canonical dotted-quad IPv4 or RFC 5952 IPv6 form, and shall reject other IP notations (e.g. `127.1`, `0x7f000001`, `2130706433`).
+- [ ] **POL-NET-007**: In the project layer, the system shall reject IP literals in loopback, link-local (`169.254.0.0/16`, `fe80::/10`), cloud-metadata (`169.254.169.254`, `fd00:ec2::254`), and private (RFC 1918, `fc00::/7`) ranges.
+- [ ] **POL-NET-008**: The system shall require `network.unix_sockets` entries to be absolute filesystem paths, and shall reject Linux abstract-socket names (`@…`).
+
+## Merge
+
+- [ ] **POL-MERGE-001**: The system shall merge `filesystem.read`, `filesystem.write`, `network.allow` and `network.unix_sockets` as the union across all layers.
+- [ ] **POL-MERGE-002**: The system shall merge `filesystem.deny` and `filesystem.deny_write` as the union across all layers. A deny takes precedence over any allow, whichever layer either came from.
+- [ ] **POL-MERGE-003**: When a `[[credentials]]` `name` or `[[gate]]` `id` appears in more than one layer, the system shall let a user-layer entry replace a built-in or preset entry, and shall reject every other cross-layer collision.
+- [ ] **POL-MERGE-004**: The system shall reject any resolved `read` or `write` path that equals, is an ancestor of, or is a descendant of a `deny` path or protected path.
+- [ ] **POL-MERGE-005**: The system shall reject any resolved `write` path that equals, is an ancestor of, or is a descendant of a `deny_write` path or persistence path.
+- [ ] **POL-MERGE-006**: The system shall reject `deny` and `deny_write` entries located inside `{project}`.
+- [ ] **POL-MERGE-007**: The system shall compute `policy_hash` as the SHA-256 of a canonical serialization of the resolved policy.
+- [ ] **POL-MERGE-008**: The resolved policy shall not change during a session. Changes to any policy source made while a session runs shall not affect that session.
+
+## Protected and Persistence Paths
+
+- [ ] **POL-PROT-001**: The built-in base layer shall declare as protected (`deny`): `~/.ssh`, `~/.gnupg`, `~/.aws`, `~/.config/gcloud`, `~/.azure`, `~/.kube`, `~/.docker/config.json`, `~/.oci`, `~/.netrc`, `~/.git-credentials`, `~/.npmrc`, `~/.pypirc`, `~/.cargo/credentials.toml`, `~/.config/gh`, `~/.password-store`, `~/Library/Keychains`, and the Chrome, Chromium, Firefox, Safari and Brave profile directories for the host OS.
+- [ ] **POL-PROT-002**: The built-in base layer shall declare the resolved config dir and the resolved state dir as protected (`deny`).
+- [ ] **POL-PROT-003**: The built-in base layer shall declare as persistence (`deny_write`): `~/.bashrc`, `~/.bash_profile`, `~/.bash_login`, `~/.profile`, `~/.zshrc`, `~/.zshenv`, `~/.zprofile`, `~/.zlogin`, `~/.config/fish`, `~/Library/LaunchAgents`, `~/.config/systemd/user`, `~/.config/autostart`, `~/.local/bin`, `~/.cargo/bin`, `~/go/bin`, `/usr/local/bin`, `/opt/homebrew/bin`, `~/.gitconfig`, `~/.config/git`, and `~/.local/share/direnv`.
+
+## Project Policy Trust
+
+- [ ] **POL-TRUST-001**: The system shall keep the trust store under `<state dir>/trust/`, with at most one entry per (canonical project root, `airlock.toml`). Each entry holds the SHA-256 of the trusted bytes and a snapshot of those bytes.
+- [ ] **POL-TRUST-002**: When loading the project file, the system shall open `airlock.toml` without following symlinks, and shall abort session start unless it is a regular file of at most 256 KiB.
+- [ ] **POL-TRUST-003**: When loading the project file, the system shall read its bytes once and use those same bytes for review display, hashing and parsing.
+- [ ] **POL-TRUST-004**: When the project file's SHA-256 equals its trust entry's hash, the system shall load the project layer without prompting.
+- [ ] **POL-TRUST-005**: When the project file has no trust entry or its hash differs from the entry, and the session is interactive, the system shall show the developer, then ask for approval:
+  - the file, or a diff against the trusted snapshot;
+  - the effective grants the project layer adds.
+
+  On approval it shall replace the trust entry and load the layer. On refusal it shall abort session start.
+- [ ] **POL-TRUST-006**: When showing a project file or diff for review, the system shall display non-ASCII, control, bidi-override and zero-width characters as visible escapes, and flag them.
+- [ ] **POL-TRUST-007**: When a trust entry exists for the project but `airlock.toml` is absent, and the session is interactive, the system shall ask the developer to confirm removal of the project layer. On confirmation it shall delete the entry and continue. On refusal it shall abort session start.
+- [ ] **POL-TRUST-008**: If project-policy review (POL-TRUST-005 or POL-TRUST-007) is required while the session is non-interactive, then the system shall abort session start with an error naming `airlock policy trust`.
+- [ ] **POL-TRUST-009**: The system shall canonicalize project-layer paths only after the project layer has passed the trust gate.
+- [ ] **POL-TRUST-010**: When a new version of a project file is approved, the system shall replace the previous trust entry so that no earlier version remains trusted.
+
+## Project-Layer Restrictions
+
+- [ ] **POL-PROJ-001**: The system shall reject a `[[credentials]]` entry in the project layer.
+- [ ] **POL-PROJ-002**: The system shall reject a `[managed]` table in any layer other than the user layer.
+- [ ] **POL-PROJ-003**: The system shall reject a project-layer `filesystem.write` path that is not `{project}`, not `{tmp}`, and not a descendant of either.
+- [ ] **POL-PROJ-004**: The system shall reject a `network.unix_sockets` entry in the project layer.
+- [ ] **POL-PROJ-005**: When the project layer lists a preset in `extends`, the system shall load that preset's contents with the trusted class of the preset layer.
+
+## Signed Managed Policy
+
+- [ ] **POL-MGD-001**: Where `[managed]` is configured in the user layer, the system shall load the bundle at `path` and verify its detached minisign signature at `<path>.minisig` against `pubkey`.
+- [ ] **POL-MGD-002**: The system shall accept only prehashed (`ED`) minisign signatures for managed bundles, and shall reject legacy (`Ed`) signatures.
+- [ ] **POL-MGD-003**: If a configured managed bundle or its signature is missing, or the signature is invalid, then the system shall abort session start.
+- [ ] **POL-MGD-004**: The system shall require a top-level `bundle_version` (u64) in a managed bundle. It shall reject a bundle whose `bundle_version` is lower than the highest version recorded in the state dir for the same public key. After a successful load it shall record the accepted version as the new highest.
+- [ ] **POL-MGD-005**: The system shall reject a managed bundle path located inside `{project}`, inside `{tmp}`, or inside any path the resolved policy grants for writing.
+- [ ] **POL-MGD-006**: The system shall accept only `bundle_version`, `version`, `extends`, `[filesystem]`, `[network]`, `[[credentials]]` and `[[gate]]` at the top level of a managed bundle.
+
+## Persisting Policy Writes
+
+- [ ] **POL-PERSIST-001**: When writing `airlock.toml` (break-glass permanent allowlist, or `airlock init`), the system shall first verify one of two conditions. Either the file's current SHA-256 equals the project's trust entry, or the file is absent and no trust entry exists.
+- [ ] **POL-PERSIST-002**: If the verification in POL-PERSIST-001 fails, then the system shall not modify `airlock.toml`. It shall return a refusal carrying the diff against the trusted snapshot, and record a `policy.persisted` audit event with outcome `refused_untrusted_change`.
+- [ ] **POL-PERSIST-003**: When writing `airlock.toml`, the system shall take these steps:
+  1. open the project root as a directory without following symlinks, and verify its device and inode match the session's `{project}`;
+  2. create a randomly named temp file in it, exclusively, without following symlinks, with mode `0600`;
+  3. write and `fsync` the temp file;
+  4. rename it over `airlock.toml`;
+  5. `fsync` the directory.
+- [ ] **POL-PERSIST-004**: When editing an existing `airlock.toml`, the system shall preserve existing comments, key order and formatting outside the changed entry.
+- [ ] **POL-PERSIST-005**: After writing `airlock.toml`, the system shall replace the project's trust entry with the new content's hash and snapshot, and record a `policy.persisted` audit event.
+
+## Performance
+
+- [ ] **POL-PERF-001**: Policy resolution shall complete in at most 200 µs on the reference benchmark hardware, for a policy made of the built-in base, one preset, a user config file, and a trusted project file.

@@ -129,14 +129,14 @@ flowchart LR
 ### Linux containment (kernel ≥ 5.13)
 
 - **Filesystem**: Landlock allowlist covering the project directory, required toolchain paths, and a per-session temp directory. Everything else, including credential directories, is unreachable. Landlock cannot express a deny inside an allowed tree, so policy is allow-list only.
-- **Syscalls**: a seccomp-bpf filter denies raw and packet sockets, UDP sockets, `ptrace`, and namespace creation (`unshare`/`setns`/`clone` with `CLONE_NEW*`).
+- **Syscalls**: a seccomp-bpf filter denies raw and packet sockets, UDP sockets, `ptrace`, and namespace creation (`unshare`/`setns`/`clone` with `CLONE_NEW*`). It also denies path-based `truncate(2)`, because Landlock mediates truncation only from ABI v3 (kernel 6.2); `ftruncate` on already-writable descriptors stays allowed. It also denies signals aimed at the supervisor (`kill`/`tgkill` targeting the supervisor's pid or process group, or `-1`), so the agent cannot kill airlock and its audit trail.
 - **Connect supervision**: every `connect()` raises a seccomp user notification. The supervisor duplicates the socket with `pidfd_getfd`, reads the destination address once, decides, and performs the `connect()` itself. This avoids the TOCTOU race of "check, then continue". Allowed destinations are: the proxy, loopback ports the session itself bound (dev servers, LSPs), and allowlisted Unix sockets. Everything else is denied, including `docker.sock`, `ssh-agent`, and D-Bus.
 - **Processes**: the supervisor sets `PR_SET_CHILD_SUBREAPER`, so orphans re-parent to airlock. The agent gets `PR_SET_PDEATHSIG`. On exit, SIGTERM is sent to the full descendant set, then SIGKILL after a grace period. `cgroup.kill` is also used when a delegated cgroup v2 is available.
 - **Older kernels** (no Landlock, or no seccomp user-notify / `pidfd_getfd`) fail closed: airlock refuses to run, with an error naming the requirement (`Linux ≥ 5.13`). The explicit opt-in `--unsafe-no-kernel-sandbox` runs anyway and prints a loud stderr banner. This exists so RHEL 8-class hosts can exercise the proxy and credential broker. With the flag, each unavailable kernel layer is skipped, and the banner names exactly which protections are off.
 
 ### macOS containment (Apple Silicon + Intel)
 
-- **Sandbox**: a Seatbelt (SBPL) profile is generated from policy and applied in-process via `sandbox_init` before `exec`. It is inherited by all descendants. File rules use `subpath` allowlists with explicit credential-directory denies. `network-outbound` is allowed only to `localhost:<proxy-port>`, session-owned loopback ports, and allowlisted Unix-socket paths.
+- **Sandbox**: a Seatbelt (SBPL) profile is generated from policy and applied in-process via `sandbox_init` before `exec`. It is inherited by all descendants. File rules use `subpath` allowlists with explicit credential-directory denies. `network-outbound` is allowed only to `localhost:<proxy-port>`, session-owned loopback ports, and allowlisted Unix-socket paths. Signals are restricted to processes in the same sandbox, so the agent cannot signal the supervisor.
 - **Processes**: the agent is placed in a new session and process group. The tracker follows forks via kqueue `EVFILT_PROC` (`NOTE_FORK`/`NOTE_EXIT`) and `libproc` child enumeration, then terminates the tree on exit. Without Endpoint Security entitlements this is **best-effort**: a `setsid()` + double-fork that wins the race against tracking can escape to launchd. A **port-sweep fallback** covers that case. The tracker records every listening port opened by session processes. At exit, it kills any process still holding one of those ports.
 
 ## Key Design Decisions
@@ -155,12 +155,13 @@ flowchart LR
 - **Git over SSH out of scope for v1.** SSH remotes are rewritten to HTTPS via `GIT_CONFIG_*`, and the token is injected at the proxy. No SSH-agent mediation.
 - **Old Linux kernels fail closed**, with a loud `--unsafe-no-kernel-sandbox` escape hatch.
 - **macOS process cleanup is best-effort**, using kqueue + libproc plus a port sweep. Endpoint Security is not used.
+- **Project policy is untrusted input.** `airlock.toml` is reviewed before use (a direnv-style trust store holding one current hash and snapshot per project). Even after review it cannot declare credentials or Unix sockets, cannot grant writes outside the project and temp dirs, and cannot replace rules from other layers. Built-in protected (no access) and persistence (no write: shell rc, autostart, PATH dirs, `~/.gitconfig`) paths cannot be lifted by any layer. See `docs/llds/policy-model.md`.
+- **Audit tamper-evidence:** a SHA-256 hash chain (RFC 8785 canonical JSON) with a seal record and a per-session nonce. The seal hash is anchored outside the log (stderr and a session index). Signing is left to `AuditSink` implementations. Audit failure puts the session in a degraded state that denies new actions. See `docs/llds/audit-replay.md`.
 - **Policy file: `airlock.toml` at the project root**, with user-level defaults in `~/.config/airlock/config.toml`. Visible root config is the modern tooling norm (`Cargo.toml`, `fly.toml`) and shows up in teammates' diffs.
 - **Break-glass via a supervisor-owned pty relay.** The agent runs on a pty airlock opens (`openpty`), so airlock can pause the agent's output and overlay the approval prompt in the same terminal without garbling TUI agents. Cost is about 1 µs per output chunk. *Rejected: a second-terminal `airlock approve` plus OS notification,* which splits the UX across windows. **Non-interactive fallback:** with `--non-interactive`, or when stdin is not a terminal (CI), any break-glass trigger is denied immediately (fail closed).
 
 ### Open (to resolve in Phase 2 LLDs)
 
-- **Tamper-evidence mechanism** for audit logs (hash chain vs. per-session signing key).
 - **Verify in Phase 2:** Landlock coverage of path-based Unix-socket `connect()` (otherwise the connect supervisor alone enforces it), the cost of compiling a Seatbelt profile against the startup budget, and seccomp-notify overhead per `connect()`.
 
 ## Success Metrics
