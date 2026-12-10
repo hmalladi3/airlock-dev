@@ -2,9 +2,11 @@
 
 ## In progress
 
-- Phase 2 Batch 3: `egress-proxy.md`, `credential-broker.md`, `action-gating.md` drafted; LLD edge-case probe running
+- Phase 2 Batch 3: EGR/CRED/GATE drafted and probed; awaiting user decisions B3-1…B3-8 before applying fixes
 
 ## Up next
+
+- **Gate before Phase 5 EGR/CRED tests — client behavior checks on real tools:** codex reqwest root store (webpki vs native); `PIP_CERT` vs pip ≥24.2 truststore; httpx 0.28 `SSL_CERT_FILE`; cargo libgit2 + `CARGO_HTTP_CAINFO` on macOS; github.com git smart-HTTP with Bearer vs Basic; axios HTTPS-over-proxy (absolute-form?); Claude Code custom-key approval keyed on key value; `rustls-native-certs` ≥0.7 honoring `SSL_CERT_FILE` on macOS; Claude Code macOS Keychain credential storage under Seatbelt
 
 - **Gate before Phase 5 Linux tests:** Linux empirical tests (need 5.15 + 6.x VMs): `open(O_RDONLY|O_TRUNC)` truncation under Landlock ABI<3; stacked seccomp `NEW_LISTENER` + `CONTINUE` bypass; `CONFIG_PROC_CHILDREN` availability on Ubuntu/Debian/RHEL/Fedora/Arch
 
