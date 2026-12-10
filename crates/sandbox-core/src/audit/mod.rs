@@ -7,6 +7,7 @@ pub mod local;
 pub mod replay;
 pub mod scrub;
 pub mod store;
+pub(crate) mod time;
 pub mod verify;
 pub mod writer;
 
@@ -73,7 +74,30 @@ impl EventType {
 
     /// The wire name, e.g. `"net.request"`.
     pub fn as_str(self) -> &'static str {
-        todo!("AUD-EVT-008")
+        match self {
+            EventType::SessionStart => "session.start",
+            EventType::PolicyLoaded => "policy.loaded",
+            EventType::SandboxApplied => "sandbox.applied",
+            EventType::NetConnect => "net.connect",
+            EventType::NetRequest => "net.request",
+            EventType::DnsResolve => "dns.resolve",
+            EventType::CredInject => "cred.inject",
+            EventType::CredWithheld => "cred.withheld",
+            EventType::GateDecision => "gate.decision",
+            EventType::GuardQuarantine => "guard.quarantine",
+            EventType::GuardRevert => "guard.revert",
+            EventType::GuardRestored => "guard.restored",
+            EventType::GuardReview => "guard.review",
+            EventType::PolicyPersisted => "policy.persisted",
+            EventType::ProcExit => "proc.exit",
+            EventType::ProcCleanup => "proc.cleanup",
+            EventType::SandboxViolation => "sandbox.violation",
+            EventType::AuditCoalesced => "audit.coalesced",
+            EventType::AuditCapReached => "audit.cap_reached",
+            EventType::AuditDegraded => "audit.degraded",
+            EventType::SessionEnd => "session.end",
+            EventType::SessionAbort => "session.abort",
+        }
     }
 
     pub fn is_seal(self) -> bool {
@@ -127,13 +151,17 @@ pub trait AuditSink: Send {
 }
 
 /// Encode bytes for a record: a JSON string if valid UTF-8, else `{"b64": …}` (AUD-REC-007).
+// @spec AUD-REC-007
 pub fn bytes_value(bytes: &[u8]) -> serde_json::Value {
-    let _ = bytes;
-    todo!("AUD-REC-007")
+    use base64::Engine;
+    match std::str::from_utf8(bytes) {
+        Ok(s) => serde_json::Value::String(s.to_string()),
+        Err(_) => serde_json::json!({ "b64": base64::engine::general_purpose::STANDARD.encode(bytes) }),
+    }
 }
 
 /// Encode a u64 as a decimal string (AUD-REC-005).
+// @spec AUD-REC-005
 pub fn u64_value(v: u64) -> serde_json::Value {
-    let _ = v;
-    todo!("AUD-REC-005")
+    serde_json::Value::String(v.to_string())
 }
