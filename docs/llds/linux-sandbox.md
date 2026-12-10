@@ -4,211 +4,285 @@
 
 ## Context and Design Philosophy
 
-This LLD turns a `ResolvedPolicy` (POL) into kernel-enforced confinement for the agent and all its descendants on Linux. It runs **without root, user namespaces, or a daemon**, using only features an unprivileged process can apply to itself before `exec`:
+This LLD turns a `ResolvedPolicy` (POL) into kernel-enforced confinement for the agent and all its descendants on Linux. It needs **no root, no user namespaces and no daemon**. It uses only features an unprivileged process can apply to itself before `exec`:
 
 - **Landlock**: filesystem access control.
 - **seccomp-bpf**: syscall filtering.
-- **seccomp user notification**: lets the supervisor decide on `connect()` and `bind()` calls.
+- **seccomp user notification**: lets the supervisor perform `connect`, `bind`, `listen` and (on older kernels) `kill` itself.
 
 The sandbox is applied in the forked child immediately before `exec`, is inherited by every descendant, and cannot be removed.
 
 Guiding principles:
 
-1. **Fail closed.** A missing required kernel feature aborts the session unless `--unsafe-no-kernel-sandbox` is given. A crash of the supervisor's notification handler makes trapped syscalls fail. It never lets them through.
-2. **Same meaning as macOS.** Every policy rule must mean the same thing here as in MAC. Where Landlock is *more* capable for a given kernel ABI, the extra capability is used only to enforce existing semantics, never to add new ones.
-3. **No time-of-check/time-of-use gaps for security decisions.** The supervisor never inspects an address and then lets the kernel re-read it. It performs the operation itself.
+1. **Fail closed.** A missing required kernel feature aborts the session unless `--unsafe-no-kernel-sandbox` is given. If the supervisor's notification listener goes away, trapped syscalls fail. They never pass through.
+2. **Same meaning as macOS.** Policy rules mean the same thing on both OSes. Linux-only capabilities, such as rewriting wildcard binds, may enforce *stricter* behavior where macOS can't. Every such case is listed under *Platform differences*.
+3. **No time-of-check/time-of-use gaps for security decisions.** The supervisor never inspects something the agent can change afterwards and then lets the kernel re-read it. It reads once and performs the operation itself, on a duplicated handle.
 4. **Startup budget.** LNX's share of the < 1.5 ms startup: **≤ 400 µs** to detect features, build the Landlock ruleset, and install the seccomp filter.
 
 ## Kernel Feature Detection
 
-At session start the supervisor probes, without privileges:
+The supervisor probes at session start, without privileges:
 
 | Feature | Probe | Minimum kernel | Required? |
 |---|---|---|---|
-| Landlock ABI version | `landlock_create_ruleset(NULL, 0, LANDLOCK_CREATE_RULESET_VERSION)` | 5.13 (ABI 1) | **Required** |
+| Landlock ABI version | `landlock_create_ruleset(NULL, 0, LANDLOCK_CREATE_RULESET_VERSION)`. `EOPNOTSUPP` means it is compiled in but not in the active LSM list. | 5.13 (ABI 1) | **Required** |
 | seccomp user notification | `seccomp(SECCOMP_GET_NOTIF_SIZES)` | 5.0 | **Required** |
-| `pidfd_open` / `pidfd_getfd` | syscall returns other than `ENOSYS` | 5.6 | **Required** |
-| ptrace access to descendants | Yama `ptrace_scope` ≤ 1 (or Yama absent) | — | **Required** (`pidfd_getfd` and `process_vm_readv` need `PTRACE_MODE_ATTACH` on the agent) |
-| Landlock ABI ≥ 2 (`REFER`) | ABI version | 5.19 | Optional: lets files be renamed or hard-linked across directories |
-| Landlock ABI ≥ 6 (scoping) | ABI version | 6.12 | Optional: adds a second layer of abstract-socket and signal isolation |
+| `pidfd_open`, `pidfd_getfd`, `openat2` | the syscall returns something other than `ENOSYS` | 5.6 | **Required** |
+| ptrace-mode access to descendants | Yama `ptrace_scope` ≤ 1, or Yama absent | — | **Required**, because `pidfd_getfd` and `process_vm_readv` need `PTRACE_MODE_ATTACH_REALCREDS` |
+| Landlock ABI ≥ 2 (`REFER`) | ABI version | 5.19 | Optional |
+| `SECCOMP_FILTER_FLAG_WAIT_KILLABLE_RECV` | the filter installs with the flag | 5.19 | Optional |
+| Landlock ABI ≥ 3 (`TRUNCATE`) | ABI version | 6.2 | Optional |
+| `PIDFD_THREAD` | `pidfd_open(tid, PIDFD_THREAD)` | 6.9 | Optional |
+| Landlock ABI ≥ 6 (signal and abstract-socket scoping) | ABI version | 6.12 | Optional |
 
-If any required row is missing, the session aborts with an error naming:
-- the missing feature,
-- the detected kernel version,
-- the requirement (`Linux ≥ 5.13 with Landlock enabled`, Yama `ptrace_scope` ≤ 1),
-- the escape hatch.
+If a required feature is missing, the session aborts. The error names the missing feature, the detected kernel version, the requirement (`Linux ≥ 5.13 with Landlock enabled; Yama ptrace_scope ≤ 1`) and the escape hatch.
 
-Landlock can be compiled in but missing from the active LSM list, so the probe tests the *effective* availability, not the kernel version.
+### What the optional features change
+
+Optional features never change policy meaning. They only change *how* the same meaning is enforced:
+
+| Feature | Absent | Present |
+|---|---|---|
+| ABI 2 `REFER` | Cross-directory `rename` and `link` fail with `EXDEV`, even inside granted trees. This is a **documented limitation on kernels 5.13–5.18**, reported at startup as a `sandbox.applied` warning plus one stderr line. | Cross-directory `rename` and `link` work. Landlock still guarantees that the destination never gains more access than the source. |
+| ABI 3 `TRUNCATE` | seccomp denies path-based `truncate` and `open`-family calls with `O_TRUNC` on a read-only access mode. `openat2` returns `ENOSYS`, because its flags live in memory where BPF can't read them. | Landlock mediates truncation. Path-based `truncate` stays denied for determinism. `openat2` is allowed. |
+| ABI 6 scoping | Signal isolation is enforced by trapping `kill`-family syscalls (*Signal isolation*). `F_SETOWN`-family calls are denied. Abstract unix sockets are denied by seccomp (*Sockets*). | Landlock scoping restricts signals, including SIGIO and SIGURG delivered through `F_SETOWN`, to the agent's own Landlock domain, plus abstract-socket scoping. `kill` is not trapped. |
+| `WAIT_KILLABLE_RECV` | A notification interrupted by a signal is detected through its restart (*Connect supervision*). | Notifications aren't interrupted by non-fatal signals once received. |
 
 ### `--unsafe-no-kernel-sandbox`
 
-The flag skips each unavailable layer instead of aborting. Layers that *are* available are still applied. The supervisor reports exactly which layers are off: to the CLI for its banner, and in `session.start` (AUD-EVT-002). Without seccomp user notification, egress is only *advisory*, meaning the proxy variables are set but nothing stops a direct connection. The banner says so in those words.
+Each unavailable layer is skipped, and available layers still apply:
+
+| Layer available | Still enforced under the flag | Lost |
+|---|---|---|
+| Landlock missing | seccomp rules and connect supervision (if available) | All filesystem confinement, including protected and persistence paths, and airlock's own config and audit dirs |
+| seccomp present, user notification missing | Static seccomp denials (socket types, io_uring, ptrace, namespaces, ioctl) | Connect, bind and listen supervision: **egress is advisory only** (proxy variables set, nothing enforced), and signal isolation below ABI 6 |
+| Neither | Nothing at kernel level | Everything. The proxy and broker run with advisory routing only. |
+
+The supervisor reports the exact lost list to the CLI banner and to `session.start` (AUD-EVT-002).
 
 ## Filesystem: Landlock
 
 ### Ruleset
 
-- **Handled rights.** Every filesystem right the detected ABI supports is handled, so anything not explicitly granted is denied.
+- **Handled rights:** every filesystem right the detected ABI supports. Anything not granted is denied.
 - **Rights per mode** (POL-PATH-006):
   - `read` → `EXECUTE | READ_FILE | READ_DIR`
   - `write` → every handled right
-  - `deny` / `deny_write` need no rule of their own, because Landlock denies by default. POL's nesting rules (POL-MERGE-004/005) guarantee that no granted path contains a denied one.
-- **Rule creation.** Each granted path is opened `O_PATH|O_CLOEXEC` and added with `LANDLOCK_RULE_PATH_BENEATH`.
-- **Paths that don't exist yet** at session start cannot be granted, because Landlock needs an open handle. The rule is skipped and listed in `sandbox.applied`. A grant for a directory created later during the session (e.g. `~/.cache/foo` on first run) therefore doesn't apply until the next session. Presets should grant an existing parent.
-- **Applying.** In the forked child: `prctl(PR_SET_NO_NEW_PRIVS, 1)`, then `landlock_restrict_self`, then the seccomp filter (see Order), then `exec`.
+  - `deny` and `deny_write` need no rule, because Landlock denies by default, and POL-MERGE-004/005 guarantee that no granted path contains a denied one.
+- **Rule creation:** each granted path is opened `O_PATH|O_CLOEXEC` and added with `LANDLOCK_RULE_PATH_BENEATH`.
+- **Paths that don't exist at session start are skipped**, and listed in `sandbox.applied`. MAC skips them too, so a grant on a missing path is **inert for the whole session on both OSes**.
+- **Not mediated by Landlock, at any ABI:** `stat`, `readlink`, `O_PATH` opens, `chdir`, `chmod`, `chown`, `utimes`, `setxattr`. POL's integrity checks (POL-LOC-005) cover the effect of these on airlock's own files.
 
-### Base grants (built-in, before policy)
-
-A process needs a minimum view of the system to `exec` anything. These grants are part of the built-in base layer and are listed exactly in the specs:
+### Base grants (built-in, applied before policy)
 
 | Path | Mode | Why |
 |---|---|---|
 | `/usr`, `/bin`, `/sbin`, `/lib`, `/lib64`, `/opt` (canonical forms) | read | Executables and shared libraries |
-| `/etc` (selected entries: `ld.so.cache`, `ld.so.conf*`, `localtime`, `passwd`, `group`, `nsswitch.conf`, `hosts`, `resolv.conf`, `ssl/`, `ca-certificates/`, `pki/`, `alternatives/`, `os-release`) | read | Dynamic linking, user lookup, TLS roots |
-| `/dev/null`, `/dev/zero`, `/dev/full`, `/dev/random`, `/dev/urandom`, `/dev/tty`, `/dev/ptmx`, `/dev/pts`, `/dev/shm` | write | Standard devices, ptys, POSIX shared memory |
-| `/proc` curated entries (see below) | read | Runtime introspection |
+| `/etc` entries: `ld.so.cache`, `ld.so.conf`, `ld.so.conf.d`, `localtime`, `passwd`, `group`, `nsswitch.conf`, `hosts`, `resolv.conf`, `host.conf`, `gai.conf`, `ssl`, `ca-certificates`, `pki`, `alternatives`, `os-release`, `mime.types` | read | Dynamic linking, user lookup, TLS roots |
+| `/dev/null`, `/dev/zero`, `/dev/full`, `/dev/random`, `/dev/urandom`, `/dev/tty`, `/dev/ptmx` | write | Standard devices |
+| The session's pty slave (`/dev/pts/<N>`), interactive sessions only | write | The agent's terminal. **Not** the whole `/dev/pts`: other entries are the developer's other terminals, including the one airlock runs on. |
+| `/proc`: `cpuinfo`, `meminfo`, `stat`, `loadavg`, `uptime`, `version`, `filesystems`, `mounts`, `sys/kernel`, `sys/vm/overcommit_memory` | read | System introspection |
+| `/proc/self` as resolved in the pre-`exec` child, i.e. the **agent's own** `/proc/<pid>` | read | Own-process introspection (see `/proc` exposure) |
 | `/sys/fs/cgroup`, `/sys/devices/system/cpu` | read | CPU-count detection (Go, Rust, Node) |
 | `{tmp}` | write | Per-session temp dir. `TMPDIR` points here. |
 
-`/tmp` is **not** granted by default. It is shared between users, and a writable `/tmp` lets the agent plant files for host processes. Presets may add it.
+`/tmp` and `/dev/shm` are **not** granted by default. Both are shared:
+- `/tmp` with other users and host tools;
+- `/dev/shm` with every same-uid app's POSIX shared memory, including browsers.
+
+Presets or user config may add them. **Known consequence:** Python `multiprocessing` primitives that use POSIX semaphores need `/dev/shm`.
 
 ### `/proc` exposure
 
-`/proc/<pid>/environ` and `/proc/<pid>/cmdline` of **any** same-uid process can be read by any other same-uid process. Yama only restricts *attach*, not *read*.
+`/proc/<pid>/environ` of any same-uid process is readable by any other. Yama restricts attach, not read. That includes the developer's shell, which may hold exported tokens.
 
-That includes the developer's shell, which launched airlock and may hold `export GITHUB_TOKEN=…`. If `/proc` is granted as a tree, CRED's secret stripping is bypassed. Landlock grants are by directory hierarchy, so the sandbox can't grant "my own `/proc/<pid>` but not others'".
+Landlock grants by directory hierarchy, so "every process's own `/proc/<pid>`" cannot be granted. The design is:
 
-**Default: curated `/proc` only.** Only specific top-level, system-wide entries are granted: `cpuinfo`, `meminfo`, `stat`, `loadavg`, `uptime`, `version`, `filesystems`, `mounts`, `sys/kernel/*`, `sys/vm/overcommit_memory`. **No per-process directories are granted, including `/proc/self`.**
+- **Grant only** the system-wide entries above, plus the agent's **own** `/proc/<pid>` directory, resolved by opening `/proc/self` in the child just before `exec`.
+- Descendants of the agent do **not** get their own `/proc/<pid>`. Most tools handle the resulting `EACCES`:
+  - Python falls back from `/proc/self/fd` to `close_range`.
+  - Rust `current_exe` uses `readlink`, which isn't mediated.
+  - glibc `pthread_getattr_np` and Go's cgroup-based GOMAXPROCS degrade quietly.
 
-Effects:
-- Tools that read `/proc/self/*` get `EACCES`. Most handle it: Python falls back from `/proc/self/fd` to `close_range`, and Rust `current_exe` uses `readlink`, which Landlock does not mediate.
-- The toolchain compatibility matrix (REL) verifies this.
-
-See Open Question 1 for the alternative.
-
-In addition, the supervisor makes itself non-dumpable (`PR_SET_DUMPABLE 0`) at startup, before it reads any secret. That makes its own `/proc/<pid>/{environ,mem,fd}` inaccessible to same-uid processes, even with `/proc` fully granted.
-
-### Landlock ABI 1 limitation: renaming across directories
-
-Before ABI 2, Landlock denies every cross-directory `rename` and `link` with `EXDEV`, even inside granted trees. Most tools treat `EXDEV` as "different filesystem" and fall back to copy-and-delete (`mv`, npm's move helpers). Some do not.
-
-Kernels 5.13–5.18 (e.g. stock Ubuntu 22.04 5.15) therefore carry a known compatibility risk. It is reported at session start, as a `sandbox.applied` warning plus one stderr line. See Open Question 2.
+  The REL compatibility matrix verifies this.
+- The supervisor makes itself **non-dumpable** (`PR_SET_DUMPABLE 0`) at startup, before reading any secret. Its `/proc/<pid>/{environ,mem,fd}` are then inaccessible to same-uid processes. `cmdline` stays readable, so **secrets never go in airlock's argv**.
 
 ## Syscalls: seccomp-bpf
 
-The filter is a BPF program installed with `SECCOMP_FILTER_FLAG_NEW_LISTENER`. Its first instruction checks `seccomp_data.arch`:
-- On x86_64 hosts: native `AUDIT_ARCH_X86_64` only. i386 (`int 0x80`) is killed, and x32 syscall numbers (bit `0x40000000`) are denied.
-- On aarch64 hosts: `AUDIT_ARCH_AARCH64` only.
+### Architecture check
 
-### Denied outright (return `EPERM` unless noted)
+The first instructions check `seccomp_data.arch`:
+- x86_64 hosts accept only `AUDIT_ARCH_X86_64`. `AUDIT_ARCH_I386` (via `int 0x80`) is killed, and x32 syscall numbers (bit `0x40000000`) are denied.
+- aarch64 hosts accept only `AUDIT_ARCH_AARCH64`. `AUDIT_ARCH_ARM` (compat) is killed.
+
+### Argument width
+
+Every comparison on an argument the kernel treats as `int` compares **only the low 32 bits**: pids, `ioctl` cmd, `fcntl` cmd, socket domain, type and protocol, `open` flags. The kernel truncates these arguments, so comparing all 64 bits would let the agent slip past a rule by setting high bits (the CVE-2019-10063 class). Each such rule has a test with the high bits set.
+
+### Denied outright (`EPERM` unless noted)
 
 | Syscalls | Why |
 |---|---|
-| `socket` for `AF_INET`/`AF_INET6` with `SOCK_DGRAM` or `SOCK_RAW`; `AF_PACKET`; `AF_NETLINK` except `NETLINK_ROUTE`; `AF_UNIX` with `SOCK_DGRAM`; any family other than `AF_UNIX`, `AF_INET`, `AF_INET6`, `AF_NETLINK` | Stops covert channels (UDP/DNS, raw packets) and sends to datagram unix sockets (which bypass `connect`). `socketpair` stays allowed. |
-| `sendto`/`sendmsg` with `MSG_FASTOPEN` in flags | TCP Fast Open makes `sendto` behave like `connect`. |
-| `io_uring_setup`, `io_uring_enter`, `io_uring_register` | io_uring performs `connect`/`openat` without going through seccomp. |
+| `socket`, except `AF_UNIX` stream and seqpacket, `AF_INET`/`AF_INET6` with type `SOCK_STREAM` and protocol `0`/`IPPROTO_TCP`, and `AF_NETLINK` with `NETLINK_ROUTE`. The type is masked with `0xf` to strip `SOCK_NONBLOCK`/`SOCK_CLOEXEC`. | Closes UDP/DNS, raw, packet and SCTP channels (SCTP can associate from `sendmsg` without `connect`), and unix datagram sends (which bypass `connect`). **Known breakage:** `syslog(3)`, `sd_notify` and journald clients fail or drop silently. Listed in the REL matrix. |
+| `sendto`, `sendmsg`, `sendmmsg` with `MSG_FASTOPEN` | TCP Fast Open turns a send into a `connect`. |
+| `io_uring_setup`, `io_uring_enter`, `io_uring_register` | io_uring operations bypass seccomp. |
 | `ptrace`, `process_vm_readv`, `process_vm_writev`, `kcmp` | Cross-process memory access. |
-| `unshare`, `setns`; `clone` with any `CLONE_NEW*` flag | Namespace escapes and attack surface. |
-| `clone3` (→ `ENOSYS`) | Its flags live in memory where BPF can't inspect them. Returning `ENOSYS` makes libc fall back to `clone`. |
-| `pidfd_open`, `pidfd_send_signal`, `pidfd_getfd` (→ `ENOSYS`) | A pidfd for the supervisor would bypass signal filtering. Runtimes such as Go fall back to `kill`. |
-| `kill`, `tkill`, `tgkill`, `rt_sigqueueinfo`, `rt_tgsigqueueinfo` where the target is the supervisor's pid, `-<supervisor pgid>`, or `-1` | The agent must not kill or stop airlock. Targets are compared as register values. |
-| path-based `truncate` | Landlock mediates truncation only from ABI 3 (kernel 6.2). **Mandatory** for POL-PROT-003 `deny_write` on older kernels. Denied unconditionally for determinism. `ftruncate` and `open(O_TRUNC)` still require write access through Landlock. |
-| `ioctl` with `TIOCSTI` or `TIOCLINUX` | Prevents injecting keystrokes into a terminal. |
-| `keyctl`, `add_key`, `request_key` | The kernel keyring may hold the developer's secrets. |
-| `bpf`, `perf_event_open`, `userfaultfd`, `open_by_handle_at`, `fanotify_init`, `mount`, `umount2`, `pivot_root`, `chroot`, `swapon`, `swapoff`, `reboot`, `kexec_load`, `init_module`, `finit_module`, `delete_module` | Attack surface, or privileged anyway. |
+| `unshare`, `setns`; `clone` with any `CLONE_NEW*` flag | Namespaces. |
+| `clone3` (→ `ENOSYS`) | Its flags are in memory. `ENOSYS` makes libc fall back to `clone`. |
+| `pidfd_open`, `pidfd_send_signal`, `pidfd_getfd` (→ `ENOSYS`) | A pidfd would bypass signal isolation. Runtimes fall back to `kill`. |
+| `seccomp(SECCOMP_SET_MODE_FILTER)` with `SECCOMP_FILTER_FLAG_NEW_LISTENER` | A stacked user-notification listener could answer `CONTINUE` and pre-empt the supervisor. Ordinary nested filters stay allowed (browsers use them). |
+| path-based `truncate` | Mandatory for POL-PROT-003 below kernel 6.2, and kept at every ABI for determinism. |
+| `open`, `openat`, `creat` with `O_TRUNC` and access mode `O_RDONLY`; `openat2` (→ `ENOSYS`). Only when Landlock ABI < 3. | Before ABI 3, `open(O_RDONLY\|O_TRUNC)` truncates without Landlock checking write access. |
+| `ioctl` with `TIOCSTI`, `TIOCLINUX`, `FIOSETOWN`, `SIOCSPGRP`; `fcntl` with `F_SETOWN`, `F_SETOWN_EX` (the last four only when Landlock ABI < 6) | Keystroke injection; SIGIO or SIGURG delivered to arbitrary pids. |
+| `prlimit64`, `setpriority`, `sched_setaffinity`, `sched_setscheduler`, `sched_setparam`, `sched_setattr`, `ioprio_set` when the target pid/who ≠ 0 | Degrading or killing other processes, including the supervisor, through resource limits. Acting on self stays allowed. |
+| `keyctl`, `add_key`, `request_key` | Kernel keyring secrets. |
+| `bpf`, `perf_event_open`, `userfaultfd`, `open_by_handle_at`, `fanotify_init`, `mount`, `umount2`, `pivot_root`, `chroot`, `swapon`, `swapoff`, `reboot`, `kexec_load`, `kexec_file_load`, `init_module`, `finit_module`, `delete_module` | Attack surface, or privileged anyway. |
 
 ### Trapped (`SECCOMP_RET_USER_NOTIF`)
 
-`connect` and `bind`, for every address family. Everything else is allowed.
+- Always: `connect`, `bind`, `listen`.
+- Only when Landlock ABI < 6: `kill`, `tkill`, `tgkill`, `rt_sigqueueinfo`, `rt_tgsigqueueinfo`.
 
 ### Order of installation
 
-`NO_NEW_PRIVS`, then Landlock, then seccomp, all in the forked child. The listener fd that seccomp returns is passed to the supervisor over a pre-created `socketpair` with `SCM_RIGHTS`. The child then blocks on that socket until the supervisor confirms it has started handling notifications. Only then does it `exec`.
+In the forked child, in this order:
+1. Reset the signal mask and dispositions (PROC).
+2. `PR_SET_NO_NEW_PRIVS`.
+3. Landlock `restrict_self`.
+4. Install seccomp with `NEW_LISTENER`, plus `WAIT_KILLABLE_RECV` where available.
+5. Send the listener fd to the supervisor over the handshake `socketpair` (`SCM_RIGHTS`).
+6. Wait for "go".
+7. `exec`.
 
-## Connect and Bind Supervision
+`NO_NEW_PRIVS` means setuid and setgid binaries (`sudo`, `ping`) don't elevate inside the session.
 
-### Mechanism (no TOCTOU)
+## Notification Supervisor
 
-For each notification:
+### Threading
 
-1. Read the `seccomp_notif`: pid, syscall, and arguments (fd, address pointer, length).
-2. Copy the `sockaddr` **once** from the agent's memory with `process_vm_readv`. Then check `SECCOMP_IOCTL_NOTIF_ID_VALID`, so the pid hasn't been recycled.
-3. Decide from that private copy (rules below).
-4. If allowed: duplicate the agent's socket with `pidfd_getfd`. This is the same open file description, so the agent's own socket options and `O_NONBLOCK` apply. Perform `connect`/`bind` on the duplicate using the private copy, close the duplicate, and return the syscall's result (`0`, or `-errno` such as `-EINPROGRESS`) to the agent.
-5. If denied: return `-EACCES` without touching the socket. Record `net.connect` with the decision.
+One **receiver thread** reads notifications. Fast decisions are answered inline: every deny, and binds. Allowed `connect` calls are handed to a bounded **worker pool** of 8 threads. A connect to a loopback or unix peer can block when the listener's backlog is full, and must not stall every other connect in the session.
 
-Every allowed destination is local (loopback or a unix socket), so `connect` on the duplicate completes immediately even for blocking sockets. Notifications are handled inline by one dedicated supervisor thread, with no thread pool.
+A worker whose `connect` hasn't completed within **5 s** is interrupted with a thread-directed signal, and the agent receives `-ETIMEDOUT`.
 
-**Failure mode.** If the supervisor's listener fd closes (supervisor crash), the kernel fails every subsequent trapped syscall with `ENOSYS`. Connections fail closed.
+### Inspecting a notification (all trapped syscalls)
 
-### `connect` decision rules
+1. `SECCOMP_IOCTL_NOTIF_RECV` gives the TID and the arguments.
+2. Map the TID to its thread-group id: `PIDFD_THREAD` on 6.9+, otherwise the `Tgid:` line of `/proc/<tid>/status`. Then `pidfd_open(tgid)`.
+3. Copy the pointer arguments (e.g. `sockaddr`) **once** with `process_vm_readv` into private memory. Copy no more than `addrlen`, capped at `sizeof(sockaddr_storage)`.
+4. Check `SECCOMP_IOCTL_NOTIF_ID_VALID`. If it fails, the target died or the request was cancelled. Discard it.
+5. If any of steps 2–4 fails, for example because the agent made itself non-dumpable: reply `-EACCES` and record `net.connect` with reason `supervisor_cannot_inspect`.
+
+### Address classification (single canonical classifier)
+
+- IPv4-mapped IPv6 (`::ffff:a.b.c.d`) is unmapped and classified as IPv4.
+- **Loopback** means `127.0.0.0/8` or `::1`.
+- **Unspecified** (`0.0.0.0`, `::`):
+  - as a `connect` destination it is rewritten to `127.0.0.1` / `::1` (the kernel treats it as local), then classified as loopback;
+  - as a `bind` address it is rewritten (see *Bind and listen*).
+- `sin6_scope_id` is ignored for loopback. A non-loopback address with a scope id is non-loopback.
+- The duplicated socket's `SO_DOMAIN` must match the `sockaddr` family. A mismatch (e.g. from a concurrent `dup2` on the fd number) gets `-EINVAL`.
+
+### Connect supervision
+
+**Mechanism.** Duplicate the agent's socket with `pidfd_getfd`. That shares the open file description, so the agent's options and `O_NONBLOCK` apply. Perform `connect` on the duplicate using the private copy of the address, close the duplicate, and return the result to the agent (`0` or `-errno`, e.g. `-EINPROGRESS` for non-blocking sockets).
+
+**A signal interrupts a pending notification** (kernels without `WAIT_KILLABLE_RECV`, e.g. Go's SIGURG preemption): the agent's syscall restarts and arrives as a new notification for the same socket. If the duplicate is already connected to that same peer, the supervisor returns `0` instead of `-EISCONN`.
+
+**Unix-socket paths (no TOCTOU).**
+1. Resolve `sun_path` exactly once: `openat2(dirfd, path, O_PATH, RESOLVE_NO_MAGICLINKS)`, where `dirfd` is `/proc/<tgid>/cwd` for relative paths.
+2. Decide on the canonical path of the resulting fd (`readlink /proc/self/fd/<n>`).
+3. Connect the duplicate to `/proc/self/fd/<n>`.
+
+A symlink swapped after resolution can't redirect the connection.
+
+**Decision rules:**
 
 | Destination | Allowed when |
 |---|---|
-| The proxy's loopback address and port | Always. |
-| Other loopback TCP (`127.0.0.0/8`, `::1`) | The port is listed as a loopback port in policy (see Open Question 3). |
+| Proxy loopback address and port | Always. The supervisor publishes the connecting socket's local port to EGR. |
+| Other loopback TCP | The port is in `network.loopback_ports` (POL). |
 | Non-loopback IP | **Never.** All external traffic goes through the proxy. |
-| Unix socket path | The canonical path is in `network.unix_sockets`, or lies under a `write` grant (`{project}`, `{tmp}`). |
-| Abstract unix socket | The name was bound by a session process (recorded at `bind`). |
+| Unix socket path | The canonical path is in `network.unix_sockets`, or lies under a `write` grant. |
+| Abstract unix socket | **Never**: no macOS equivalent, and host services listen there (X11, D-Bus). |
 | `AF_UNSPEC` (disconnect) | Always. |
 
-When the audit state is degraded (AUD-FAIL-003), every `connect` is denied except `AF_UNSPEC`. Existing connections are not affected.
+**Degraded audit** (AUD-FAIL-003): every `connect` except `AF_UNSPEC` gets `-EACCES`, with reason `audit_degraded`.
 
-### `bind` decision rules
+### Bind and listen
 
-| Address | Allowed when |
+| Call | Behavior |
 |---|---|
-| Loopback IP, any port | Always. Recorded as session-bound. |
-| Wildcard (`0.0.0.0`, `::`) or non-loopback IP | **Never.** The agent can't open a listener on the LAN. Same rule as MAC. |
-| Unix path | Under a `write` grant. |
-| Abstract unix | Always. The name is recorded as session-bound. |
+| `bind` to a loopback IP | Performed on the duplicate as given. The port is recorded as session-bound (audit and PROC). |
+| `bind` to `0.0.0.0` | **Rewritten** to `127.0.0.1`, same port. |
+| `bind` to `::` | **Rewritten** to `::1` when `IPV6_V6ONLY` is set on the socket. Otherwise to `::ffff:127.0.0.1`, so the many clients that hard-code `127.0.0.1` keep working. |
+| `bind` to another non-loopback IP | Denied (`-EADDRNOTAVAIL`). |
+| `bind` to a unix path | Allowed under a `write` grant. Created by binding the duplicate to `/proc/self/fd/<dirfd>/<name>`, where `dirfd` is the parent resolved once with `openat2(RESOLVE_NO_MAGICLINKS)`. |
+| `bind` to an abstract unix name | Denied. |
+| `listen` on an IP socket that isn't bound yet | The supervisor first binds the duplicate to the loopback address of its family, port 0. This prevents the kernel's automatic bind to `0.0.0.0`. Then it performs `listen`. |
+| `listen` on a bound socket | Performed after checking that the duplicate's `getsockname` is loopback or a unix path. |
 
-Session-bound loopback ports are kept for PROC's cleanup reporting and for the audit log. They do **not** by themselves authorize `connect` (see Open Question 3).
+Rewriting means a local server is reachable from the developer's own browser and tools but never from the network. Programs that print their listen address will show `127.0.0.1`.
 
-### Proxy client authentication
+### Signal isolation (Landlock ABI < 6)
 
-The proxy on loopback can be reached by any local process, including other users' processes. EGR therefore authenticates clients. This LLD contributes one mechanism: for each allowed connect to the proxy, the supervisor learns the **local port** of the agent's socket (`getsockname` on the duplicate after connect) and publishes it to EGR. EGR can then accept only connections whose peer port is in that set. This is an obligation for EGR, which also needs a mechanism that works on macOS.
+For each trapped `kill`-family call, the supervisor resolves the target:
+- a pid;
+- `0`, meaning the caller's process group;
+- `-pgid`.
+
+It allows the signal only if every target process is a **session descendant**, i.e. the agent or one of its descendants, verified through pidfd and the parent chain. It then sends the signal itself with `pidfd_send_signal`. `-1` and every other target get `-EPERM`. On ABI ≥ 6, Landlock scoping enforces the same rule without trapping. Either way the agent can signal only its own process tree, which matches MAC.
+
+### Failure modes
+
+- **Supervisor crash:** the listener fd closes, and every pending and later trapped syscall fails with `ENOSYS`.
+- **Supervisor hang:** a stuck receiver thread would block trapped syscalls indefinitely. The receiver therefore never performs blocking I/O itself (that's what the worker pool is for), and PROC's shutdown path closes the listener fd.
+
+## Platform Differences (stricter on Linux)
+
+| Behavior | Linux | macOS | Why it differs |
+|---|---|---|---|
+| Wildcard bind and `listen` | Rewritten to loopback: no LAN exposure | Allowed. Seatbelt's `localhost` filter matches `0.0.0.0`, and inbound LAN connections were accepted in testing (2026-12-10). | Seatbelt can't express this. Documented gap. |
+| Reading other processes' environment | Blocked (curated `/proc`) | **Not blockable.** `KERN_PROCARGS2` works from inside Seatbelt. | Documented gap. Mitigations live in CRED and PROC. |
 
 ## Decisions & Alternatives
 
 | Decision | Chosen | Alternatives Considered | Rationale |
 |----------|--------|------------------------|-----------|
-| Connect enforcement | seccomp user notification + `pidfd_getfd` emulation | Landlock ABI 4 TCP port rules; `SECCOMP_USER_NOTIF_FLAG_CONTINUE`; `NOTIF_ADDFD` with a supervisor-created socket | Landlock net rules filter by port only, not address (needs 6.7). `CONTINUE` is open to TOCTOU. `ADDFD` loses the agent's socket options and non-blocking flag. |
-| Datagram and raw sockets | Denied at `socket()` | Trap `sendto` | BPF can't inspect the address pointer. Denying creation is complete and cheap. This breaks QUIC/HTTP3, which clients fall back from to TCP. |
-| `/proc` | Curated system entries, no per-process dirs | Grant `/proc` tree | A `/proc` tree grant exposes other processes' `environ`, including the parent shell's secrets. |
-| `truncate` | Deny path-based unconditionally | Rely on Landlock ABI 3 where available | One behavior on every kernel, and required below 6.2. |
-| `clone3`, pidfd syscalls | `ENOSYS` | `EPERM` | `ENOSYS` triggers libc and runtime fallbacks. `EPERM` breaks process spawning. |
-| Unexpected arch / x32 | Kill / deny | Ignore | Classic seccomp bypass via the alternate syscall table. |
-| `/tmp` | Not granted by default; `TMPDIR={tmp}` | Grant `/tmp` | Shared between users, and a place to plant files for host tools. |
-| Denies inside `{project}` (POL Deferred 1) | **Not enforceable.** POL-MERGE-006 stays (reject). | Per-child grants; trap `openat` | A grant on a directory's inode applies to everything beneath it, so "create files in `{project}` but not in `.git/hooks`" can't be expressed. Per-child grants block creating files at the project root and in `.git/`, which breaks git. Trapping every `openat` costs ~20 µs × hundreds of thousands of opens per build. |
+| Connect, bind and listen enforcement | User notification + `pidfd_getfd` emulation; the supervisor performs the call | Landlock ABI 4 port rules; `FLAG_CONTINUE`; `NOTIF_ADDFD` | Port rules don't see addresses. `CONTINUE` is TOCTOU. `ADDFD` loses the agent's socket state. |
+| Wildcard binds | Rewrite to loopback (user decision D3) | Deny; allow | Denying breaks dev servers that default to `0.0.0.0`/`::`. Allowing exposes them on the LAN. |
+| Abstract unix sockets | Denied (bind and connect) | Session prefix | No macOS meaning. Host services listen there. Few tools need them. |
+| `/proc` | Curated system entries plus the agent's own pid dir (user decision D4) | Full tree | The full tree leaks every same-uid process's environment. |
+| `/dev/pts` and `/dev/shm` | Session slave only; no shm by default | Whole tree | Other terminals (keystroke theft, prompt spoofing); other apps' shared memory. |
+| Signal isolation below 6.12 | Trap `kill` family and allow only descendants | Deny only supervisor pids | The agent could otherwise signal any same-uid host process. Trapping restores parity with macOS's same-sandbox rule. |
+| Landlock ABI 1 | Supported, `EXDEV` documented (user decision D5) | Raise floor to 5.19 | Keeps stock Ubuntu 22.04. |
+| `truncate` / `O_TRUNC` | Denied via seccomp as specified | Rely on Landlock | Landlock can't stop either below ABI 3. |
+| Denies inside `{project}` | Not enforceable. POL-MERGE-006 stays. Git escapes are handled by GATE's project guard (D7). | Per-child grants; trap `openat` | A grant on an inode covers everything beneath it. Trapping `openat` is too costly. |
 
 ## Open Questions & Future Decisions
 
 ### Resolved
-1. ✅ Path-based `truncate` denied via seccomp (user decision 2026-12-10).
-2. ✅ The agent cannot signal or kill the supervisor (seccomp target filtering + `ENOSYS` pidfds, with Landlock ABI 6 scoping as a second layer).
-3. ✅ Denies inside `{project}` can't be enforced by Landlock. POL-MERGE-006 stays. Git-escape protection must come from another mechanism (Open Question 4).
+1. ✅ D3 bind rewrite; D4 curated `/proc`; D5 ABI 1 supported; D6 `network.loopback_ports`; D7 project guard moved to GATE; D9 crash behavior documented (PROC). All 2026-12-10.
 
-### Open (need user decision)
-1. **`/proc` default.** Curated (recommended; closes the parent-shell `environ` leak, with some compatibility risk) or the full `/proc` tree (maximum compatibility, but leaks the environment of every same-uid process)? A middle option is a user-layer-only setting `linux.proc = "full"` for developers who hit breakage, plus a warning and an audit flag.
-2. **Landlock ABI 1 (kernels 5.13–5.18).** Keep the 5.13 floor and document the `EXDEV` behavior on cross-directory renames (recommended; keeps stock Ubuntu 22.04), or raise the floor to 5.19?
-3. **Loopback ports.** macOS Seatbelt can't follow dynamically bound ports. Parity therefore suggests that on **both** OSes, loopback `connect` is allowed only to the proxy and to ports listed in policy (a new `network.loopback_ports` key, e.g. `[3000, 5173]`). The alternative is to auto-allow session-bound ports on Linux and `localhost:*` on macOS. That is convenient, but the OSes would differ, and macOS would expose every local service (databases, other proxies, Ollama).
-4. **Git-escape protection** (POL Deferred 2: `.git/hooks`, `.git/config`, `.envrc`, `.vscode/tasks.json`). Landlock can't deny these. Proposal: a cross-platform **project guard**.
-   - It watches those files (inotify on Linux, kqueue/FSEvents on macOS).
-   - New or changed hooks are quarantined immediately: execute bit cleared, file moved to `.git/hooks.airlock-quarantine/`.
-   - Security-relevant `.git/config` keys (`core.fsmonitor`, `core.hooksPath`, `core.sshCommand`, `core.pager`, `core.editor`, `alias.*`, `filter.*`, `diff.external`, `credential.helper`, `include*.path`) are reverted immediately. Benign keys (remotes, branch tracking) are kept.
-   - The developer reviews any quarantined changes at session end.
-   - This keeps `git push -u` working. Which LLD should own it? I recommend **GATE**, since it is a developer approval flow.
+### Open
+1. **New ptys inside the session** (pexpect, node-pty, `script`). Only `/dev/ptmx` and the session's own slave are granted, so the agent can't open the slave of a pty it creates. The kernel's `TIOCGPTPEER` open also goes through Landlock. Options:
+   - (a) unsupported in v1, with the compatibility impact measured by REL;
+   - (b) a user-layer-only policy switch that grants `/dev/pts` (Linux) and `/dev/ttys*` (macOS), with a documented risk of keystroke theft from other terminals.
+
+   Recommendation: (a), and add (b) if the matrix shows a listed agent needs it.
 
 ### Deferred
-1. Opt-in **cgroup v2** placement (when a delegated, writable cgroup is available) for `cgroup.kill` and resource limits (PROC).
-2. **Landlock ABI 4 network rules** as a second layer under the connect supervisor on 6.7+ kernels.
+1. Landlock ABI 4 network rules as a second layer on 6.7+.
+2. cgroup v2 placement (PROC Deferred 1).
+
+### Empirical checks pending (TODO)
+- `open(O_RDONLY|O_TRUNC)` truncation under ABI < 3 on a 5.15 kernel.
+- Stacked-listener precedence (to confirm the `NEW_LISTENER` denial is necessary and sufficient).
 
 ## References
 
 - HLD: Linux containment; Key Design Decisions
-- POL: modes (POL-PATH-006), nesting (POL-MERGE-004/005/006), protected/persistence (POL-PROT-*)
-- AUD: AUD-FAIL-003 (degraded), AUD-EVT-002/003 (protection and coverage reporting)
-- PROC: spawn sequence, subreaper, pty
-- EGR: proxy client authentication obligation
-- Kernel docs: Landlock (`Documentation/userspace-api/landlock.rst`), seccomp user notification (`seccomp_unotify(2)`), `pidfd_getfd(2)`
+- POL: modes, nesting, protected/persistence, `network.loopback_ports`, `network.unix_sockets`
+- AUD: AUD-FAIL-003, AUD-EVT-002/003
+- PROC: spawn contract, descendant set (used by signal isolation), shutdown closing the listener
+- EGR: proxy local-port publication; per-session proxy token
+- Kernel docs: Landlock, `seccomp_unotify(2)`, `pidfd_getfd(2)`, `openat2(2)`

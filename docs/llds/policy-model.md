@@ -115,7 +115,7 @@ id = "no-force-push"
 | `version` | integer | Optional, default `1`. Any other value is an error. |
 | `extends` | array of preset names | Each must be a compiled-in preset. Unknown names are an error. Presets cannot themselves `extends`. Multiple presets merge in listed order, under the normal merge rules. |
 | `[filesystem]` | `read`, `write`, `deny`, `deny_write` (arrays of paths) | Shape here; semantics in LNX/MAC. |
-| `[network]` | `allow` (domain patterns), `unix_sockets` (paths) | Shape here; semantics in EGR/LNX/MAC. |
+| `[network]` | `allow` (domain patterns), `loopback_ports` (integers), `unix_sockets` (paths) | Shape here; semantics in EGR/LNX/MAC. |
 | `[[credentials]]` | array of tables keyed by `name` | Shape here; semantics in CRED. |
 | `[[gate]]` | array of tables keyed by `id` | Shape here; semantics in GATE. |
 | `[managed]` | `path`, `pubkey` | User layer only (see *Signed Managed Policy*). |
@@ -135,7 +135,7 @@ id = "no-force-push"
 
 - Tokens: `~` and `{home}` stand for the resolved home, `{project}` for the project root, and `{tmp}` for the per-session temp directory the supervisor creates. **Environment-variable expansion is not supported.**
 - After token expansion, paths must be absolute. A relative path, an empty component, or a `..` component is an error.
-- **Canonicalization.** The longest existing prefix of the path is canonicalized (symlinks resolved; on macOS this maps `/tmp` → `/private/tmp`, `/var` → `/private/var`, `/etc` → `/private/etc`). The non-existent remainder is appended literally. This applies to protected paths too. Each protected path is kept in **both** its literal and canonical forms, so a symlinked `~/.ssh` is protected at its target.
+- **Canonicalization.** The longest existing prefix of the path is canonicalized (symlinks resolved; on macOS this maps `/tmp` → `/private/tmp`, `/var` → `/private/var`, `/etc` → `/private/etc`). The non-existent remainder is appended literally. A grant whose path doesn't exist at session start is **inert for that whole session on both OSes** (LNX and MAC skip it), so the meaning doesn't depend on whether the platform could follow a later-created path. This applies to protected paths too. Each protected path is kept in **both** its literal and canonical forms, so a symlinked `~/.ssh` is protected at its target.
 - **Comparison** is by path component, never by string prefix: `~/.ssh2` is not inside `~/.ssh`. On case-insensitive volumes (the macOS default, detected per volume) components are compared case-insensitively and with Unicode normalization.
 - For **project-layer** paths, canonicalization runs only *after* the trust gate passes. An unreviewed file can't trigger automounts or slow network-filesystem lookups.
 
@@ -148,13 +148,19 @@ id = "no-force-push"
 - **IP literals.** Only canonical dotted-quad IPv4 and RFC 5952 IPv6 are accepted. Non-canonical forms such as `127.1`, `0x7f000001` or `2130706433` are errors.
 - **Banned in the project layer:** loopback, link-local (`169.254.0.0/16`, `fe80::/10`), cloud-metadata (`169.254.169.254`, `fd00:ec2::254`), and private-range (RFC 1918, `fc00::/7`) addresses.
 
+### `loopback_ports` grammar
+
+An array of integers in 1–65535. Each entry lets the agent connect *directly* to that TCP port on loopback (`127.0.0.1`, `::1`), bypassing the proxy. Typical uses are a dev server the agent tests, or a local database the developer opts into. The proxy port is always reachable and is never listed.
+
+**Project layer:** ports are allowed but shown in review as effective grants. Ports on the built-in **sensitive-service list** are rejected in the project layer: databases, caches, container and orchestration APIs, secret stores, local model servers, SSH, printing and file sharing. A cloned repo cannot silently reach Postgres, Redis or the Docker API. The user layer may list any port.
+
 ### `unix_sockets` grammar
 
 Absolute filesystem paths, canonicalized like other paths. Linux abstract sockets (`@name`) are an error, because they have no macOS meaning. **Banned in the project layer.**
 
 ## Merge Semantics
 
-- **Allows are a union** across layers: `filesystem.read`, `filesystem.write`, `network.allow`, `network.unix_sockets`.
+- **Allows are a union** across layers: `filesystem.read`, `filesystem.write`, `network.allow`, `network.loopback_ports`, `network.unix_sockets`.
 - **Denies are a union and always win**: `filesystem.deny` and `filesystem.deny_write`.
 - **Named entries** are `[[credentials]]` by `name` and `[[gate]]` by `id`. When the same name or id appears in two layers:
   - The user layer may replace an entry from the built-in or preset layers.
@@ -210,7 +216,7 @@ Consequence: commands that install into those PATH dirs (`cargo install`, `go in
   - non-ASCII, control, bidi and zero-width characters, escaped and flagged.
 
   The developer answers yes or no. Yes replaces the trust entry. No aborts the session.
-- **Non-interactive** (`--non-interactive`, or stdin is not a TTY): abort, with an error naming `airlock policy trust`.
+- **Non-interactive** (not interactive, i.e. not [stdin and stdout are both terminals and `--non-interactive` is unset]; the term is owned by the CLI LLD): abort, with an error naming `airlock policy trust`.
 
 ### Project-layer restrictions (apply even after review)
 
@@ -219,8 +225,9 @@ The project layer may **not**:
 2. Declare `[managed]`.
 3. Grant `write` outside `{project}` and `{tmp}`.
 4. Declare `network.unix_sockets`. `docker.sock` is root-equivalent, and `ssh-agent` would hand over your keys.
-5. Use banned domain forms: private-section wildcards, or loopback, link-local, metadata and private IPs.
-6. Replace any named entry from another layer.
+5. List a `network.loopback_ports` entry that is on the sensitive-service list.
+6. Use banned domain forms: private-section wildcards, or loopback, link-local, metadata and private IPs.
+7. Replace any named entry from another layer.
 
 Each violation is an error that names the file, line and rule. Nothing is silently dropped. Presets referenced via `extends` keep their own trusted class, because they are compiled in and vetted. **Presets never contain `[[credentials]]`.**
 

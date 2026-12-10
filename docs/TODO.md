@@ -2,7 +2,7 @@
 
 ## In progress
 
-- Phase 2 Batch 2: LNX/MAC/PROC drafted, probed, macOS empirically spiked (2026-12-10); awaiting user decisions D1–D9 before applying fixes
+- Phase 3 Batch 2: LNX/MAC/PROC LLDs rewritten with probe fixes + D1–D9; specs drafted in `docs/specs/{linux-sandbox,macos-sandbox,process-supervision}-specs.md`; awaiting review
 
 ## Up next
 
@@ -14,6 +14,14 @@
   - POL-PERSIST-002 → GATE: refused permanent allowlist degrades to approve-once and shows the diff
   - AUD-SCRUB-003 → CRED: push interface for new/rotated secret values to the audit scrubber
   - POL-PROV-005 → CLI: detect preset hint from the wrapped command when no `airlock.toml` exists
+  - D1 → EGR: per-session proxy token in `HTTP(S)_PROXY` userinfo; on macOS accept the pre-bound slot proxy socket from MAC (no re-bind race)
+  - LNX-NET-001 → EGR: accept only proxy clients whose peer port was published by the Linux connect supervisor (plus the token)
+  - PROC-STOP-002 → EGR: stop accepting new connections at shutdown
+  - D2 → CRED: warn at startup when a managed secret value is present in an ancestor process's environment; support non-env secret sources (macOS Keychain, files)
+  - D7 → GATE: project guard (quarantine new `.git/hooks/*`, revert dangerous `.git/config` keys, end-of-session review)
+  - PROC-PTY-003 → GATE: consume pause/overlay/resume for break-glass prompts
+  - D8 → CLI: own the "interactive" term (stdin && stdout TTY && !--non-interactive)
+  - LNX/MAC Open Q1 → REL: measure new-pty (pexpect/node-pty) breakage; decide user-layer `/dev/pts` switch
 - Batch 2 (LNX/MAC) must cover: seccomp deny of path-based `truncate(2)` — **mandatory on Linux < 6.2** to uphold POL-PROT-003 `deny_write` (Landlock ABI v1/v2 can't block truncate of `~/.bashrc`, `~/.cargo/bin/*`); block agent signals to supervisor; decide denies inside `{project}` (POL Deferred 1) and `.git/hooks`/`.git/config` default (POL Deferred 2)
 - Batch 2 verifications (Landlock Unix-socket coverage, Seatbelt compile cost, seccomp-notify connect overhead)
 - Before v0.1 publish: check `airlock` availability on crates.io and Homebrew; if crates.io squatted, use crate `airlock-cli` with `[[bin]] name = "airlock"`
@@ -22,6 +30,8 @@
 ## Waiting on the user
 
 ## Done
+
+- 2026-12-10: Batch 2 decisions D1–D9 applied; POL updated (D6 `network.loopback_ports` + sensitive-port list, D8 interactive term, POL-PATH-007 inert missing-path grants); HLD cascaded
 
 - 2026-12-10: Batch 1 (POL, AUD) approved through Phase 4; AUD-FAIL-003 restructured as invariant + per-component obligations
 

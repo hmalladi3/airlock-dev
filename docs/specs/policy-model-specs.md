@@ -4,7 +4,7 @@
 
 Terms used throughout:
 - **Project layer**: policy loaded from the project's `airlock.toml`.
-- **Non-interactive**: `--non-interactive` is set, or stdin is not a TTY.
+- **Interactive**: stdin is a terminal, stdout is a terminal, and `--non-interactive` is not set. **Non-interactive** means not interactive. (Term owned by the CLI LLD.)
 - **Protected paths** and **persistence paths**: the built-in categories in POL-PROT.
 
 ## Resolved Locations & Integrity
@@ -37,7 +37,7 @@ Terms used throughout:
 - [ ] **POL-FILE-002**: If any policy file exceeds 256 KiB, then the system shall reject it.
 - [ ] **POL-FILE-003**: The system shall accept a policy file whose `version` key is absent or equal to `1`, and shall reject any other value.
 - [ ] **POL-FILE-004**: The system shall reject any `extends` entry that does not name a compiled-in preset.
-- [ ] **POL-FILE-005**: The system shall reject duplicates within a single layer: a repeated path in the same filesystem list, a repeated domain pattern, a repeated unix-socket path, a repeated `[[credentials]]` `name`, or a repeated `[[gate]]` `id`.
+- [ ] **POL-FILE-005**: The system shall reject duplicates within a single layer: a repeated path in the same filesystem list, a repeated domain pattern, a repeated loopback port, a repeated unix-socket path, a repeated `[[credentials]]` `name`, or a repeated `[[gate]]` `id`.
 - [ ] **POL-FILE-006**: If any policy file fails to parse or validate, then the system shall report the file path, line, column, and the violated rule, and shall abort session start.
 - [ ] **POL-FILE-007**: Compiled-in presets shall contain neither `extends` nor `[[credentials]]`.
 
@@ -46,6 +46,7 @@ Terms used throughout:
 - [ ] **POL-PATH-001**: In policy paths, the system shall expand `~` and `{home}` to the resolved home directory, `{project}` to the project root, and `{tmp}` to the per-session temp directory. It shall not expand environment variables.
 - [ ] **POL-PATH-002**: The system shall reject a policy path that, after token expansion, is relative or contains an empty or `..` component.
 - [ ] **POL-PATH-003**: The system shall canonicalize each policy path by resolving symlinks in its longest existing prefix and appending the non-existent remainder literally.
+- [ ] **POL-PATH-007**: On both macOS and Linux, a `read` or `write` grant whose path does not exist at session start shall confer no access at any point during that session, and the system shall list it as skipped in `sandbox.applied`.
 - [ ] **POL-PATH-004**: The system shall compare policy paths component by component, never by string prefix. On volumes that report case-insensitivity, it shall compare components case-insensitively after Unicode normalization.
 - [ ] **POL-PATH-005**: The system shall treat both the literal expanded form and the canonical form of each protected and persistence path as covered by that category.
 - [ ] **POL-PATH-006**: The system shall interpret filesystem access modes as follows: `read` grants read and execute; `write` grants read, write, create, delete and rename; `deny` removes all access; `deny_write` removes write access only.
@@ -60,10 +61,11 @@ Terms used throughout:
 - [ ] **POL-NET-006**: The system shall accept IP literals only in canonical dotted-quad IPv4 or RFC 5952 IPv6 form, and shall reject other IP notations (e.g. `127.1`, `0x7f000001`, `2130706433`).
 - [ ] **POL-NET-007**: In the project layer, the system shall reject IP literals in loopback, link-local (`169.254.0.0/16`, `fe80::/10`), cloud-metadata (`169.254.169.254`, `fd00:ec2::254`), and private (RFC 1918, `fc00::/7`) ranges.
 - [ ] **POL-NET-008**: The system shall require `network.unix_sockets` entries to be absolute filesystem paths, and shall reject Linux abstract-socket names (`@…`).
+- [ ] **POL-NET-009**: The system shall require each `network.loopback_ports` entry to be an integer between 1 and 65535.
 
 ## Merge
 
-- [ ] **POL-MERGE-001**: The system shall merge `filesystem.read`, `filesystem.write`, `network.allow` and `network.unix_sockets` as the union across all layers.
+- [ ] **POL-MERGE-001**: The system shall merge `filesystem.read`, `filesystem.write`, `network.allow`, `network.loopback_ports` and `network.unix_sockets` as the union across all layers.
 - [ ] **POL-MERGE-002**: The system shall merge `filesystem.deny` and `filesystem.deny_write` as the union across all layers. A deny takes precedence over any allow, whichever layer either came from.
 - [ ] **POL-MERGE-003**: When a `[[credentials]]` `name` or `[[gate]]` `id` appears in more than one layer, the system shall let a user-layer entry replace a built-in or preset entry, and shall reject every other cross-layer collision.
 - [ ] **POL-MERGE-004**: The system shall reject any resolved `read` or `write` path that equals, is an ancestor of, or is a descendant of a `deny` path or protected path.
@@ -102,6 +104,7 @@ Terms used throughout:
 - [ ] **POL-PROJ-003**: The system shall reject a project-layer `filesystem.write` path that is not `{project}`, not `{tmp}`, and not a descendant of either.
 - [ ] **POL-PROJ-004**: The system shall reject a `network.unix_sockets` entry in the project layer.
 - [ ] **POL-PROJ-005**: When the project layer lists a preset in `extends`, the system shall load that preset's contents with the trusted class of the preset layer.
+- [ ] **POL-PROJ-006**: The system shall reject a project-layer `network.loopback_ports` entry that is on the sensitive-service list: 22, 25, 111, 135, 139, 445, 631, 1433, 1521, 2375, 2376, 2379, 2380, 3306, 5432, 5672, 5984, 6379, 6443, 7474, 7687, 8086, 8200, 8500, 9042, 9092, 9200, 9300, 10250, 11211, 11434, 15672, 27017.
 
 ## Signed Managed Policy
 

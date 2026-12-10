@@ -1,165 +1,191 @@
 # Process Supervision
 
-**EARS prefix:** `PROC` · **Crate:** `sandbox-core` (spawn contract, lifecycle state machine), `sandbox-linux` / `sandbox-macos` (tracking back-ends) · **HLD:** Goal 7 (toolchain compatibility incl. long-lived children), System Design → Linux/macOS containment (processes), Key Design Decisions (pty relay, macOS best-effort cleanup)
+**EARS prefix:** `PROC` · **Crate:** `sandbox-core` (spawn contract, lifecycle), `sandbox-linux` / `sandbox-macos` (tracking back-ends) · **HLD:** Goal 7; System Design → Linux/macOS containment (processes); Key Design Decisions (pty relay, macOS best-effort cleanup)
 
 ## Context and Design Philosophy
 
-Coding agents spawn long-lived helpers: language servers, dev servers, file watchers, `cargo` build workers. When a session ends, none of them may outlive it, holding ports open or continuing to act. While the session runs, they must inherit the same sandbox, proxy settings and trust environment as the agent itself.
+Coding agents spawn long-lived helpers: language servers, dev servers, file watchers, build workers. When a session ends, none of them may outlive it holding ports or continuing to act. While it runs, they must inherit the agent's sandbox, proxy and trust environment.
 
 This LLD owns:
-- the **spawn sequence**: pty, environment and sandbox application order;
-- the **pty relay** between the developer's terminal and the agent, including the pause/overlay hook GATE uses;
-- **signal handling and forwarding**;
-- **descendant tracking** and **termination** at session end;
+- the **spawn sequence**;
+- the **pty relay** and the pause/overlay hook GATE uses;
+- **signals and job control**;
+- **descendant tracking** and **termination**;
 - the macOS **port sweep**;
-- the **exit-code contract**.
+- the **exit-status contract**.
 
 Guiding principles:
 
-1. **Nothing outlives the session.** On Linux this is guaranteed through the subreaper while the supervisor is alive. On macOS it is best-effort, backed by the port sweep (HLD).
-2. **Children inherit everything automatically.** Inheritance is the OS default for environment, sandbox and pty. Nothing has to be re-applied per child.
-3. **The terminal is always restored.** Raw mode, the alternate screen and cursor state are restored on every exit path, including panics and fatal signals that can be caught.
-4. **Transparent exit status.** airlock exits with the agent's status, so `airlock run -- cmd` is a drop-in for `cmd` in scripts.
+1. **Nothing outlives the session** while the supervisor is alive. Linux guarantees this through the subreaper. macOS is best-effort, backed by the slot marker and the port sweep. When the supervisor itself dies, survivors are cut off from the network but can still exist. This is documented (D9).
+2. **Children inherit automatically:** environment, sandbox and terminal, through normal OS inheritance.
+3. **Never harm the host.** No signal is ever sent to a process that hasn't been positively identified as part of the session at the moment of sending.
+4. **The terminal is always restored.**
+5. **Transparent exit status.** `airlock run -- cmd` behaves like `cmd` in scripts.
+6. **Startup budget:** PROC's share is **≤ 150 µs** (pty, fork, handshake round-trip).
 
 ## Spawn Sequence
 
 ```
-supervisor (main thread)
-  1. resolve policy (POL); open audit (AUD); prctl(PR_SET_DUMPABLE,0) [Linux]; start proxy (EGR)
-  2. Linux: prctl(PR_SET_CHILD_SUBREAPER, 1)
-  3. if interactive: openpty(); set master non-blocking; copy the developer's termios and winsize to the slave
-  4. socketpair() for the child→supervisor handshake
-  5. fork()
-     child:
-       a. setsid(); if pty: ioctl(slave, TIOCSCTTY); dup2 slave → 0,1,2; close master
-          else: keep the inherited stdin/stdout/stderr
-       b. Linux: prctl(PR_SET_PDEATHSIG, SIGKILL); if getppid() != supervisor pid → _exit (the supervisor died before step a)
-       c. apply sandbox (LNX: NO_NEW_PRIVS → Landlock → seccomp, send listener fd; MAC: sandbox_init)
-       d. wait for the supervisor's "go" on the socketpair
-       e. execve(agent, argv, env)   — on failure: write errno to the socketpair, _exit(127)
+supervisor main(), before any thread exists:
+  0. block SIGCHLD, SIGTERM, SIGINT, SIGHUP, SIGQUIT, SIGTSTP, SIGCONT, SIGWINCH in the process mask
+     (all later threads inherit the mask; the main loop receives these via signalfd/kqueue)
+  1. resolve policy (POL); open audit (AUD); Linux: PR_SET_DUMPABLE 0
+     macOS: claim slot; compile or load the cached profile (MAC)
+  2. start the proxy (EGR) and other threads
+  3. Linux: PR_SET_CHILD_SUBREAPER
+  4. if interactive: openpty(); copy the developer's termios and winsize to the slave
+  5. build everything the child needs: argv, env array, BPF program, Landlock path fds / profile bytecode
+  6. socketpair() for the handshake; fork() from the main thread
+     child (async-signal-safe only; no allocation, no locks):
+       a. restore an empty signal mask and SIG_DFL for every signal the supervisor ignored or handled
+       b. setsid(); if pty: TIOCSCTTY on the slave, dup2 slave → 0,1,2
+       c. close every fd ≥ 3 except the handshake fd (close_range on Linux, closefrom on macOS)
+       d. Linux: PR_SET_PDEATHSIG(SIGKILL); if getppid() ≠ supervisor pid → _exit(1)
+       e. apply the sandbox (LNX: NO_NEW_PRIVS → Landlock → seccomp → send listener; MAC: sandbox_apply(bytecode))
+       f. wait for "go"; execve(agent, argv, env); on failure write errno to the handshake and _exit(127)
      supervisor:
-       f. receive the listener fd (Linux), start the notification thread, send "go"
-       g. read the socketpair: EOF (exec succeeded, CLOEXEC) or errno (exec failed → abort the session with that error)
-  6. enter the run loop: relay I/O, handle signals, track descendants, wait for the agent to exit
+       g. Linux: receive the listener fd, start the notification supervisor; send "go"
+       h. handshake EOF → exec succeeded; errno → exec failed (see Exit Status)
+  7. after building the agent's env: overwrite the supervisor's own initial environment strings in place
+     (closes the macOS KERN_PROCARGS2 view of airlock itself; D2c)
+  8. run loop
 ```
 
-- **`fork` happens on the main thread**, and that thread lives until cleanup finishes. `PR_SET_PDEATHSIG` fires when the *thread* that forked exits, not the process, so forking from a worker thread could kill the agent early.
-- **Between `fork` and `exec`, the child is async-signal-safe only:** no allocation and no locks. Everything it needs, from paths and the profile text to the BPF program and the env array, is prepared before `fork`.
-- **Environment.** The agent's environment is the supervisor's environment, minus the variables CRED strips, plus the variables EGR, CRED and LNX/MAC contribute: proxy variables, CA variables, `GIT_CONFIG_*`, placeholders and `TMPDIR`. PROC assembles the result but owns none of those variables.
-- Children inherit the environment through normal `exec`. A child that clears its environment (`env -i`) loses the proxy variables. Its direct connections are then **denied** by the kernel layer, which is fail-closed, not a bypass.
+- **Fork on the main thread**, which lives until cleanup is complete. That matters because `PR_SET_PDEATHSIG` is tied to the thread that forked.
+- **The child only applies prepared artifacts.** No compiling, no allocating, no locking. This is why MAC compiles before the fork.
+- **Inherited file descriptors are closed** (step c). A connected socket inherited from the developer's shell or editor would otherwise let the agent bypass connect supervision.
+- **Environment.** The agent's environment is the supervisor's environment, minus CRED-stripped variables, plus contributions:
+  - EGR: proxy URLs carrying the per-session token, CA variables, `GIT_CONFIG_*`;
+  - CRED: placeholders;
+  - LNX/MAC: `TMPDIR`.
 
-## Interactivity and the Pty Relay
+  PROC assembles it but owns none of the variables. A child that clears its environment loses proxy access, and its direct connections are denied. That is fail-closed, not a bypass.
 
-- A session is **interactive** when stdin **and** stdout are both TTYs and `--non-interactive` is not set. Only interactive sessions get a pty, and only they can show break-glass prompts (GATE).
-- **Relay loop.** It uses a single `poll`/`kqueue` loop on the main thread:
-  - developer's terminal (in raw mode) → pty master
-  - pty master → developer's stdout
+## Interactivity
+
+**Interactive** ≡ stdin is a terminal **and** stdout is a terminal **and** `--non-interactive` is not set (D8; the CLI owns the term). Only interactive sessions get a pty, and only they can show GATE overlays.
+
+If airlock starts in a background process group (`tcgetpgrp(0) ≠ getpgrp()`), it runs without the pty relay, as though non-interactive. That avoids `SIGTTOU` from `tcsetattr`.
+
+## Pty Relay (interactive only)
+
+- **Loop.** A single `poll`/`kqueue` loop on the main thread copies:
+  - developer stdin (raw mode) → master
+  - master → developer stdout
   - `SIGWINCH` → `TIOCSWINSZ` on the master
-- **Pause and overlay hook (for GATE).**
-  - `pause_output()` stops copying master → stdout, and buffers agent output up to 1 MiB. Beyond that, the relay stops reading the master and the agent's writes block.
-  - `overlay()` hands the developer's terminal to GATE: raw input and output, cursor save and restore.
-  - `resume()` flushes the buffer and restarts copying.
-
-  Input from the developer goes to GATE, not the agent, while an overlay is active. GATE owns what is drawn.
-- **Terminal restore.** On entry the relay saves the developer's termios. It restores it on normal exit, on error, on panic (through an unwind guard), and from the handlers for `SIGTERM`, `SIGINT` and `SIGHUP`. `SIGKILL` can't be handled, and the README documents `reset` for that case.
-- **Non-interactive sessions** have no pty and no relay. The agent's stdio are the inherited file descriptors, with no copying overhead.
+- **GATE hook:**
+  - `pause_output()` buffers master output up to 1 MiB, then stops reading, so the agent's writes block.
+  - `overlay()` hands the terminal to GATE. Developer input goes to GATE.
+  - `resume()` flushes the buffer.
+- **End of output.** Reading the master returns `EIO` on Linux, or `0`/`EIO` on macOS, once every slave fd is closed. That is a hang-up, not an error. After the agent is reaped, airlock drains the master until `EIO`/`0` or **200 ms**, whichever comes first, then stops relaying.
+- **Terminal closed.** `SIGHUP` to airlock, or end-of-file on the developer's stdin, triggers shutdown. Master end-of-file does not.
+- **Job control.**
+  - Ctrl-Z in raw mode is a byte delivered to the agent's foreground group. airlock isn't stopped by it.
+  - If airlock *itself* receives `SIGTSTP` (from `kill`), it restores the terminal, forwards `SIGTSTP` to the agent's process group, and stops itself (`raise(SIGSTOP)`).
+  - On `SIGCONT` it re-enters raw mode, reapplies the window size, and forwards `SIGCONT`.
+- **Restore.** The developer's termios is saved on entry. It is restored on every exit path: normal exit, error, a panic (through an unwind guard), and the handlers for `SIGTERM`, `SIGINT`, `SIGHUP` and `SIGQUIT`. `SIGKILL` can't be handled, and the README documents `reset` for that case.
 
 ## Signals
 
-| Signal to airlock | Interactive (pty) | Non-interactive |
+| Signal to airlock | Interactive | Non-interactive |
 |---|---|---|
-| `SIGINT` (Ctrl-C) | Not received: in raw mode Ctrl-C is a byte that goes to the pty, and the kernel signals the agent's foreground process group. | Forwarded to the agent's process group. |
-| `SIGTERM`, `SIGHUP`, `SIGQUIT` | Forwarded to the agent's process group, then session shutdown begins. | Same. |
-| `SIGTSTP` / `SIGCONT` | Ctrl-Z is a byte to the pty, so the agent's own job control handles it. airlock is not suspended. | Forwarded. |
-| `SIGWINCH` | Propagated to the pty. | n/a |
-| `SIGPIPE` | Ignored. Write errors are handled as I/O errors. | Same. |
+| `SIGINT` | Not received (raw mode) | Forwarded to the agent's process group |
+| `SIGTERM`, `SIGHUP`, `SIGQUIT` | Forwarded to the agent's process group; shutdown begins | Same |
+| `SIGTSTP`, `SIGCONT` | See Job control | Forwarded; airlock stops and continues alongside |
+| `SIGWINCH` | Propagated to the pty | n/a |
+| `SIGPIPE` | Ignored in the supervisor, reset to default in the child | Same |
 
-The agent can't signal airlock (LNX seccomp filtering, MAC `target same-sandbox`).
+The agent can't signal airlock (LNX signal isolation; MAC `same-sandbox`).
 
 ## Descendant Tracking
 
 ### Linux
 
-- **Subreaper.** With `PR_SET_CHILD_SUBREAPER`, every orphaned descendant, including double-forked or `setsid()` daemons, is re-parented to the supervisor and can't escape to init while the supervisor lives. No polling is needed during the session.
-- **Enumeration at cleanup.** Starting from the supervisor's pid, airlock walks `/proc/<pid>/task/<tid>/children` recursively. The supervisor itself is outside the sandbox, so it can read `/proc`.
-- **Reaping.** A `SIGCHLD` handler (via `signalfd` or a self-pipe) reaps re-parented orphans during the session with `waitid(P_ALL, WNOHANG)`, so zombies don't build up. The agent's own exit status is captured when its pid is reaped.
-- **If the supervisor itself dies** (SIGKILL, OOM): `PDEATHSIG` kills the agent, the direct child. Grandchildren are re-parented to init or the next subreaper and survive. With the connect supervisor gone, every trapped syscall returns `ENOSYS`, so the survivors are network-dead. Still, this is a **documented gap** (see Open Questions).
+- **Subreaper.** With `PR_SET_CHILD_SUBREAPER`, every orphaned descendant is re-parented to the supervisor and can't reach init while the supervisor lives.
+- **Enumeration.** airlock walks `/proc/<pid>/task/<tid>/children` recursively. If that interface is unavailable (`CONFIG_PROC_CHILDREN` off), it falls back to scanning the parent field of every `/proc/*/stat`. The session's descendant set is used by shutdown and by LNX signal isolation.
+- **Reaping.** On `SIGCHLD`, airlock calls `waitid(P_ALL, WNOHANG)` repeatedly, so zombies don't build up. The agent's status is recorded when its pid is reaped.
+- **Supervisor death** (D9):
+  - The agent itself gets `PDEATHSIG`, but it can clear that with `prctl`. Grandchildren are re-parented to init.
+  - Survivors can't open new connections, because trapped syscalls return `ENOSYS`, and they can't use a proxy, because tokens are per session.
+  - They can still use already-open connections and write within their grants.
+  - Documented for v1. cgroup and watchdog handling is deferred to v0.2.
 
 ### macOS
 
 - **Event tracking.** A kqueue `EVFILT_PROC` registration with `NOTE_FORK | NOTE_EXEC | NOTE_EXIT` is made on each known pid.
-  - On `NOTE_FORK`, `proc_listchildpids(pid)` finds the new child. airlock registers it, then immediately enumerates its children recursively, to close the window in which a child forks before it is registered.
-  - On `NOTE_EXIT`, the pid is removed.
-- **Known escape.** A process that forks a grandchild and exits before the supervisor handles `NOTE_FORK` leaves that grandchild re-parented to launchd and untracked. The window is short but real (HLD: best-effort).
-- **Listener ledger.** Every tracked pid's sockets are sampled with `proc_pidinfo(PROC_PIDLISTFDS)` + `proc_pidfdinfo(PROC_PIDFDSOCKETINFO)`:
-  - on `NOTE_FORK` and `NOTE_EXEC`,
-  - and on a 1 s timer while the session runs.
-
-  Every TCP listening port seen is recorded with its pid and process start time.
-
-### Suspected escapes (macOS)
-
-At cleanup, airlock scans all processes (`proc_listallpids`) for ones that are:
-- owned by the same uid,
-- re-parented to launchd (ppid 1),
-- started after the session began,
-- reported as sandboxed by `sandbox_check(pid, NULL, SANDBOX_FILTER_NONE)`.
-
-These are recorded as `proc.cleanup.suspected_escapes` in the audit log and named in a stderr notice. **They are not killed**, unless the port sweep identifies them (below), because the heuristic can match unrelated sandboxed apps.
+  - On `NOTE_FORK`, airlock calls `proc_listchildpids`, registers each new child, and immediately enumerates *its* children recursively.
+  - Registration failing with `ESRCH` is treated as an exit.
+  - `NOTE_FORK` bursts are coalesced into one enumeration per loop iteration, so a fork storm (`cargo build`, `rustc`) doesn't cost one scan per fork.
+- **Listener ledger.** `proc_pidinfo(PROC_PIDLISTFDS)` + `proc_pidfdinfo(PROC_PIDFDSOCKETINFO)` (`SOCKINFO_TCP`, `TSI_S_LISTEN`, `insi_lport` in network byte order) are sampled on `NOTE_FORK`/`NOTE_EXEC` and on a 1 s timer. Each sample records the port, the pid and the process start time.
+- **Slot marker identification.** A process is **positively identified** as belonging to this slot's sandbox when `sandbox_check(pid, "file-read-data", SANDBOX_FILTER_PATH, <slot marker>) == 0`, and it is same-uid with a start time after the session began.
+- **Supervisor death.** There's no `PDEATHSIG` on macOS, so the agent and its tree survive. They are network-dead, because the proxy is gone and the next session in that slot uses a different token. **Documented for v1** (D9).
 
 ## Session Shutdown
 
 Triggers:
-- the agent process exits;
+- the agent exits;
 - airlock receives `SIGTERM`, `SIGHUP` or `SIGQUIT`;
-- the pty master reaches end-of-file (the terminal was closed).
+- the developer's terminal is closed (`SIGHUP` or end-of-file on stdin).
 
 Sequence:
 
-1. **Stop accepting new work.** The proxy refuses new connections, and the connect supervisor denies new connects.
-2. **Graceful phase.** `SIGTERM` goes to every tracked descendant and to the agent's process group. airlock waits up to the **grace period** (default 2 s, configurable in user config, between 0 and 30 s) for them to exit, reaping as they go.
-3. **Forced phase.** `SIGKILL` goes to every survivor. On Linux, airlock re-enumerates and kills repeatedly until no descendants remain, capped at 50 rounds, because a process can fork between enumeration and kill. Where a delegated cgroup exists, it uses `cgroup.kill` instead (Deferred).
-4. **macOS port sweep.** For each listener-ledger entry: if a process owned by the same uid, started after the session began, is still listening on that port, airlock kills it (`SIGTERM`, a 500 ms grace period, then `SIGKILL`). Matching on start time means a pre-existing host process is never killed, even one that later reused the same port.
-5. **Report.** `proc.cleanup` (AUD) records every process terminated (pid, name, signal), every port-sweep kill, and suspected escapes.
-6. **Hand-off.** Control passes to the CLI to restore the terminal, seal the audit log, and exit.
+1. **Stop new work.** The proxy refuses new connections, the connect supervisor denies new connects, and the pty relay stops forwarding output to the developer's terminal (it drains to `/dev/null`).
+2. **Graceful phase.** `SIGTERM` goes to the agent's process group and to every tracked descendant. airlock waits for the grace period (default 2 s; user config, 0–30 s), reaping as processes exit.
+3. **Forced phase.** `SIGKILL` goes to every survivor.
+   - **Linux:** each kill is sent through `pidfd_open(pid)`. Before sending, airlock re-checks that the pidfd's process still has a session parent chain, then uses `pidfd_send_signal`. It re-enumerates and repeats until no descendants remain, for at most 50 rounds.
+   - **macOS:** immediately before each `kill`, airlock re-checks the process's start time (`PROC_PIDTBSDINFO`) and its slot-marker identification.
+4. **macOS sweep** of slot-marked processes:
+   - (a) every listener-ledger port still held by a slot-marked process;
+   - (b) every slot-marked process re-parented to launchd (an **escape**).
+
+   Both get `SIGTERM`, 500 ms, then `SIGKILL`. Processes without the marker are **never** killed, even if they hold a ledger port. A developer's own `npm run dev` that reuses port 3000 is safe.
+5. **Report.** `proc.cleanup` (AUD) records every termination (pid, name, signal, phase), every sweep kill, and every escape found.
+6. **Close the notification listener** (Linux), so no trapped syscall can hang.
+7. **Restore the terminal**, after the forced phase. Then hand off to the CLI for sealing and exit.
 
 ## Exit Status
 
-- If the agent exited normally, airlock exits with the agent's status.
-- If it was killed by a signal, airlock exits with `128 + signo`.
-- If the agent could not be executed (step 5g), airlock exits with `127` for not found and `126` for not executable, matching shell conventions.
-- Abort codes for airlock's own failures (policy, kernel, audit-seal) are owned by the CLI LLD, which must keep them separate from these codes.
+| Agent outcome | airlock's exit |
+|---|---|
+| Exited with code *n* | *n* |
+| Killed by signal *s* | Restore the terminal, reset *s* to `SIG_DFL`, and `raise(s)`, so callers see a genuine signal death (`WIFSIGNALED`). If airlock survives the raise (e.g. *s* is ignored-by-default), exit `128 + s`. |
+| Could not execute: `ENOENT` | 127, "command not found" |
+| Could not execute: `EACCES`/`EPERM` and the path is outside the policy's read grants | 126, with the message `denied by policy: <path> is not in any read grant`, plus an audit record |
+| Could not execute: other `EACCES`/`ENOEXEC` | 126, "not executable" |
+
+airlock's own failures (policy, kernel, audit) use exit codes owned by the CLI LLD, which must stay distinct from the codes above.
 
 ## Decisions & Alternatives
 
 | Decision | Chosen | Alternatives Considered | Rationale |
 |----------|--------|------------------------|-----------|
-| Linux containment of the process tree | Subreaper + `PDEATHSIG` + kill until none remain | PID namespace; cgroup v2 required | A PID namespace needs a user namespace (rejected in the HLD). Delegated cgroups aren't universally available (CI, containers, non-systemd). Kept as an optional extra. |
-| macOS tracking | kqueue `NOTE_FORK` + immediate recursive enumeration + listener ledger + port sweep | Endpoint Security; private coalition APIs; polling only | ES needs an entitlement. Coalitions are private and launchd-managed. Polling alone misses short-lived forks. |
-| Killing suspected escapes | Report only, unless the port sweep matches | Kill all heuristic matches | False positives would kill the developer's unrelated sandboxed apps. |
-| Pty | Supervisor-owned pty, only when stdin and stdout are both TTYs | Always a pty; never a pty | Required for break-glass overlays (HLD). Skipping it when not interactive avoids overhead and pty side effects in CI pipes. |
-| Grace period | 2 s default, 0–30 s configurable | Immediate `SIGKILL` | Lets dev servers and LSPs flush state. Bounded so exit stays quick. |
-| Exit status | Pass through; `128 + signo`; `126`/`127` | Fixed airlock codes | Drop-in behavior for scripts and CI. |
+| Linux tree containment | Subreaper + `PDEATHSIG` + pidfd-verified kills until none remain | PID namespace; required cgroup | A PID namespace needs a user namespace (rejected in HLD). cgroups aren't universal. |
+| macOS identification | Slot marker via `sandbox_check` | Heuristics (ppid=1, start time) | Exact, so escapes can be killed safely. |
+| Port sweep target | Only slot-marked processes | Any process started after the session on a ledger port | Never kill the developer's own servers. |
+| Inherited fds | `close_range`/`closefrom` in the child | Trust CLOEXEC | Ambient connected sockets would bypass supervision. |
+| Signal state | Mask blocked before threads; child resets mask and dispositions | Set late | Avoids stolen `SIGCHLD`, and agents starting with blocked or ignored signals. |
+| Exit on signal death | Re-raise | `128 + signo` only | Shell loops and `make` detect `WIFSIGNALED`. |
+| Crash of the supervisor | Documented gap (D9) | Watchdog or cgroup in v1 | Survivors are network-dead. Deferred to v0.2. |
 
 ## Open Questions & Future Decisions
 
-### Open (need user decision)
-1. **Definition of "interactive".** POL's specs define non-interactive as "`--non-interactive`, or stdin is not a TTY". The pty relay needs **both** stdin and stdout to be TTYs, so `airlock run -- claude -p … > out.txt` has no relay and therefore can't show a prompt. Proposal: define interactive in one place, as "stdin and stdout are TTYs and `--non-interactive` is not set". The CLI LLD would own the term, and POL's specs would be updated to match. This is a cross-segment change to Batch 1.
-2. **Orphans when the supervisor itself dies** (Linux, no cgroup). Options:
-   - accept and document it: survivors are network-dead because trapped syscalls return `ENOSYS`, but they can still write to the project;
-   - add a sweep at the next session start for processes carrying a session marker;
-   - require cgroup delegation when available.
-
-   Recommendation: accept and document for v1. Adopt cgroups in v0.2.
+### Resolved
+1. ✅ Interactive definition (D8). ✅ Supervisor-death behavior (D9). ✅ All probe fixes applied (2026-12-10).
 
 ### Deferred
-1. **cgroup v2 placement.** When the supervisor's cgroup is writable and delegated (systemd user sessions), move the agent into a child cgroup to get atomic `cgroup.kill` and optional resource limits.
+1. cgroup v2 placement for atomic `cgroup.kill` (v0.2).
+2. A watchdog process that kills the tree when the supervisor dies (v0.2).
+
+### Empirical checks pending (TODO)
+- `CONFIG_PROC_CHILDREN` availability on Ubuntu, Debian, RHEL, Fedora and Arch.
+- macOS fork-storm tracking cost and escape window under `cargo build`, measured in `make bench`.
 
 ## References
 
-- HLD: Goal 7; Linux/macOS containment; pty-relay decision
-- LNX: `PDEATHSIG` handshake, listener fd hand-off, signal isolation, `ENOSYS` on supervisor death
-- MAC: `sandbox_init` before `exec`; `target same-sandbox` signals
-- GATE: pause/overlay hook consumer
+- HLD: Goal 7; containment; pty-relay decision
+- LNX: handshake, listener, signal isolation (uses the descendant set), `ENOSYS` on supervisor death
+- MAC: slots, marker, compile-before-fork
+- GATE: pause/overlay hook; project guard
+- EGR: per-session proxy token in the environment
 - AUD: `proc.exit`, `proc.cleanup`
-- CLI: abort exit codes, ownership of the "interactive" term
+- CLI: abort exit codes; owns "interactive"

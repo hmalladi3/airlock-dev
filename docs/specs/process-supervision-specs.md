@@ -1,0 +1,83 @@
+# Process Supervision — EARS Specs
+
+**LLD:** `docs/llds/process-supervision.md` · **Prefix:** `PROC`
+
+Terms used throughout:
+- **Interactive**: stdin is a terminal, stdout is a terminal, and `--non-interactive` is not set (term owned by CLI).
+- **Session descendant**: the agent or any process whose parent chain leads to the agent.
+- **Slot-marked** (macOS): `sandbox_check` reports that the process's sandbox allows reading the session slot's marker path.
+
+## Spawn
+
+- [ ] **PROC-SPAWN-001**: Before creating any thread, the supervisor shall block `SIGCHLD`, `SIGTERM`, `SIGINT`, `SIGHUP`, `SIGQUIT`, `SIGTSTP`, `SIGCONT` and `SIGWINCH` in its signal mask.
+- [ ] **PROC-SPAWN-002**: The supervisor shall fork the agent from its main thread, and that thread shall remain alive until shutdown completes.
+- [ ] **PROC-SPAWN-003**: Between `fork` and `exec`, the child shall perform no memory allocation and take no locks. It shall only apply artifacts prepared before `fork`.
+- [ ] **PROC-SPAWN-004**: Before `exec`, the child shall restore an empty signal mask and the default disposition for every signal.
+- [ ] **PROC-SPAWN-005**: Before `exec`, the child shall call `setsid`. While the session is interactive, it shall also make the pty slave its controlling terminal and its stdin, stdout and stderr.
+- [ ] **PROC-SPAWN-006**: Before applying the sandbox, the child shall close every file descriptor numbered 3 or higher except the handshake descriptor.
+- [ ] **PROC-SPAWN-007**: On Linux, the child shall set `PR_SET_PDEATHSIG` to `SIGKILL`, and exit immediately if its parent is no longer the supervisor.
+- [ ] **PROC-SPAWN-008**: The child shall `exec` only after the supervisor signals readiness over the handshake. If `exec` fails, the child shall report the errno over the handshake before exiting.
+- [ ] **PROC-SPAWN-009**: The system shall build the agent's environment from the supervisor's environment, minus the variables the credential broker strips, plus the variables contributed by the egress proxy, the credential broker and the platform sandbox.
+- [ ] **PROC-SPAWN-010**: After building the agent's environment, the supervisor shall overwrite its own initial environment strings in memory.
+- [ ] **PROC-SPAWN-011**: On Linux, the supervisor shall set `PR_SET_CHILD_SUBREAPER` before forking the agent.
+
+## Pty Relay
+
+- [ ] **PROC-PTY-001**: While the session is interactive and airlock is in the terminal's foreground process group, the system shall run the agent on a supervisor-owned pty. It shall relay the developer's terminal (in raw mode) and the pty master in both directions, and propagate window-size changes to the pty.
+- [ ] **PROC-PTY-002**: If airlock starts in a background process group, then the system shall run the agent without a pty relay, as in a non-interactive session.
+- [ ] **PROC-PTY-003**: The pty relay shall provide a pause operation, an overlay operation and a resume operation:
+  - **pause** buffers agent output up to 1 MiB, then stops reading the master;
+  - **overlay** routes the developer's terminal input and output to the caller (GATE);
+  - **resume** flushes the buffered output and restores normal relaying.
+- [ ] **PROC-PTY-004**: When reading the pty master returns `EIO` or end-of-file, the system shall treat it as hang-up, not as an error.
+- [ ] **PROC-PTY-005**: After the agent is reaped, the system shall keep relaying pty master output until it reads `EIO` or end-of-file, or for at most 200 ms, whichever comes first.
+- [ ] **PROC-PTY-006**: The system shall restore the developer's saved terminal attributes on normal exit, on error exit, on panic, and on receiving `SIGTERM`, `SIGINT`, `SIGHUP` or `SIGQUIT`.
+- [ ] **PROC-PTY-007**: When airlock receives `SIGTSTP` while interactive, the system shall restore the terminal, forward `SIGTSTP` to the agent's process group, and stop itself. On `SIGCONT`, it shall re-enter raw mode, reapply the window size, and forward `SIGCONT`.
+
+## Signals
+
+- [ ] **PROC-SIG-001**: When airlock receives `SIGTERM`, `SIGHUP` or `SIGQUIT`, the system shall forward the signal to the agent's process group and begin session shutdown.
+- [ ] **PROC-SIG-002**: While the session is non-interactive, when airlock receives `SIGINT`, the system shall forward it to the agent's process group.
+- [ ] **PROC-SIG-003**: The supervisor shall ignore `SIGPIPE`.
+
+## Tracking
+
+- [ ] **PROC-TRACK-001**: On Linux, the system shall enumerate session descendants from `/proc/<pid>/task/<tid>/children`, and fall back to scanning the parent pid of every `/proc/*/stat` when that interface is unavailable.
+- [ ] **PROC-TRACK-002**: On Linux, when the supervisor receives `SIGCHLD`, it shall reap every exited child without blocking, and record the agent's exit status when the agent is reaped.
+- [ ] **PROC-TRACK-003**: On macOS, the system shall register `EVFILT_PROC` with `NOTE_FORK`, `NOTE_EXEC` and `NOTE_EXIT` for each tracked process. On `NOTE_FORK`, it shall register each new child and then recursively enumerate and register that child's children.
+- [ ] **PROC-TRACK-004**: On macOS, if registering a process fails with `ESRCH`, then the system shall treat that process as exited.
+- [ ] **PROC-TRACK-005**: On macOS, the system shall coalesce `NOTE_FORK` events received in one loop iteration into a single enumeration pass.
+- [ ] **PROC-TRACK-006**: On macOS, the system shall record the TCP listening ports of tracked processes, with pid and process start time, on every `NOTE_FORK` and `NOTE_EXEC` and at least once per second while the session runs.
+
+## Shutdown
+
+- [ ] **PROC-STOP-001**: When the agent exits, airlock receives `SIGTERM`, `SIGHUP` or `SIGQUIT`, or the developer's stdin reaches end-of-file in an interactive session, the system shall begin session shutdown.
+- [ ] **PROC-STOP-002**: When shutdown begins, the system shall:
+  - stop the egress proxy from accepting new connections;
+  - have the connect supervisor deny new connects;
+  - stop forwarding agent output to the developer's terminal.
+- [ ] **PROC-STOP-003**: During shutdown, the system shall send `SIGTERM` to the agent's process group and to every tracked session descendant, then wait up to the grace period while reaping. The grace period defaults to 2 s and is configurable in user config from 0 to 30 s.
+- [ ] **PROC-STOP-004**: After the grace period, the system shall send `SIGKILL` to every remaining session descendant. On Linux it shall re-enumerate and repeat until none remain, up to 50 rounds.
+- [ ] **PROC-STOP-005**: On Linux, before each shutdown signal, the system shall open a pidfd for the target, verify through it that the process is still a session descendant, and deliver the signal with `pidfd_send_signal`.
+- [ ] **PROC-STOP-006**: On macOS, immediately before each shutdown signal, the system shall verify that the target's start time matches the tracked value, or that the target is slot-marked.
+- [ ] **PROC-STOP-007**: On macOS, after the forced phase, the system shall find two kinds of process:
+  - slot-marked processes still holding a recorded listening port;
+  - slot-marked processes whose parent is launchd and whose start time is after session start.
+
+  It shall send each `SIGTERM`, wait 500 ms, then send `SIGKILL`.
+- [ ] **PROC-STOP-008**: The system shall never signal a process during shutdown or sweep unless that process was verified at signal time as a session descendant (Linux) or as tracked or slot-marked (macOS).
+- [ ] **PROC-STOP-009**: The system shall record a `proc.cleanup` audit event listing every process signalled during shutdown and sweep (pid, name, signal, phase) and every escaped process found.
+- [ ] **PROC-STOP-010**: On Linux, after the forced phase, the system shall close the seccomp notification listener.
+- [ ] **PROC-STOP-011**: The system shall restore the developer's terminal after the forced phase and before handing off to the CLI for audit sealing.
+
+## Exit Status
+
+- [ ] **PROC-EXIT-001**: When the agent exits with code *n*, airlock shall exit with code *n*.
+- [ ] **PROC-EXIT-002**: When the agent is killed by signal *s*, airlock shall restore the terminal, reset *s* to its default disposition and raise *s* against itself. If it is still running afterwards, it shall exit with code `128 + s`.
+- [ ] **PROC-EXIT-003**: If `exec` of the agent fails with `ENOENT`, then airlock shall exit with code 127 and report that the command was not found.
+- [ ] **PROC-EXIT-004**: If `exec` of the agent fails with `EACCES` or `EPERM` and the executable's path is not covered by any read grant, then airlock shall exit with code 126, report `denied by policy: <path> is not in any read grant`, and record an audit event.
+- [ ] **PROC-EXIT-005**: If `exec` of the agent fails for any other reason, then airlock shall exit with code 126 and report the error.
+
+## Performance
+
+- [ ] **PROC-PERF-001**: Pty creation, fork, and the handshake round-trip to `exec` together shall add at most 150 µs on the reference benchmark hardware for each platform.
