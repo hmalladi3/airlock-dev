@@ -65,15 +65,15 @@ pub trait PolicyProvider: Send + Sync {
 airlock's own directories are resolved before any policy is loaded, without trusting the agent-influenced environment:
 
 - **Home** comes from the password database (`getpwuid(getuid())`), never from `$HOME`.
-- **Config dir** is `$XDG_CONFIG_HOME/airlock`, or `<home>/.config/airlock` by default. **State dir** is `$XDG_STATE_HOME/airlock`, or `<home>/.local/state/airlock`. Both rules apply on both OSes. An `XDG_*` value is honored only if it is absolute.
-- After resolution, both dirs are canonicalized. Resolution **fails** if either dir lies inside `{project}`, `{tmp}`, or any path the resolved policy grants for writing.
-- The protected-path set (below) is built from these **resolved** dirs, not from literal `~/.config/airlock`.
+- **Config dir** is `$XDG_CONFIG_HOME/airlock`, or `<home>/.config/airlock` by default. **State dir** is `$XDG_STATE_HOME/airlock`, or `<home>/.local/state/airlock`. **Cache dir** is `$XDG_CACHE_HOME/airlock`, or `<home>/.cache/airlock`; it holds only the public trust files the agent must read (EGR). These rules apply on both OSes. An `XDG_*` value is honored only if it is absolute.
+- After resolution, all three dirs are canonicalized. Resolution **fails** if any of them lies inside `{project}`, `{tmp}`, or any path the resolved policy grants for writing.
+- The protected and persistence sets (below) are built from these **resolved** dirs, not from literal `~/.config/airlock`.
 
 ### Integrity of airlock's own files
 
 Landlock does not mediate `chmod`, `chown`, `utimes` or `setxattr`, and path-based `truncate(2)` is mediated only from Landlock ABI v3. The Linux sandbox LLD denies path-based `truncate` via seccomp. Before loading, POL verifies:
 
-- The config dir, the state dir, `config.toml`, the trust store and the managed bundle are owned by the current uid and are not group- or world-writable.
+- The config dir, the state dir, the cache dir and its `trust/` subdirectory (when present), `config.toml`, the trust store and the managed bundle are owned by the current uid and are not group- or world-writable.
 - None of them is a symlink. Each is the expected file type.
 - Any violation aborts the session with a message naming the file and the expected owner and mode. A `chmod 000` by an agent therefore becomes a fail-closed refusal, never a silent fallback to defaults.
 
@@ -99,13 +99,20 @@ extends = ["claude-code"]
 [filesystem]
 read       = ["/opt/homebrew/Cellar"]
 write      = ["{project}", "{tmp}"]
-deny       = ["~/Documents"]          # denies inside {project} pending LNX (Deferred 1)
+deny       = ["~/Documents"]          # never inside {project} (POL-MERGE-006)
 
 [network]
-allow = ["github.com", "registry.npmjs.org", "pypi.org:443"]
+allow   = ["github.com", "registry.npmjs.org", "pypi.org:443"]
+unknown = "deny"                      # project layer: "deny" only
 
 [[gate]]            # fields owned by GATE
 id = "no-force-push"
+
+[gating]
+protected_refs = ["refs/heads/prod"]  # union; any layer may add
+
+[guard]
+review_paths = ["scripts/git-hooks/**"]
 ```
 
 ### Top-level keys
@@ -115,9 +122,13 @@ id = "no-force-push"
 | `version` | integer | Optional, default `1`. Any other value is an error. |
 | `extends` | array of preset names | Each must be a compiled-in preset. Unknown names are an error. Presets cannot themselves `extends`. Multiple presets merge in listed order, under the normal merge rules. |
 | `[filesystem]` | `read`, `write`, `deny`, `deny_write` (arrays of paths) | Shape here; semantics in LNX/MAC. |
-| `[network]` | `allow` (domain patterns), `loopback_ports` (integers), `unix_sockets` (paths) | Shape here; semantics in EGR/LNX/MAC. |
-| `[[credentials]]` | array of tables keyed by `name` | Shape here; semantics in CRED. |
-| `[[gate]]` | array of tables keyed by `id` | Shape here; semantics in GATE. |
+| `[network]` | `allow` (domain patterns), `loopback_ports` (integers), `unix_sockets` (paths), `unknown` (`"prompt"` \| `"deny"`) | Shape here; semantics in EGR/LNX/MAC/GATE. |
+| `[[credentials]]` | array of tables keyed by `name`: `name`, `source`, `placeholder_env`, `prefix`, `destinations` (host strings or `{ host, inject, git_inject }` tables), `inject` | Shape here; semantics in CRED. |
+| `[[gate]]` | array of tables keyed by `id`: `id`, `match` (`host`, `methods`, `path`, `graphql`, `git_push`), `class`, `action`, `reason` | Shape here; semantics in GATE. |
+| `[gating]` | `prompt_timeout` (integer seconds, 10–600; user layer only), `git_hosts` (exact hosts; user and managed layers), `protected_refs` (ref patterns; any layer) | Semantics in GATE. |
+| `[guard]` | `review_paths` (globs relative to `{project}`; any layer) | Semantics in GATE. |
+| `[env]` | `pass` (environment variable names) | User and managed layers only. Semantics in CRED. |
+| `[warnings]` | `env_credential`, `ancestor_env`, `agent_credential_files` (booleans, default `true`) | User layer only. Semantics in CRED. |
 | `[managed]` | `path`, `pubkey` | User layer only (see *Signed Managed Policy*). |
 
 **Duplicates within one layer**, such as a repeated path in one list, or a repeated credential `name` or gate `id`, are an error.
@@ -144,7 +155,8 @@ id = "no-force-push"
 - `host` matches that exact host. `*.host` matches subdomains at any depth but **not** the apex. A bare `*` is an error.
 - An optional `:port` (1–65535) may follow. With no port, only 443 is allowed. Port 80 and every other port must be listed explicitly. IPv6 literals use brackets: `[2001:db8::1]:443`.
 - Normalization: lowercase, IDNA → punycode, strip any trailing dot. Empty labels are an error. Labels must be LDH (letters, digits, hyphen).
-- **Wildcards on public suffixes.** `*.<suffix>` is an error in every layer when `<suffix>` is an ICANN-section public suffix (`*.com`, `*.co.uk`). It is an error in the **project layer** when `<suffix>` is a private-section public suffix (`*.amazonaws.com`, `*.githubusercontent.com`, `*.ngrok-free.app`). The public suffix list is compiled in.
+- **Wildcards on public suffixes.** `*.<suffix>` is an error in every layer when `<suffix>` is an ICANN-section public suffix (`*.com`, `*.co.uk`). It is an error in the **project layer** when `<suffix>` is a private-section public suffix (`*.amazonaws.com`, `*.githubusercontent.com`, `*.ngrok-free.app`). In **credential `destinations`**, a private-section wildcard is an error in **every** layer: a credential must never go to shared hosting. The public suffix list is compiled in.
+- The same grammar applies to `[[credentials]]` `destinations` hosts, `[[gate]]` `match.host`, and `[gating] git_hosts` (exact hosts only).
 - **IP literals.** Only canonical dotted-quad IPv4 and RFC 5952 IPv6 are accepted. Non-canonical forms such as `127.1`, `0x7f000001` or `2130706433` are errors.
 - **Banned in the project layer:** loopback, link-local (`169.254.0.0/16`, `fe80::/10`), cloud-metadata (`169.254.169.254`, `fd00:ec2::254`), and private-range (RFC 1918, `fc00::/7`) addresses.
 
@@ -162,6 +174,10 @@ Absolute filesystem paths, canonicalized like other paths. Linux abstract socket
 
 - **Allows are a union** across layers: `filesystem.read`, `filesystem.write`, `network.allow`, `network.loopback_ports`, `network.unix_sockets`.
 - **Denies are a union and always win**: `filesystem.deny` and `filesystem.deny_write`.
+- **Other lists are a union**: `[gating] git_hosts`, `[gating] protected_refs`, `[guard] review_paths`, `[env] pass`.
+- **Scalars:**
+  - `network.unknown` resolves to `"deny"` if any layer sets `"deny"`, otherwise `"prompt"`;
+  - `[gating] prompt_timeout` and the `[warnings]` flags exist only in the user layer, which sets them.
 - **Named entries** are `[[credentials]]` by `name` and `[[gate]]` by `id`. When the same name or id appears in two layers:
   - The user layer may replace an entry from the built-in or preset layers.
   - Any other collision is an error. The project layer can replace nothing, and nothing can replace a managed entry.
@@ -170,7 +186,7 @@ Absolute filesystem paths, canonicalized like other paths. Linux abstract socket
   - any `read` or `write` path that equals, is an ancestor of, or is a descendant of a `deny` or protected path;
   - any `write` path that equals, is an ancestor of, or is a descendant of a `deny_write` or persistence path.
 
-  Pending exception: `deny` and `deny_write` entries located *inside `{project}`* are accepted only if the Linux sandbox LLD shows it can enforce them (Open Question 1). Until then they are rejected.
+- **No denies inside `{project}`.** Landlock can't revoke access beneath a granted directory (LNX), so `deny` and `deny_write` entries located inside `{project}` are rejected. Files inside the project that run code outside the sandbox are covered by GATE's project guard instead (D7).
 
 ## Protected and Persistence Paths (built-in, non-removable)
 
@@ -189,6 +205,11 @@ Two built-in categories that no layer, including user and managed, can lift. The
 - Login and service autostart: `~/Library/LaunchAgents`, `~/.config/systemd/user`, `~/.config/autostart`
 - Directories on PATH: `~/.local/bin`, `~/.cargo/bin`, `~/go/bin`, `/usr/local/bin`, `/opt/homebrew/bin`
 - Git and direnv: `~/.gitconfig`, `~/.config/git`, the direnv allow store (`~/.local/share/direnv`)
+- airlock's resolved **cache dir**, whose trust files decide what the agent's TLS clients trust. The built-in base layer also grants `<cache dir>/trust` as `read`, so the agent can load them (EGR).
+
+**Other built-in base-layer content:**
+- The **credential catalog** (CRED). The built-in provider emits a catalog entry only when its source environment variable is present at load time, so the merge sees only active entries.
+- The built-in **gate rules** (GATE).
 
 Consequence: commands that install into those PATH dirs (`cargo install`, `go install`, `pip install --user`) fail inside a session. That is intended.
 
@@ -228,6 +249,8 @@ The project layer may **not**:
 5. List a `network.loopback_ports` entry that is on the sensitive-service list.
 6. Use banned domain forms: private-section wildcards, or loopback, link-local, metadata and private IPs.
 7. Replace any named entry from another layer.
+8. Set `network.unknown = "prompt"`. Only `"deny"` is accepted, so a repo can tighten unknown-host handling but never loosen it.
+9. Declare `[env]`, `[warnings]`, `[gating] prompt_timeout` or `[gating] git_hosts`. It may add `[gating] protected_refs` and `[guard] review_paths`, which only tighten.
 
 Each violation is an error that names the file, line and rule. Nothing is silently dropped. Presets referenced via `extends` keep their own trusted class, because they are compiled in and vetted. **Presets never contain `[[credentials]]`.**
 
@@ -249,7 +272,7 @@ A session resolves its policy once at start. Changes to `airlock.toml` while it 
 - The bundle path must not lie inside any writable grant, `{project}` or `{tmp}`. It is subject to the same ownership and mode checks as airlock's own files.
 - The bundle is a policy file with a required top-level `bundle_version` (u64), signed with a detached **minisign** signature in prehashed mode (`ED`), stored at `<path>.minisig`. Legacy `Ed` signatures are rejected.
 - **Anti-rollback.** The state dir records the highest `bundle_version` accepted per public key. A lower version fails closed.
-- Allowed sections in a bundle: `extends`, `[filesystem]`, `[network]`, `[[credentials]]`, `[[gate]]`. `[managed]` is not allowed.
+- Allowed sections in a bundle: `extends`, `[filesystem]`, `[network]`, `[[credentials]]`, `[[gate]]`, `[gating]` (`git_hosts`, `protected_refs`), `[guard]`, `[env]`. `[managed]` and `[warnings]` are not allowed.
 - A missing bundle, a missing or bad signature, a rollback, or a disallowed section fails closed.
 - Merge rules are the same as for other layers. A managed layer can add allows and denies, and its named entries can't be replaced. It **cannot restrict** allows that other layers grant (no ceilings in v1).
 
@@ -303,12 +326,12 @@ When the developer chooses "allowlist permanently" in a break-glass prompt (GATE
 2. ✅ Extension seam: an ordered `PolicyProvider` list with local-file defaults (HLD).
 3. ✅ Project-layer powers restricted, and a persistence `deny_write` category added (probe P5, user decision 2026-12-10).
 4. ✅ Presets stay trusted when a project references them, and never contain credentials (probe P11).
+5. ✅ Denies inside `{project}` stay rejected; `.git/hooks` and `.git/config` are covered by GATE's project guard (Batch 2, D7).
+6. ✅ Batch 3 schema: `network.unknown`, `[gating]`, `[guard]`, `[env]`, `[warnings]`, credential destination tables, the cache dir, and the conditional credential catalog (2026-12-10).
 
 ### Deferred
-1. **Denies inside `{project}` on Linux.** Landlock cannot revoke access to a file inside a granted tree. Options: per-child grants that skip denied entries, supervision of `openat`, or reject. To be decided in the Linux sandbox LLD (Batch 2).
-2. **Default `deny_write` for `{project}/.git/hooks` and `{project}/.git/config`.** These prevent delayed escapes through git hooks, `core.fsmonitor`, `core.hooksPath` or `core.sshCommand`. Costs: `git push -u` and `git remote add` write `.git/config`. Held until Deferred 1 is settled in LNX.
-3. **Allow ceilings for managed layers** ("only these domains, whatever local allows say"). Not in v1 merge. The enterprise build will need a resolver strategy, or a later POL change.
-4. **Presets referencing presets** (`extends` chains). Disallowed in v1 to keep resolution flat.
+1. **Allow ceilings for managed layers** ("only these domains, whatever local allows say"). Not in v1 merge. The enterprise build will need a resolver strategy, or a later POL change.
+2. **Presets referencing presets** (`extends` chains). Disallowed in v1 to keep resolution flat.
 
 ## References
 

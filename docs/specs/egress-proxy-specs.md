@@ -1,0 +1,153 @@
+# Egress Proxy & DNS — EARS Specs
+
+**LLD:** `docs/llds/egress-proxy.md` · **Prefix:** `EGR`
+
+Terms used throughout:
+- **Proxy**: the supervisor's loopback HTTP proxy.
+- **Intercepted request**: a request inside a TLS session that airlock terminated, or an absolute-form `https://` forward request for which airlock originated TLS (EGR-REQ-003).
+- **Parsed request**: any `CONNECT` request, forward request, or intercepted request.
+- **Code-and-package hosts**: `github.com`, `gitlab.com`, `bitbucket.org`, `registry.npmjs.org`, `upload.pypi.org`, `crates.io`.
+- **Inherited**: present in airlock's launching environment, before airlock overwrites it for the agent.
+- **Trust dir**: `<cache dir>/trust/` (POL-LOC-007).
+
+## Listener
+
+- [ ] **EGR-LSN-001**: On Linux, the system shall bind the proxy listener to `127.0.0.1` on an ephemeral port.
+- [ ] **EGR-LSN-002**: On macOS, the system shall listen on the pre-bound socket of the session's slot (MAC-SLOT-001), and shall not bind another socket for the proxy.
+- [ ] **EGR-LSN-003**: When shutdown begins, the system shall stop accepting proxy connections (PROC-STOP-002).
+
+## Client Authentication
+
+- [ ] **EGR-AUTH-001**: At session start, the system shall generate a 256-bit proxy token from a cryptographically secure source, and register it with the audit scrubber before any audit record could contain it.
+- [ ] **EGR-AUTH-002**: When a `CONNECT` or forward request arrives without a `Proxy-Authorization` header, the system shall respond `407` with `Proxy-Authenticate: Basic realm="airlock"` and keep the connection open for a retry.
+- [ ] **EGR-AUTH-003**: If a request's `Proxy-Authorization` is not Basic credentials with user `airlock` and the session's proxy token, then the system shall respond `407`, close the connection, and record `net.request` with reason `client_unauthenticated`. The token comparison shall be constant-time.
+- [ ] **EGR-AUTH-004**: If more than 20 authentication failures occur within one second across the listener, then the system shall close further connections that fail authentication without a response for the rest of that second.
+- [ ] **EGR-AUTH-005**: On Linux, the system shall serve a proxy connection only if its peer port has been published by the connect supervisor (LNX-NET-001). It shall wait up to 100 ms for publication, then close the connection and record `net.request` with reason `client_unauthenticated`.
+
+## HTTP Parsing and Re-serialization
+
+- [ ] **EGR-HTTP-001**: If a parsed request has any of the following, then the system shall respond `400` with reason `malformed_request` and close the connection:
+  - a request line other than `METHOD SP target SP HTTP/1.1` or `HTTP/1.0` terminated by CRLF;
+  - a bare LF line ending;
+  - a header name outside the token grammar, or whitespace before the colon;
+  - a header value containing NUL, CR or LF, or obsolete line folding;
+  - both `Content-Length` and `Transfer-Encoding`;
+  - more than one `Content-Length`, or one that isn't a plain decimal up to 2^63−1;
+  - a `Transfer-Encoding` other than exactly `chunked`;
+  - an invalid chunk size line or an unterminated chunk or trailer section;
+  - a header section over 64 KiB or over 100 fields;
+  - a missing (HTTP/1.1) or duplicated `Host`;
+  - the HTTP/2 connection preface on the plaintext listener.
+- [ ] **EGR-HTTP-002**: The system shall build every upstream request from its parsed fields: method, target, version `HTTP/1.1`, header fields in received order after hygiene and credential edits, and a body re-framed by airlock. It shall never copy raw client bytes to the upstream on a parsed connection.
+- [ ] **EGR-HTTP-003**: The system shall read the next request from a client connection only after the response to the previous request is complete.
+- [ ] **EGR-HTTP-004**: The system shall not send requests from more than one client connection over the same upstream connection.
+- [ ] **EGR-HTTP-005**: Before forwarding a parsed request, the system shall remove `Proxy-Authorization`, `Proxy-Connection`, `Proxy-Authenticate`, `Connection`, `Keep-Alive`, `TE` (except `TE: trailers` on HTTP/2), `Trailer`, `Upgrade` (except in an upgrade handshake), and every field named in `Connection`.
+- [ ] **EGR-HTTP-006**: If an intercepted request's `Host` or `:authority` differs from the `CONNECT` host (ignoring a port equal to the `CONNECT` port), then the system shall respond `421` with reason `host_mismatch` and shall not forward the request.
+- [ ] **EGR-HTTP-007**: If an absolute-form forward request's `Host` differs from the target URI's authority, then the system shall respond `400`.
+- [ ] **EGR-HTTP-008**: If an upstream response's framing violates the rules of EGR-HTTP-001 that apply to responses, then the system shall respond `502` with reason `upstream_malformed` and close both connections.
+
+## Request Handling
+
+- [ ] **EGR-REQ-001**: The system shall accept `CONNECT host:port`, absolute-form `http://` requests and absolute-form `https://` requests, and shall respond `400` to origin-form requests and to any other scheme.
+- [ ] **EGR-REQ-002**: When an allowed absolute-form `http://` request is received, the system shall pass it to GATE evaluation and forward it in plaintext, without credential substitution.
+- [ ] **EGR-REQ-003**: When an allowed absolute-form `https://` request is received, the system shall originate TLS to the upstream with full verification (EGR-TLS-004) and process the request as an intercepted request.
+- [ ] **EGR-REQ-004**: The system shall normalize each target host by lowercasing, IDNA-to-punycode conversion and trailing-dot removal, and shall respond `400` if normalization fails.
+- [ ] **EGR-REQ-005**: The system shall match an IP-literal target only against IP-literal allow entries.
+- [ ] **EGR-REQ-006**: If a target is a loopback, link-local, cloud-metadata or unspecified IP literal, then the system shall respond `403` with reason `destination_address_blocked` without consulting GATE.
+- [ ] **EGR-REQ-007**: When a target matches no `network.allow` entry and no session approval, the system shall classify its resolved addresses (EGR-DST) and then call GATE's network-access decision with the host, port, address class, requesting process where known, and whether a credential placeholder was seen.
+- [ ] **EGR-REQ-008**: When a request is denied for lack of an allow entry or approval, the system shall respond `403` with header `X-Airlock-Denied: <reason>` and a one-line body naming the host and the `network.allow` setting that would allow it.
+- [ ] **EGR-REQ-009**: The system shall record a `net.request` for every `CONNECT` and forward request, and for every intercepted request, including mode (`tunnel`, `intercept` or `forward`), whether it was chained through a corporate proxy, and the decision.
+
+## DNS
+
+- [ ] **EGR-DNS-001**: The system shall resolve hostnames with the platform resolver (`getaddrinfo`) on a pool of 4 threads with a queue of at most 64 lookups. If the queue is full, then it shall respond `503` with reason `dns_busy`.
+- [ ] **EGR-DNS-002**: If a lookup has not completed within 5 s, then the system shall respond `502` with reason `dns_timeout` to every request waiting on it.
+- [ ] **EGR-DNS-003**: The system shall share one resolution among concurrent lookups of the same host, cache successful results for 30 s and failures for 5 s.
+- [ ] **EGR-DNS-004**: The system shall record a `dns.resolve` event for every resolution.
+
+## Destination Addresses
+
+- [ ] **EGR-DST-001**: Before classifying an IPv6 address, the system shall extract an embedded IPv4 address from the IPv4-mapped (`::ffff:0:0/96`), NAT64 (`64:ff9b::/96`, `64:ff9b:1::/48`) and 6to4 (`2002::/16`) forms, and classify the embedded address as IPv4.
+- [ ] **EGR-DST-002**: The system shall never connect upstream to an address in `127.0.0.0/8`, `::1`, `0.0.0.0/8`, `::`, `169.254.0.0/16`, `fe80::/10`, `fd00:ec2::254`, `100.100.100.200`, `192.0.0.192`, `224.0.0.0/4`, `ff00::/8` or `240.0.0.0/4`.
+- [ ] **EGR-DST-003**: The system shall connect upstream to an address in `10.0.0.0/8`, `172.16.0.0/12`, `192.168.0.0/16`, `fc00::/7` or `100.64.0.0/10` only when the host matched an exact-host allow entry, an exact-host session approval, or an exact IP-literal allow entry.
+- [ ] **EGR-DST-004**: The system shall discard resolved addresses that EGR-DST-002 or EGR-DST-003 forbid. If none remain, then it shall respond `403` with reason `destination_address_blocked`.
+- [ ] **EGR-DST-005**: The system shall connect only to addresses it classified, and shall not re-resolve the host between classification and connect.
+- [ ] **EGR-DST-006**: When connecting upstream, the system shall try addresses in resolver order, starting the next attempt if the current one has not succeeded within 250 ms, with an overall timeout of 10 s.
+
+## Corporate Upstream Proxy
+
+- [ ] **EGR-UP-001**: At session start, the system shall capture the inherited `https_proxy`, `HTTPS_PROXY`, `http_proxy`, `HTTP_PROXY`, `all_proxy`, `ALL_PROXY`, `no_proxy` and `NO_PROXY` values, preferring the lowercase form of each pair.
+- [ ] **EGR-UP-002**: Where an inherited `http://` or `https://` upstream proxy is set, for each destination not excluded by the inherited no-proxy list (curl's matching rules), the system shall reach that destination through the upstream proxy, using `CONNECT` for TLS and tunnels and an absolute-form request for plain HTTP.
+- [ ] **EGR-UP-003**: The system shall send userinfo credentials from the inherited proxy URL as Basic `Proxy-Authorization` to that upstream proxy only, and shall not place them in the agent's environment.
+- [ ] **EGR-UP-004**: If the inherited proxy URL uses a `socks` scheme, then the system shall not use it, and shall print one startup warning.
+- [ ] **EGR-UP-005**: While chaining through an upstream proxy, when local resolution of the destination succeeds, the system shall apply EGR-DST-002 to EGR-DST-004. When local resolution fails, it shall proceed by hostname through the upstream proxy.
+- [ ] **EGR-UP-006**: If the upstream proxy demands an authentication scheme other than Basic, then the system shall respond `502` with reason `upstream_proxy_auth`.
+
+## Mode
+
+- [ ] **EGR-MODE-001**: The system shall intercept a `CONNECT` when the host matches an active credential destination, a gate inspection rule's host, or a code-and-package host, and shall tunnel it otherwise.
+- [ ] **EGR-MODE-002**: For every `CONNECT`, the system shall read the client's first bytes with a 10 s timeout, and close the connection with reason `tls_peek_timeout` on expiry.
+- [ ] **EGR-MODE-003**: If the client's ClientHello carries an SNI different from the `CONNECT` host, or carries no SNI while the `CONNECT` target is a hostname, then the system shall close the connection with reason `sni_mismatch`.
+- [ ] **EGR-MODE-004**: If a `CONNECT` that would be intercepted does not begin with a TLS ClientHello, then the system shall deny it with reason `intercept_requires_tls`.
+- [ ] **EGR-MODE-005**: While tunneling, the system shall copy bytes in both directions without parsing them.
+
+## TLS Interception
+
+- [ ] **EGR-TLS-001**: The system shall present, for an intercepted host, a leaf certificate signed by the airlock CA, with an ECDSA P-256 key, a SAN equal to the host (DNS name or IP address), `basicConstraints CA:FALSE`, `keyUsage digitalSignature`, `extendedKeyUsage serverAuth`, subject and authority key identifiers, and validity from 1 h before minting to 24 h after.
+- [ ] **EGR-TLS-002**: The system shall cache leaf certificates per host, at most 1024 with least-recently-used eviction, and shall mint a new leaf when the cached one has less than 1 h of validity left.
+- [ ] **EGR-TLS-003**: When intercepting, the system shall offer the client's ALPN list to the upstream, complete the upstream handshake, and then select for the client the protocol the upstream selected.
+- [ ] **EGR-TLS-004**: The system shall verify every upstream certificate with the platform verifier (Security.framework trust evaluation on macOS; webpki against the system bundle on Linux), additionally trusting the inherited CA certificates (EGR-TRUST-003), with hostname verification. No option shall disable this verification.
+- [ ] **EGR-TLS-005**: If upstream certificate verification fails, then the system shall respond `502` to the client with reason `upstream_tls_invalid`.
+- [ ] **EGR-TLS-006**: On HTTP/2 upstream connections, the system shall set `SETTINGS_ENABLE_PUSH` to 0, and shall reject client requests that carry connection-specific fields, uppercase field names, or an `:authority` that violates EGR-HTTP-006.
+- [ ] **EGR-TLS-007**: When a client aborts the TLS handshake with an untrusted-certificate alert, the system shall record `net.request` with reason `client_tls_untrusted`.
+
+## Degraded and Shutdown
+
+- [ ] **EGR-FAIL-001**: While the session is degraded, the system shall respond `503` with reason `audit_degraded` to every new `CONNECT`, forward and intercepted request (AUD-FAIL-003).
+- [ ] **EGR-FAIL-002**: When the session becomes degraded, the system shall close every open tunnel and intercepted connection (AUD-FAIL-003).
+- [ ] **EGR-FAIL-003**: When PROC's forced shutdown phase ends, the system shall close every open proxy connection.
+
+## Certificate Authority
+
+- [ ] **EGR-CA-001**: When no airlock CA exists for the user, the system shall generate one: ECDSA P-256, `CA:TRUE` with `pathlen:0`, `keyUsage keyCertSign, cRLSign`, a subject key identifier, 10-year validity, and subject `CN=airlock local interception CA (<username>@<hostname>)`.
+- [ ] **EGR-CA-002**: The system shall store the CA private key at `<state dir>/ca/ca.key` with mode `0600`, and shall never write it anywhere else.
+- [ ] **EGR-CA-003**: When `airlock trust rotate` runs, the system shall generate a new CA and rebuild the trust dir. If the previous CA is installed in the login keychain, it shall remove it and install the new one.
+
+## Trust Files
+
+- [ ] **EGR-TRUST-001**: The system shall maintain in the trust dir `bundle.pem` (inherited CA certificates, platform roots, airlock CA), `extra.pem` (inherited CA certificates, airlock CA) and `airlock-ca.pem` (airlock CA), each containing only certificates.
+- [ ] **EGR-TRUST-002**: The system shall write each trust file to a temp file in the trust dir created exclusively without following symlinks, with mode `0644`, `fsync` it, and rename it into place.
+- [ ] **EGR-TRUST-003**: The system shall collect inherited CA certificates from files named by the inherited `SSL_CERT_FILE`, `NODE_EXTRA_CA_CERTS`, `REQUESTS_CA_BUNDLE`, `CURL_CA_BUNDLE`, `PIP_CERT`, `GIT_SSL_CAINFO`, `CARGO_HTTP_CAINFO` and `AWS_CA_BUNDLE`, and from `*.pem`, `*.crt` and `*.0` files in the inherited `SSL_CERT_DIR`. It shall read at most 4 MiB per file, skip non-certificate PEM blocks, and print one warning per unreadable or oversized file.
+- [ ] **EGR-TRUST-004**: On Linux, the system shall take platform roots from the first existing of `/etc/ssl/certs/ca-certificates.crt`, `/etc/pki/tls/certs/ca-bundle.crt`, `/etc/ssl/ca-bundle.pem` and `/etc/ssl/cert.pem`. On macOS, it shall take the System Roots anchors plus admin- and user-domain certificates whose trust settings make them trusted roots for SSL, and exclude certificates marked distrusted.
+- [ ] **EGR-TRUST-005**: The system shall remove duplicate certificates by hash, and order bundle contents as inherited, platform, airlock CA.
+- [ ] **EGR-TRUST-006**: At session start, the system shall compare a cache key (path, size, mtime and inode of every inherited CA source and the Linux system bundle; the airlock CA fingerprint; on macOS, a 24 h age limit) with the key stored in the trust dir:
+  - if it matches, it shall not rebuild;
+  - if it differs and trust files exist, it shall use the existing files and rebuild in the background;
+  - if no trust files exist, or the airlock CA fingerprint changed, it shall rebuild before spawning the agent.
+- [ ] **EGR-TRUST-007**: When `airlock trust refresh` runs, the system shall rebuild the trust dir.
+
+## Trust Commands
+
+- [ ] **EGR-CMD-001**: When `airlock trust install` runs on macOS, the system shall add `airlock-ca.pem` to the login keychain as a trusted root for the SSL policy only, in the user trust domain.
+- [ ] **EGR-CMD-002**: If `airlock trust install` runs on macOS without a GUI login session, then the system shall print that the command requires a logged-in GUI session and exit non-zero.
+- [ ] **EGR-CMD-003**: When `airlock trust uninstall` runs on macOS, the system shall delete the airlock CA certificate and its trust settings from the login keychain.
+- [ ] **EGR-CMD-004**: When `airlock trust install` or `uninstall` runs on Linux, the system shall print that no installation is needed and exit 0.
+
+## Agent Environment
+
+- [ ] **EGR-ENV-001**: The system shall set `HTTP_PROXY`, `HTTPS_PROXY`, `ALL_PROXY`, `http_proxy`, `https_proxy` and `all_proxy` in the agent's environment to `http://airlock:<token>@127.0.0.1:<port>`.
+- [ ] **EGR-ENV-002**: The system shall set `NO_PROXY` and `no_proxy` in the agent's environment to `localhost,127.0.0.1,::1`.
+- [ ] **EGR-ENV-003**: The system shall set `npm_config_proxy`, `npm_config_https_proxy`, `YARN_HTTP_PROXY`, `YARN_HTTPS_PROXY`, `CARGO_HTTP_PROXY` and `PIP_PROXY` to the proxy URL, `npm_config_noproxy` to the loopback list, and `NODE_USE_ENV_PROXY` to `1`.
+- [ ] **EGR-ENV-004**: The system shall set `SSL_CERT_FILE`, `REQUESTS_CA_BUNDLE`, `CURL_CA_BUNDLE`, `PIP_CERT`, `GIT_SSL_CAINFO`, `CARGO_HTTP_CAINFO`, `AWS_CA_BUNDLE`, `NIX_SSL_CERT_FILE`, `DENO_CERT` and `HEX_CACERTS_PATH` to the trust dir's `bundle.pem`, set `NODE_EXTRA_CA_CERTS` to `extra.pem`, and remove `SSL_CERT_DIR`.
+- [ ] **EGR-ENV-005**: The system shall append its `GIT_CONFIG_KEY_<n>`/`GIT_CONFIG_VALUE_<n>` entries after any inherited entries without renumbering them, update `GIT_CONFIG_COUNT`, and include `http.proxy` set to the proxy URL.
+
+## Git over SSH
+
+- [ ] **EGR-GIT-001**: For each exact hostname in `network.allow`, the system shall add `GIT_CONFIG` entries mapping `git@<host>:` and `ssh://git@<host>/` to `https://<host>/` through both `url.<base>.insteadOf` and `url.<base>.pushInsteadOf`.
+- [ ] **EGR-GIT-002**: When git is first needed and its version is below 2.31, the system shall print one warning that SSH remotes won't be rewritten.
+- [ ] **EGR-GIT-003**: After spawning the agent, the system shall parse the user's global git config and the project's git config without executing anything, and print one warning per `insteadOf` or `pushInsteadOf` rule that rewrites an allowed host's HTTPS URL into an SSH form, naming the file and key.
+
+## Performance
+
+- [ ] **EGR-PERF-001**: With valid trust files present, the proxy's share of session startup shall be at most 150 µs on the reference benchmark hardware.
+- [ ] **EGR-PERF-002**: The proxy shall add at most 1 ms at p99 to a request, excluding upstream network time and TLS handshakes, on the reference benchmark hardware.

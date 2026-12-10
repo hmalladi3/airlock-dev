@@ -107,24 +107,26 @@ flowchart LR
 
 | Component | Responsibility |
 |---|---|
-| **CLI** | `run`, `init` (environment detection and presets), `replay`, `export`, `trust install/uninstall`. Thin layer over `sandbox-core`. |
+| **CLI** | `run`, `init` (environment detection and presets), `replay`, `export`, `trust install/uninstall/refresh/rotate`, `secret set`, `guard review`. Thin layer over `sandbox-core`. |
 | **`sandbox-core`** | Policy model, `PolicyProvider` and `AuditSink` traits with local-file defaults, audit event types, and platform-neutral sandbox spec. |
 | **Linux sandbox** | Landlock FS allowlist, a seccomp-bpf filter, a seccomp user-notification `connect()` supervisor, and a subreaper. |
 | **macOS sandbox** | A Seatbelt profile generated from policy, compiled once per (policy, slot, OS build) and applied from cache in the forked child. kqueue/libproc process tracking. |
-| **Egress proxy** | HTTP CONNECT/forward proxy on loopback. It resolves DNS itself, enforces the domain allowlist, and uses selective TLS interception with a per-session CA. |
-| **Credential broker** | Strips real secrets from the agent's environment, hands out placeholders, and substitutes real values only on intercepted requests to the bound destination. |
-| **Action gating** | Classifies intercepted requests (and later other actions) as read, write, or destructive. Pauses unapproved actions for break-glass approve-once, allowlist, or deny. |
+| **Egress proxy** | HTTP CONNECT/forward proxy on loopback. It resolves DNS itself, enforces the domain allowlist, and uses selective TLS interception with a per-user airlock CA. Chains through an inherited corporate proxy. |
+| **Credential broker** | Strips real secrets from the agent's environment, hands out placeholders, and substitutes real values only on intercepted requests to the bound destination. Refuses requests that authenticate to guarded hosts with any other credential. |
+| **Action gating** | Classifies intercepted requests (and later other actions) as read, write, or destructive. Pauses unapproved actions for break-glass approve-once, allowlist, or deny. Its project guard quarantines git hooks and reverts dangerous git config written by the agent. |
 | **Process tracker** | Keeps a full descendant set and the ports the session opened. Terminates the whole tree on exit. |
 | **Audit** | Tamper-evident per-session event log; offline `replay` and redacted `export`. |
 
 ### Egress and trust model (both OSes)
 
 - The agent is given `HTTP_PROXY`/`HTTPS_PROXY`/`ALL_PROXY` pointing at the supervisor's loopback proxy, with a **per-session token** in the proxy URL. A process from another or crashed session can't use the proxy. The kernel layer makes the proxy the **only** reachable external destination. Direct loopback connections are allowed only to ports listed in `network.loopback_ports`.
-- **DNS**: the proxy resolves hostnames itself. The agent has no reachable resolver, and UDP plus direct DNS are blocked.
-- **Selective interception**: allowed domains that need no secret injection or action gating are tunneled opaquely (decided by CONNECT host and port). Only domains with a credential binding or gating rule are TLS-intercepted with the per-session CA.
-- **Runtime trust**: the per-session CA is exported via `SSL_CERT_FILE`, `NODE_EXTRA_CA_CERTS`, `REQUESTS_CA_BUNDLE`, `PIP_CERT`, `GIT_SSL_CAINFO`, `CARGO_HTTP_CAINFO`, and `CURL_CA_BUNDLE`, all inherited by children.
-- **macOS Keychain-only clients**: Go (1.18+) and Rust `native-certs` clients read only the Keychain. Opt-in `airlock trust install` adds the airlock CA to the user's login keychain via `security add-trusted-cert` (one native prompt), and `airlock trust uninstall` removes it. Until then, those clients fail TLS on intercepted (secret-bearing or gated) domains, while opaque pass-through domains work. This is documented.
-- **Git over SSH** is unsupported in v1. `~/.ssh` stays denied. airlock injects `GIT_CONFIG_COUNT`/`GIT_CONFIG_KEY_n`/`GIT_CONFIG_VALUE_n` (git ≥2.31) with `url."https://<host>/".insteadOf` rewrites for `git@<host>:` and `ssh://git@<host>/` forms. Git then goes over HTTPS through the proxy, where the bound token (e.g. `GITHUB_TOKEN`) is injected.
+- **DNS**: the proxy resolves hostnames itself. The agent has no reachable resolver, and UDP plus direct DNS are blocked. Resolved addresses are checked: loopback, link-local and cloud-metadata addresses are never reachable, and private addresses only for exact-host allows.
+- **Strict HTTP handling**: every request airlock parses is re-serialized from its own parse, so the upstream never sees a request boundary airlock didn't. This prevents request smuggling past gating and credential substitution.
+- **Selective interception**: allowed domains that need no secret injection or action gating are tunneled opaquely (decided by CONNECT host and port, with the TLS SNI checked against it). Domains with a credential binding or gating rule, plus the code-and-package hosts (GitHub, GitLab, Bitbucket, npm, PyPI upload, crates.io), are TLS-intercepted with a **per-user, persistent airlock CA**. On guarded hosts, only airlock's placeholders may authenticate, so an agent can't push or publish with an attacker's token.
+- **Corporate networks**: an inherited `HTTPS_PROXY` is used as airlock's upstream proxy (honoring the inherited `NO_PROXY`), and inherited CA files are trusted both upstream and in the agent's bundle.
+- **Runtime trust**: a combined bundle (inherited CAs, platform roots, the airlock CA; public certificates only) lives in airlock's cache dir, readable but not writable by the agent. It is exported via `SSL_CERT_FILE`, `NODE_EXTRA_CA_CERTS`, `REQUESTS_CA_BUNDLE`, `PIP_CERT`, `GIT_SSL_CAINFO`, `CARGO_HTTP_CAINFO`, `CURL_CA_BUNDLE` and similar variables, all inherited by children.
+- **macOS Keychain-only clients**: Go (1.18+) and `rustls-platform-verifier` clients read only the Keychain. Opt-in `airlock trust install` adds the airlock CA to the user's login keychain via `security add-trusted-cert` (one native prompt), and `airlock trust uninstall` removes it. Until then, those clients fail TLS on intercepted (secret-bearing or gated) domains, while opaque pass-through domains work. This is documented.
+- **Git over SSH** is unsupported in v1. `~/.ssh` stays denied. airlock injects `GIT_CONFIG_COUNT`/`GIT_CONFIG_KEY_n`/`GIT_CONFIG_VALUE_n` (git ≥2.31) with `url."https://<host>/".insteadOf` and `pushInsteadOf` rewrites for `git@<host>:` and `ssh://git@<host>/` forms. Git then goes over HTTPS through the proxy, where the bound token (e.g. `GITHUB_TOKEN`) is injected.
 
 ### Linux containment (kernel ≥ 5.13)
 

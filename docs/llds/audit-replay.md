@@ -55,11 +55,15 @@ A session log is a sequence of **records**. Record 0 is the header (`session.sta
 | `policy.loaded` | POL | layers with source and hash, trust-gate outcome, resolved rule counts |
 | `sandbox.applied` | LNX / MAC | mechanisms applied, paths skipped, warnings |
 | `net.connect` | LNX connect supervisor | destination (ip:port or unix path), decision, matched rule + provenance |
-| `net.request` | EGR | host, port, mode (`tunnel` / `intercept`), and when intercepted: method and path, with query values dropped (keys kept) and userinfo stripped; decision, rule provenance, upstream status, bytes in/out, latency |
+| `net.request` | EGR | host, port, mode (`tunnel` / `intercept` / `forward`), whether chained through a corporate proxy, and when parsed: method and path, with query values dropped (keys kept) and userinfo stripped; decision, rule provenance, upstream status, bytes in/out, latency |
 | `dns.resolve` | EGR | hostname, decision, answer count |
 | `cred.inject` | CRED | credential **name**, destination host, decision. **Never the value.** |
-| `cred.withheld` | CRED | credential name, attempted destination, reason |
-| `gate.decision` | GATE | action class, matched rule, outcome (`allow`, `deny`, `approve_once`, `allowlist`, `denied_noninteractive`, `timeout`), time spent waiting |
+| `cred.withheld` | CRED | credential name, attempted destination, reason (`credential_unavailable`, `invalid_value`, `destination_mismatch`, `foreign_credential`, `position_not_header`, `plaintext`, `audit_degraded`) |
+| `gate.decision` | GATE | action class, matched rule ids with provenance, outcome (`allow`, `deny`, `approve_once`, `allow_session`, `allowlist`, `denied_noninteractive`, `auto_denied_repeat`, `auto_denied_flood`, `flood_override`, `prompt_queue_full`, `timeout`, `cancelled`, `shutdown`, `audit_degraded`), time spent waiting |
+| `guard.quarantine` | GATE | guarded hook path, hash and size of the quarantined file (never content), quarantine location |
+| `guard.revert` | GATE | config file, reverted key names (never values), reason (`dangerous_key`, `gitdir_changed`) |
+| `guard.restored` | GATE | item restored by the developer at session-end review |
+| `guard.review` | GATE | per-item outcome of the session-end review (`kept_blocked`, `restored`, `kept`, `reverted`, `deferred_noninteractive`) |
 | `policy.persisted` | POL | file written, entry added, new trust hash, or `refused_untrusted_change` |
 | `proc.exit` | PROC | top-level agent exit status |
 | `proc.cleanup` | PROC | processes terminated at exit (pid, name, signal), port-sweep kills, suspected escapes |

@@ -73,9 +73,11 @@ If airlock starts in a background process group (`tcgetpgrp(0) ≠ getpgrp()`), 
   - developer stdin (raw mode) → master
   - master → developer stdout
   - `SIGWINCH` → `TIOCSWINSZ` on the master
+- **Terminal state tracking.** The relay runs master output through a minimal VT parser. It tracks whether the stream is in the **ground state** (not inside an escape, CSI, OSC, DCS or string sequence), and which DEC private modes the agent has set: alternate screen, mouse reporting (1000/1002/1003/1006), bracketed paste (2004), application cursor keys (1), cursor visibility (25).
 - **GATE hook:**
-  - `pause_output()` buffers master output up to 1 MiB, then stops reading, so the agent's writes block.
+  - `pause_output()` keeps forwarding until the parser is in the ground state, then buffers master output up to 1 MiB and stops reading, so the agent's writes block. If the stream isn't in the ground state within 100 ms, it writes `CAN` (`0x18`) to the developer's terminal, which aborts any sequence in progress, and pauses there.
   - `overlay()` hands the terminal to GATE. Developer input goes to GATE.
+  - `modes()` returns the tracked modes, so GATE can disable them while drawing and restore them afterward.
   - `resume()` flushes the buffer.
 - **End of output.** Reading the master returns `EIO` on Linux, or `0`/`EIO` on macOS, once every slave fd is closed. That is a hang-up, not an error. After the agent is reaped, airlock drains the master until `EIO`/`0` or **200 ms**, whichever comes first, then stops relaying.
 - **Terminal closed.** `SIGHUP` to airlock, or end-of-file on the developer's stdin, triggers shutdown. Master end-of-file does not.

@@ -26,13 +26,14 @@ Terms used throughout:
 - [ ] **PROC-PTY-001**: While the session is interactive and airlock is in the terminal's foreground process group, the system shall run the agent on a supervisor-owned pty. It shall relay the developer's terminal (in raw mode) and the pty master in both directions, and propagate window-size changes to the pty.
 - [ ] **PROC-PTY-002**: If airlock starts in a background process group, then the system shall run the agent without a pty relay, as in a non-interactive session.
 - [ ] **PROC-PTY-003**: The pty relay shall provide a pause operation, an overlay operation and a resume operation:
-  - **pause** buffers agent output up to 1 MiB, then stops reading the master;
+  - **pause** forwards agent output until it is at a VT ground-state boundary (not inside an escape sequence), or writes `CAN` (`0x18`) to the developer's terminal if no boundary occurs within 100 ms; it then buffers agent output up to 1 MiB and stops reading the master;
   - **overlay** routes the developer's terminal input and output to the caller (GATE);
   - **resume** flushes the buffered output and restores normal relaying.
 - [ ] **PROC-PTY-004**: When reading the pty master returns `EIO` or end-of-file, the system shall treat it as hang-up, not as an error.
 - [ ] **PROC-PTY-005**: After the agent is reaped, the system shall keep relaying pty master output until it reads `EIO` or end-of-file, or for at most 200 ms, whichever comes first.
 - [ ] **PROC-PTY-006**: The system shall restore the developer's saved terminal attributes on normal exit, on error exit, on panic, and on receiving `SIGTERM`, `SIGINT`, `SIGHUP` or `SIGQUIT`.
 - [ ] **PROC-PTY-007**: When airlock receives `SIGTSTP` while interactive, the system shall restore the terminal, forward `SIGTSTP` to the agent's process group, and stop itself. On `SIGCONT`, it shall re-enter raw mode, reapply the window size, and forward `SIGCONT`.
+- [ ] **PROC-PTY-008**: The pty relay shall track which of these DEC private modes the agent has enabled on the pty: alternate screen, mouse reporting (1000, 1002, 1003, 1006), bracketed paste (2004), application cursor keys (1) and cursor visibility (25). It shall report them to the overlay caller.
 
 ## Signals
 

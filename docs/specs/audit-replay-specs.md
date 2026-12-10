@@ -31,7 +31,8 @@ Terms used throughout:
 - [ ] **AUD-EVT-005**: When a session aborts before the agent is spawned, the system shall still write a session log containing `session.start` and a final `session.abort`. `session.start` shall omit `policy_hash` if resolution failed. `session.abort` shall carry a reason code (`policy_untrusted`, `policy_invalid`, `kernel_unsupported`, `integrity_check_failed`, or `sink_open_failed`) and the error detail.
 - [ ] **AUD-EVT-006**: In `net.request` records, the system shall omit URL userinfo and record query parameter names without their values.
 - [ ] **AUD-EVT-007**: `cred.inject` and `cred.withheld` records shall contain the credential name and the destination host, and shall never contain a credential value.
-- [ ] **AUD-EVT-008**: The audit event schema shall define these record types: `session.start`, `policy.loaded`, `sandbox.applied`, `net.connect`, `net.request`, `dns.resolve`, `cred.inject`, `cred.withheld`, `gate.decision`, `policy.persisted`, `proc.exit`, `proc.cleanup`, `sandbox.violation`, `audit.coalesced`, `audit.cap_reached`, `audit.degraded`, `session.end`, `session.abort`.
+- [ ] **AUD-EVT-008**: The audit event schema shall define these record types: `session.start`, `policy.loaded`, `sandbox.applied`, `net.connect`, `net.request`, `dns.resolve`, `cred.inject`, `cred.withheld`, `gate.decision`, `guard.quarantine`, `guard.revert`, `guard.restored`, `guard.review`, `policy.persisted`, `proc.exit`, `proc.cleanup`, `sandbox.violation`, `audit.coalesced`, `audit.cap_reached`, `audit.degraded`, `session.end`, `session.abort`.
+- [ ] **AUD-EVT-009**: `guard.quarantine`, `guard.revert`, `guard.restored` and `guard.review` records shall identify files by path and hash, and config entries by key name. They shall never contain file content or config values.
 
 ## Seal Anchoring
 

@@ -12,9 +12,10 @@ Terms used throughout:
 - [ ] **POL-LOC-001**: The system shall determine the user's home directory from the password-database entry for the current uid, and shall not read `$HOME` to locate any policy, trust, or audit file.
 - [ ] **POL-LOC-002**: On both macOS and Linux, the system shall resolve the config dir as `$XDG_CONFIG_HOME/airlock` when `XDG_CONFIG_HOME` is set to an absolute path, and as `<home>/.config/airlock` otherwise.
 - [ ] **POL-LOC-003**: On both macOS and Linux, the system shall resolve the state dir as `$XDG_STATE_HOME/airlock` when `XDG_STATE_HOME` is set to an absolute path, and as `<home>/.local/state/airlock` otherwise.
-- [ ] **POL-LOC-004**: If the canonical config dir or state dir lies inside `{project}`, inside `{tmp}`, or inside any path the resolved policy grants for writing, then the system shall abort session start with an error naming the directory.
-- [ ] **POL-LOC-005**: Before loading policy, the system shall verify that each of the following is owned by the current uid, is not group- or world-writable, is not a symlink, and has the expected file type: the config dir, the state dir, the user `config.toml` (if present), the trust store, and the configured managed bundle with its signature (if configured).
+- [ ] **POL-LOC-004**: If the canonical config dir, state dir or cache dir lies inside `{project}`, inside `{tmp}`, or inside any path the resolved policy grants for writing, then the system shall abort session start with an error naming the directory.
+- [ ] **POL-LOC-005**: Before loading policy, the system shall verify that each of the following is owned by the current uid, is not group- or world-writable, is not a symlink, and has the expected file type: the config dir, the state dir, the cache dir and its `trust/` subdirectory (if present), the user `config.toml` (if present), the trust store, and the configured managed bundle with its signature (if configured).
 - [ ] **POL-LOC-006**: If any check in POL-LOC-005 fails, then the system shall abort session start with an error naming the file, its observed owner, mode and type, and the expected values.
+- [ ] **POL-LOC-007**: On both macOS and Linux, the system shall resolve the cache dir as `$XDG_CACHE_HOME/airlock` when `XDG_CACHE_HOME` is set to an absolute path, and as `<home>/.cache/airlock` otherwise.
 
 ## Providers
 
@@ -24,6 +25,7 @@ Terms used throughout:
 - [ ] **POL-PROV-004**: The system shall record provenance for every rule in the resolved policy: provider id, source path or URI, and line and column.
 - [ ] **POL-PROV-005**: Where no project `airlock.toml` exists and the CLI supplies a preset hint, the system shall apply that preset as though the built-in base layer had listed it in `extends`.
 - [ ] **POL-PROV-006**: Session options (`--non-interactive`, `--unsafe-no-kernel-sandbox`) shall not be represented in the resolved policy and shall not contribute to `policy_hash`.
+- [ ] **POL-PROV-007**: The built-in base layer shall contain a credential-catalog entry (CRED) only when that entry's source environment variable is present in airlock's launching environment.
 
 ## Project Root Discovery
 
@@ -40,16 +42,18 @@ Terms used throughout:
 - [ ] **POL-FILE-005**: The system shall reject duplicates within a single layer: a repeated path in the same filesystem list, a repeated domain pattern, a repeated loopback port, a repeated unix-socket path, a repeated `[[credentials]]` `name`, or a repeated `[[gate]]` `id`.
 - [ ] **POL-FILE-006**: If any policy file fails to parse or validate, then the system shall report the file path, line, column, and the violated rule, and shall abort session start.
 - [ ] **POL-FILE-007**: Compiled-in presets shall contain neither `extends` nor `[[credentials]]`.
+- [ ] **POL-FILE-008**: The system shall accept `[warnings]` and `[gating] prompt_timeout` only in the user layer, and `[env]` only in the user and managed layers. It shall reject them in any other layer.
+- [ ] **POL-FILE-009**: The system shall require `[gating] prompt_timeout` to be an integer from 10 to 600, `[gating] git_hosts` entries to be exact hostnames, and `network.unknown` to be `"prompt"` or `"deny"`.
 
 ## Path Grammar
 
 - [ ] **POL-PATH-001**: In policy paths, the system shall expand `~` and `{home}` to the resolved home directory, `{project}` to the project root, and `{tmp}` to the per-session temp directory. It shall not expand environment variables.
 - [ ] **POL-PATH-002**: The system shall reject a policy path that, after token expansion, is relative or contains an empty or `..` component.
 - [ ] **POL-PATH-003**: The system shall canonicalize each policy path by resolving symlinks in its longest existing prefix and appending the non-existent remainder literally.
-- [ ] **POL-PATH-007**: On both macOS and Linux, a `read` or `write` grant whose path does not exist at session start shall confer no access at any point during that session, and the system shall list it as skipped in `sandbox.applied`.
 - [ ] **POL-PATH-004**: The system shall compare policy paths component by component, never by string prefix. On volumes that report case-insensitivity, it shall compare components case-insensitively after Unicode normalization.
 - [ ] **POL-PATH-005**: The system shall treat both the literal expanded form and the canonical form of each protected and persistence path as covered by that category.
 - [ ] **POL-PATH-006**: The system shall interpret filesystem access modes as follows: `read` grants read and execute; `write` grants read, write, create, delete and rename; `deny` removes all access; `deny_write` removes write access only.
+- [ ] **POL-PATH-007**: On both macOS and Linux, a `read` or `write` grant whose path does not exist at session start shall confer no access at any point during that session, and the system shall list it as skipped in `sandbox.applied`.
 
 ## Domain and Socket Grammar
 
@@ -62,6 +66,8 @@ Terms used throughout:
 - [ ] **POL-NET-007**: In the project layer, the system shall reject IP literals in loopback, link-local (`169.254.0.0/16`, `fe80::/10`), cloud-metadata (`169.254.169.254`, `fd00:ec2::254`), and private (RFC 1918, `fc00::/7`) ranges.
 - [ ] **POL-NET-008**: The system shall require `network.unix_sockets` entries to be absolute filesystem paths, and shall reject Linux abstract-socket names (`@…`).
 - [ ] **POL-NET-009**: The system shall require each `network.loopback_ports` entry to be an integer between 1 and 65535.
+- [ ] **POL-NET-010**: In every layer, the system shall reject a `[[credentials]]` destination host pattern `*.<base>` where `<base>` is a public suffix of either section of the Public Suffix List.
+- [ ] **POL-NET-011**: The system shall apply the domain grammar (POL-NET-001 to POL-NET-007) to `[[credentials]]` destination hosts, `[[gate]]` `match.host` patterns and `[gating] git_hosts` entries.
 
 ## Merge
 
@@ -73,12 +79,15 @@ Terms used throughout:
 - [ ] **POL-MERGE-006**: The system shall reject `deny` and `deny_write` entries located inside `{project}`.
 - [ ] **POL-MERGE-007**: The system shall compute `policy_hash` as the SHA-256 of a canonical serialization of the resolved policy.
 - [ ] **POL-MERGE-008**: The resolved policy shall not change during a session. Changes to any policy source made while a session runs shall not affect that session.
+- [ ] **POL-MERGE-009**: The system shall merge `[gating] git_hosts`, `[gating] protected_refs`, `[guard] review_paths` and `[env] pass` as the union across the layers that may declare them.
+- [ ] **POL-MERGE-010**: The system shall resolve `network.unknown` to `"deny"` if any layer sets `"deny"`, and to `"prompt"` otherwise.
 
 ## Protected and Persistence Paths
 
 - [ ] **POL-PROT-001**: The built-in base layer shall declare as protected (`deny`): `~/.ssh`, `~/.gnupg`, `~/.aws`, `~/.config/gcloud`, `~/.azure`, `~/.kube`, `~/.docker/config.json`, `~/.oci`, `~/.netrc`, `~/.git-credentials`, `~/.npmrc`, `~/.pypirc`, `~/.cargo/credentials.toml`, `~/.config/gh`, `~/.password-store`, `~/Library/Keychains`, and the Chrome, Chromium, Firefox, Safari and Brave profile directories for the host OS.
 - [ ] **POL-PROT-002**: The built-in base layer shall declare the resolved config dir and the resolved state dir as protected (`deny`).
 - [ ] **POL-PROT-003**: The built-in base layer shall declare as persistence (`deny_write`): `~/.bashrc`, `~/.bash_profile`, `~/.bash_login`, `~/.profile`, `~/.zshrc`, `~/.zshenv`, `~/.zprofile`, `~/.zlogin`, `~/.config/fish`, `~/Library/LaunchAgents`, `~/.config/systemd/user`, `~/.config/autostart`, `~/.local/bin`, `~/.cargo/bin`, `~/go/bin`, `/usr/local/bin`, `/opt/homebrew/bin`, `~/.gitconfig`, `~/.config/git`, and `~/.local/share/direnv`.
+- [ ] **POL-PROT-004**: The built-in base layer shall declare the resolved cache dir as persistence (`deny_write`), and shall grant `<cache dir>/trust` as `read`.
 
 ## Project Policy Trust
 
@@ -105,6 +114,8 @@ Terms used throughout:
 - [ ] **POL-PROJ-004**: The system shall reject a `network.unix_sockets` entry in the project layer.
 - [ ] **POL-PROJ-005**: When the project layer lists a preset in `extends`, the system shall load that preset's contents with the trusted class of the preset layer.
 - [ ] **POL-PROJ-006**: The system shall reject a project-layer `network.loopback_ports` entry that is on the sensitive-service list: 22, 25, 111, 135, 139, 445, 631, 1433, 1521, 2375, 2376, 2379, 2380, 3306, 5432, 5672, 5984, 6379, 6443, 7474, 7687, 8086, 8200, 8500, 9042, 9092, 9200, 9300, 10250, 11211, 11434, 15672, 27017.
+- [ ] **POL-PROJ-007**: The system shall reject `network.unknown = "prompt"` in the project layer.
+- [ ] **POL-PROJ-008**: The system shall reject `[env]`, `[warnings]`, `[gating] prompt_timeout` and `[gating] git_hosts` in the project layer.
 
 ## Signed Managed Policy
 
@@ -113,7 +124,7 @@ Terms used throughout:
 - [ ] **POL-MGD-003**: If a configured managed bundle or its signature is missing, or the signature is invalid, then the system shall abort session start.
 - [ ] **POL-MGD-004**: The system shall require a top-level `bundle_version` (u64) in a managed bundle. It shall reject a bundle whose `bundle_version` is lower than the highest version recorded in the state dir for the same public key. After a successful load it shall record the accepted version as the new highest.
 - [ ] **POL-MGD-005**: The system shall reject a managed bundle path located inside `{project}`, inside `{tmp}`, or inside any path the resolved policy grants for writing.
-- [ ] **POL-MGD-006**: The system shall accept only `bundle_version`, `version`, `extends`, `[filesystem]`, `[network]`, `[[credentials]]` and `[[gate]]` at the top level of a managed bundle.
+- [ ] **POL-MGD-006**: The system shall accept only `bundle_version`, `version`, `extends`, `[filesystem]`, `[network]`, `[[credentials]]`, `[[gate]]`, `[gating]` (`git_hosts` and `protected_refs` only), `[guard]` and `[env]` at the top level of a managed bundle.
 
 ## Persisting Policy Writes
 
