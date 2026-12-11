@@ -522,7 +522,8 @@ fn full() -> Features {
 #[test]
 fn det_002_missing_required_feature_aborts() {
     assert!(check(&full(), false).is_ok());
-    let cases: Vec<(Box<dyn Fn(&mut Features)>, &str)> = vec![
+    type Case = (Box<dyn Fn(&mut Features)>, &'static str);
+    let cases: Vec<Case> = vec![
         (Box::new(|f| f.landlock = Err(LandlockMissing::NotCompiled)), "Landlock"),
         (Box::new(|f| f.landlock = Err(LandlockMissing::NotEnabled)), "Landlock"),
         (Box::new(|f| f.seccomp_notify = false), "seccomp user notification"),

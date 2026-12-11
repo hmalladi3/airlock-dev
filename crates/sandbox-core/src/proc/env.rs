@@ -64,7 +64,6 @@ pub unsafe fn scrub_initial_environ() {
                 && end > start
             {
                 unsafe { std::ptr::write_bytes(start as *mut u8, 0, end - start) };
-                return;
             }
         }
     }

@@ -27,26 +27,33 @@ pub const SCOPE_SIGNAL: u64 = 1 << 1;
 /// Every filesystem right the ABI supports.
 // @spec LNX-FS-001
 pub fn handled_fs(abi: u32) -> u64 {
-    let _ = abi;
-    todo!()
+    let mut r = (1u64 << 13) - 1;
+    if abi >= 2 {
+        r |= REFER;
+    }
+    if abi >= 3 {
+        r |= TRUNCATE;
+    }
+    if abi >= 5 {
+        r |= IOCTL_DEV;
+    }
+    r
 }
 
 /// Rights for a `read` grant.
 // @spec LNX-FS-002
 pub fn read_rights() -> u64 {
-    todo!()
+    EXECUTE | READ_FILE | READ_DIR
 }
 
 /// Rights for a `write` grant: everything handled.
 // @spec LNX-FS-002
 pub fn write_rights(abi: u32) -> u64 {
-    let _ = abi;
-    todo!()
+    handled_fs(abi)
 }
 
 /// Scopes enabled at the ABI (signal and abstract-socket scoping from ABI 6).
 // @spec LNX-SC-016
 pub fn scoped(abi: u32) -> u64 {
-    let _ = abi;
-    todo!()
+    if abi >= 6 { SCOPE_ABSTRACT_UNIX_SOCKET | SCOPE_SIGNAL } else { 0 }
 }

@@ -2,7 +2,7 @@
 
 ## In progress
 
-- Batch 2 (LNX, MAC, PROC), Phase 6: implementing `sandbox-core::proc`, `sandbox-macos`, `sandbox-linux` against the Phase 5 tests (all fail at `todo!()` on macOS and on al-k68). Tests run with `airlock-testkit` (custom harness; test binaries double as sandboxed probes). Linux test binaries can't link on the Mac: type-check with `cargo check --target x86_64-unknown-linux-gnu`, run in the VMs
+- Batch 2 (LNX, MAC, PROC), Phase 7 (optimization loop): implementation green on macOS, al-k515 (5.15, Landlock ABI 1) and al-k68 (6.8, ABI 4); three specs left open, listed under "Waiting on the user"
 
 ## Up next
 
@@ -33,10 +33,16 @@
 
 ## Waiting on the user
 
+- **PROC-PERF-001 is unreachable on macOS as worded (decision needed):** release p50 is 103 µs on al-k68 and 92 µs on al-k515 (pass), but 353 µs on macOS. A bare C `fork`+`exec` on the same Mac measures about 290 µs, so the 150 µs budget is below the platform floor. Removing `ttyname_r` already saved about 440 µs. Options: (a) give macOS its own budget (for example 400 µs), (b) reword the spec to measure airlock's added work, excluding `fork`+`exec`, (c) keep the spec and leave it open
+- **LNX-PERF-002 p99 not yet verified:** the test measures mean added latency per connect (300 connects in one sandboxed probe minus the same unsandboxed, median of 5 runs): 30–40 µs on al-k68 and 28 µs on al-k515, against 50 µs. A real p99 needs per-operation timing inside the probe; add it to `airlock-testkit` or reword the spec to a mean. Supervisor optimizations so far: the connect pool moved from `Mutex<mpsc>` to a crossbeam MPMC channel, and the peer check runs only on `EISCONN`. An experiment doing connects inline on the receiver thread saved about 6–8 µs; the pool was kept, because LNX-NOTIF-004 requires it (a slow connect must not block other notifications)
+- **LNX-SELF-002 left open:** the sandbox layer never rewrites the supervisor's argv (tested), but the guarantee is about credentials, which arrive with CRED/CLI (Batch 3/4); mark it there
+
 - Review two implementation-time spec refinements (Batch 2): LNX-SIG-001 lets thread-directed self-signals through with `CONTINUE` (process-directed `pidfd_send_signal` would break `pthread_kill`/Go preemption); MAC-BASE-001 wording (`(version 1)` precedes `(deny default)`, an SBPL requirement)
 - MAC-GAP-001 needs a README security section; REL owns the README. A minimal `README.md` with that section will be added so the test passes; REL expands it later
 
 ## Done
+
+- 2026-12-11: Batch 2 Phase 6: `sandbox-linux` implemented (seccomp assembler, Landlock child setup, listener handover with `SCM_RIGHTS`, notification supervisor with an 8-worker connect pool, pidfd-verified signal mediation for ABI < 6, tracker). Workspace suites green on macOS, al-k515 and al-k68; LNX-PERF-001 23 µs (budget 400), MAC-PERF-001 66 µs (budget 500). Implemented specs marked `[x]`; MAC-ESC-* annotated at `profile::generate`
 
 - 2026-12-10: POL/AUD implementation approved (suffix bases, re-paced AUD-PERF-001 test, 1 ms writer batch window, deferred gate/base grants and preset paths). Follow-ups done: PSL version drift check (`data/psl-version` vs `Cargo.lock`, plus a unit test that every vendored rule is known to the linked `psl`); sealing unparks the writer so exit never waits out the batch window. Suite green on Linux 5.15 and 6.8 (Rust 1.99.0 installed in both Lima VMs)
 

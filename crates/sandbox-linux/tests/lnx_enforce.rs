@@ -437,7 +437,7 @@ mod lnx {
         let hi = 0xdead_beef_0000_0000u64 as i64;
         let script = [
             format!("syscall {} 0", nr(sys::UNSHARE)),
-            format!("socket 2 2 0"),
+            "socket 2 2 0".to_string(),
             format!("syscall {} {} {} 0", nr(sys::SOCKET), 2 | hi, 2 | hi),
             format!("syscall {} 8 0", nr(sys::IO_URING_SETUP)),
             format!("syscall {} 16 1", nr(sys::PTRACE)),
@@ -853,7 +853,7 @@ mod lnx {
             std::thread::sleep(Duration::from_millis(10));
         }
         assert!(t.agent_reaped());
-        assert_eq!(t.agent_status().map(|st| exited(st)), Some(Some(7)));
+        assert_eq!(t.agent_status().map(exited), Some(Some(7)));
         std::thread::sleep(Duration::from_millis(150));
         t.reap();
         let zombies = std::fs::read_dir("/proc")
@@ -922,15 +922,46 @@ mod lnx {
     // @spec LNX-PERF-002
     pub fn perf_002_supervised_loopback_connect_under_50_us() {
         let s = session();
-        let (_l, listed) = listener();
+        let (l, listed) = listener();
+        // Accept and drop, so the backlog never fills.
+        std::thread::spawn(move || {
+            for c in l.incoming() {
+                drop(c);
+            }
+        });
         let mut spec = s.spec();
         spec.loopback_ports.push(listed);
-        let ops: Vec<String> = (0..300).map(|_| format!("socket 2 1 0; connect 127.0.0.1:{listed}")).collect();
-        let t0 = Instant::now();
-        let (_st, r) = s.run(&spec, &ops.join("; "));
-        let el = t0.elapsed();
-        assert!(r.iter().all(|l| l.starts_with("ok")));
-        eprintln!("300 supervised connects in {el:?}");
+        const N: u32 = 300;
+        let ops: Vec<String> = (0..N).map(|_| format!("socket 2 1 0; connect 127.0.0.1:{listed}")).collect();
+        let script = ops.join("; ");
+        // The same script unsandboxed, to subtract process start-up and the connects themselves.
+        let plain = || {
+            let out = s.scratch.join(format!("out-{}", unique()));
+            let argv = probe_argv(&script);
+            let env = vec![c("AIRLOCK_PROBE=1"), c(format!("AIRLOCK_PROBE_OUT={}", out.display()))];
+            let cmd = Command { program: argv[0].clone(), argv, env, cwd: None };
+            let t0 = Instant::now();
+            let sp = spawn(&cmd, SpawnOptions::default(), &mut sandbox_core::proc::spawn::NoSandbox).unwrap();
+            wait(sp.pid);
+            t0.elapsed()
+        };
+        let sandboxed = || {
+            let t0 = Instant::now();
+            let (_st, r) = s.run(&spec, &script);
+            let el = t0.elapsed();
+            assert!(r.iter().all(|l| l.starts_with("ok")), "{r:?}");
+            el
+        };
+        let mut added = vec![];
+        for _ in 0..5 {
+            let (a, b) = (sandboxed(), plain());
+            added.push(a.saturating_sub(b) / N);
+        }
+        added.sort();
+        let med = added[added.len() / 2];
+        eprintln!("supervision adds {med:?} per loopback connect (median of 5 runs of {N})");
+        // A mean over many connects; the p99 form needs per-operation timing in the probe.
+        assert!(med <= Duration::from_micros(50), "{med:?}");
     }
 
     pub fn trials() -> Vec<Trial> {

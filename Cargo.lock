@@ -770,6 +770,7 @@ name = "sandbox-linux"
 version = "0.1.0"
 dependencies = [
  "airlock-testkit",
+ "crossbeam-channel",
  "libc",
  "sandbox-core",
  "serde_json",

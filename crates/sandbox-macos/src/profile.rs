@@ -156,6 +156,7 @@ fn subpaths<'a>(paths: impl IntoIterator<Item = &'a Path>) -> String {
 /// Generate the profile.
 // @spec MAC-BASE-001, MAC-BASE-002, MAC-BASE-003, MAC-BASE-004, MAC-BASE-005, MAC-BASE-006, MAC-BASE-007, MAC-BASE-008, MAC-BASE-009, MAC-BASE-010, MAC-BASE-011, MAC-BASE-012
 // @spec MAC-FS-001, MAC-FS-002, MAC-FS-003, MAC-FS-004, MAC-FS-005, MAC-FS-006, MAC-NET-001, MAC-NET-002, MAC-NET-003, MAC-NET-004, MAC-NET-005, MAC-SLOT-005
+// @spec MAC-ESC-001, MAC-ESC-002, MAC-ESC-003, MAC-ESC-004, MAC-ESC-005
 pub fn generate(spec: &SandboxSpec, slot: &SlotValues, host: &Host) -> Profile {
     let mut skipped = vec![];
     let mut present = |paths: &[PathBuf]| -> Vec<PathBuf> {

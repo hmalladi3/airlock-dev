@@ -184,9 +184,271 @@ pub struct FilterOptions {
     pub notify: bool,
 }
 
+// --- a small forward-only assembler -----------------------------------------------------------
+
+#[derive(Clone, Copy)]
+enum Tgt {
+    Next,
+    L(usize),
+}
+
+enum Ins {
+    Stmt(u16, u32),
+    Jmp(u16, u32, Tgt, Tgt),
+    Label(usize),
+}
+
+const LD_ABS: u16 = 0x20;
+const RET_K: u16 = 0x06;
+const AND_K: u16 = 0x54;
+const JEQ_K: u16 = 0x15;
+const JSET_K: u16 = 0x45;
+
+/// Offsets into `struct seccomp_data`. Both supported architectures are little-endian, so an
+/// argument's low 32 bits are its first word (LNX-SC-002).
+const OFF_NR: u32 = 0;
+const OFF_ARCH: u32 = 4;
+const fn arg(i: u32) -> u32 {
+    16 + 8 * i
+}
+
+const EPERM: u32 = 1;
+const ENOSYS: u32 = 38;
+const AF_UNIX: u32 = 1;
+const AF_INET: u32 = 2;
+const AF_INET6: u32 = 10;
+const AF_NETLINK: u32 = 16;
+const SOCK_STREAM: u32 = 1;
+const SOCK_SEQPACKET: u32 = 5;
+const SOCK_FLAGS: u32 = 0o4000 | 0o2000000; // SOCK_NONBLOCK | SOCK_CLOEXEC
+const IPPROTO_TCP: u32 = 6;
+const NETLINK_ROUTE: u32 = 0;
+
+struct Asm {
+    ins: Vec<Ins>,
+    labels: usize,
+}
+
+impl Asm {
+    fn label(&mut self) -> usize {
+        self.labels += 1;
+        self.labels
+    }
+    fn place(&mut self, l: usize) {
+        self.ins.push(Ins::Label(l));
+    }
+    fn ld(&mut self, off: u32) {
+        self.ins.push(Ins::Stmt(LD_ABS, off));
+    }
+    fn and(&mut self, k: u32) {
+        self.ins.push(Ins::Stmt(AND_K, k));
+    }
+    fn ret(&mut self, k: u32) {
+        self.ins.push(Ins::Stmt(RET_K, k));
+    }
+    fn jeq(&mut self, k: u32, t: Tgt, f: Tgt) {
+        self.ins.push(Ins::Jmp(JEQ_K, k, t, f));
+    }
+    fn jset(&mut self, k: u32, t: Tgt, f: Tgt) {
+        self.ins.push(Ins::Jmp(JSET_K, k, t, f));
+    }
+    fn finish(self) -> Vec<SockFilter> {
+        let mut pos = std::collections::HashMap::new();
+        let mut n = 0usize;
+        for i in &self.ins {
+            match i {
+                Ins::Label(l) => {
+                    pos.insert(*l, n);
+                }
+                _ => n += 1,
+            }
+        }
+        let mut out = Vec::with_capacity(n);
+        for i in &self.ins {
+            let here = out.len();
+            let off = |t: Tgt| -> u8 {
+                match t {
+                    Tgt::Next => 0,
+                    Tgt::L(l) => {
+                        let d = pos[&l] - here - 1;
+                        u8::try_from(d).expect("BPF jump out of range")
+                    }
+                }
+            };
+            match i {
+                Ins::Label(_) => {}
+                Ins::Stmt(code, k) => out.push(SockFilter { code: *code, jt: 0, jf: 0, k: *k }),
+                Ins::Jmp(code, k, t, f) => out.push(SockFilter { code: *code, jt: off(*t), jf: off(*f), k: *k }),
+            }
+        }
+        out
+    }
+}
+
 /// Build the filter program.
 // @spec LNX-SC-001, LNX-SC-002, LNX-SC-003, LNX-SC-004, LNX-SC-005, LNX-SC-006, LNX-SC-007, LNX-SC-008, LNX-SC-009, LNX-SC-010, LNX-SC-011, LNX-SC-012, LNX-SC-013, LNX-SC-014
 pub fn build(opts: &FilterOptions) -> Vec<SockFilter> {
-    let _ = opts;
-    todo!()
+    let arch = opts.arch;
+    let deny = RET_ERRNO | EPERM;
+    let trap = if opts.notify { RET_USER_NOTIF } else { RET_ALLOW };
+    let mut a = Asm { ins: vec![], labels: 0 };
+
+    // Architecture (LNX-SC-001).
+    a.ld(OFF_ARCH);
+    let arch_ok = a.label();
+    a.jeq(arch.audit(), Tgt::L(arch_ok), Tgt::Next);
+    a.ret(RET_KILL_PROCESS);
+    a.place(arch_ok);
+    a.ld(OFF_NR);
+    if arch == Arch::X86_64 {
+        let native = a.label();
+        a.jset(X32_SYSCALL_BIT, Tgt::Next, Tgt::L(native));
+        a.ret(deny);
+        a.place(native);
+    }
+
+    // Each rule: `jeq nr` into a block that always returns; A still holds nr otherwise.
+    let rule = |a: &mut Asm, nr: Nr, block: &dyn Fn(&mut Asm)| {
+        let Some(n) = nr.on(arch) else { return };
+        let skip = a.label();
+        a.jeq(n, Tgt::Next, Tgt::L(skip));
+        block(a);
+        a.place(skip);
+    };
+    let ret = |k: u32| move |a: &mut Asm| a.ret(k);
+    // Deny when the low 32 bits of `arg` have any bit of `mask`.
+    let deny_if_set = |i: u32, mask: u32| {
+        move |a: &mut Asm| {
+            a.ld(arg(i));
+            let ok = a.label();
+            a.jset(mask, Tgt::Next, Tgt::L(ok));
+            a.ret(deny);
+            a.place(ok);
+            a.ret(RET_ALLOW);
+        }
+    };
+    // Allow only when `arg` is 0.
+    let only_zero = |i: u32| {
+        move |a: &mut Asm| {
+            a.ld(arg(i));
+            let ok = a.label();
+            a.jeq(0, Tgt::L(ok), Tgt::Next);
+            a.ret(deny);
+            a.place(ok);
+            a.ret(RET_ALLOW);
+        }
+    };
+    // Deny when `arg` equals any of `vals`.
+    let deny_eq = |i: u32, vals: Vec<u32>| {
+        move |a: &mut Asm| {
+            a.ld(arg(i));
+            let bad = a.label();
+            for v in &vals {
+                a.jeq(*v, Tgt::L(bad), Tgt::Next);
+            }
+            a.ret(RET_ALLOW);
+            a.place(bad);
+            a.ret(deny);
+        }
+    };
+
+    // LNX-SC-005, LNX-SC-007.
+    for nr in DENIED {
+        rule(&mut a, *nr, &ret(deny));
+    }
+    for nr in [sys::CLONE3, sys::PIDFD_OPEN, sys::PIDFD_SEND_SIGNAL, sys::PIDFD_GETFD] {
+        rule(&mut a, nr, &ret(RET_ERRNO | ENOSYS));
+    }
+
+    // LNX-SC-003.
+    rule(&mut a, sys::SOCKET, &|a: &mut Asm| {
+        let (unix, inet, nl, no, yes) = (a.label(), a.label(), a.label(), a.label(), a.label());
+        a.ld(arg(0));
+        a.jeq(AF_UNIX, Tgt::L(unix), Tgt::Next);
+        a.jeq(AF_INET, Tgt::L(inet), Tgt::Next);
+        a.jeq(AF_INET6, Tgt::L(inet), Tgt::Next);
+        a.jeq(AF_NETLINK, Tgt::L(nl), Tgt::L(no));
+        a.place(unix);
+        a.ld(arg(1));
+        a.and(!SOCK_FLAGS);
+        a.jeq(SOCK_STREAM, Tgt::L(yes), Tgt::Next);
+        a.jeq(SOCK_SEQPACKET, Tgt::L(yes), Tgt::L(no));
+        a.place(inet);
+        a.ld(arg(1));
+        a.and(!SOCK_FLAGS);
+        a.jeq(SOCK_STREAM, Tgt::Next, Tgt::L(no));
+        a.ld(arg(2));
+        a.jeq(0, Tgt::L(yes), Tgt::Next);
+        a.jeq(IPPROTO_TCP, Tgt::L(yes), Tgt::L(no));
+        a.place(nl);
+        a.ld(arg(2));
+        a.jeq(NETLINK_ROUTE, Tgt::L(yes), Tgt::L(no));
+        a.place(no);
+        a.ret(deny);
+        a.place(yes);
+        a.ret(RET_ALLOW);
+    });
+
+    // LNX-SC-004.
+    rule(&mut a, sys::SENDTO, &deny_if_set(3, MSG_FASTOPEN));
+    rule(&mut a, sys::SENDMSG, &deny_if_set(2, MSG_FASTOPEN));
+    rule(&mut a, sys::SENDMMSG, &deny_if_set(3, MSG_FASTOPEN));
+    // LNX-SC-006: clone's flags are the first argument on both architectures.
+    rule(&mut a, sys::CLONE, &deny_if_set(0, CLONE_NEW_MASK));
+    // LNX-SC-008.
+    rule(&mut a, sys::SECCOMP, &|a: &mut Asm| {
+        let ok = a.label();
+        a.ld(arg(0));
+        a.jeq(SECCOMP_SET_MODE_FILTER, Tgt::Next, Tgt::L(ok));
+        a.ld(arg(1));
+        a.jset(SECCOMP_FILTER_FLAG_NEW_LISTENER, Tgt::Next, Tgt::L(ok));
+        a.ret(deny);
+        a.place(ok);
+        a.ret(RET_ALLOW);
+    });
+    // LNX-SC-009.
+    rule(&mut a, sys::TRUNCATE, &ret(deny));
+    // LNX-SC-010: below ABI 3 Landlock can't mediate truncation on open. `creat` always opens
+    // write-only, so Landlock checks it.
+    if opts.landlock_abi < 3 {
+        let rdonly_trunc = |i: u32| {
+            move |a: &mut Asm| {
+                let ok = a.label();
+                a.ld(arg(i));
+                a.and(O_TRUNC | O_ACCMODE);
+                a.jeq(O_TRUNC, Tgt::Next, Tgt::L(ok));
+                a.ret(deny);
+                a.place(ok);
+                a.ret(RET_ALLOW);
+            }
+        };
+        rule(&mut a, sys::OPEN, &rdonly_trunc(1));
+        rule(&mut a, sys::OPENAT, &rdonly_trunc(2));
+        rule(&mut a, sys::OPENAT2, &ret(RET_ERRNO | ENOSYS));
+    }
+    // LNX-SC-011, LNX-SC-012.
+    let mut ioctls = vec![TIOCSTI, TIOCLINUX];
+    if opts.landlock_abi < 6 {
+        ioctls.extend([FIOSETOWN, SIOCSPGRP]);
+        rule(&mut a, sys::FCNTL, &deny_eq(1, vec![F_SETOWN, F_SETOWN_EX]));
+    }
+    rule(&mut a, sys::IOCTL, &deny_eq(1, ioctls));
+    // LNX-SC-013.
+    for nr in [sys::PRLIMIT64, sys::SCHED_SETAFFINITY, sys::SCHED_SETSCHEDULER, sys::SCHED_SETPARAM, sys::SCHED_SETATTR] {
+        rule(&mut a, nr, &only_zero(0));
+    }
+    for nr in [sys::SETPRIORITY, sys::IOPRIO_SET] {
+        rule(&mut a, nr, &only_zero(1));
+    }
+    // LNX-SC-014.
+    for nr in [sys::CONNECT, sys::BIND, sys::LISTEN] {
+        rule(&mut a, nr, &ret(trap));
+    }
+    if opts.landlock_abi < 6 {
+        for nr in [sys::KILL, sys::TKILL, sys::TGKILL, sys::RT_SIGQUEUEINFO, sys::RT_TGSIGQUEUEINFO] {
+            rule(&mut a, nr, &ret(trap));
+        }
+    }
+    a.ret(RET_ALLOW);
+    a.finish()
 }

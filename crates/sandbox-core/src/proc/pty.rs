@@ -219,6 +219,7 @@ impl Relay {
     }
 
     /// Wait up to `timeout` and move whatever data is ready in both directions.
+    // @spec PROC-PTY-004
     pub fn pump(&mut self, timeout: Duration) -> io::Result<RelayEvent> {
         if self.hung_up {
             return Ok(RelayEvent::Hangup);
