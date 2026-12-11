@@ -187,6 +187,12 @@ fn termios(fd: RawFd) -> libc::termios {
     t
 }
 
+/// Local modes without `PENDIN`, which BSD kernels set on their own when canonical mode is
+/// re-entered (it marks input to reprocess, and is not part of the saved settings).
+fn lflag(fd: RawFd) -> libc::tcflag_t {
+    termios(fd).c_lflag & !libc::PENDIN
+}
+
 fn is_raw(t: &libc::termios) -> bool {
     t.c_lflag & (libc::ICANON | libc::ECHO | libc::ISIG) == 0
 }
@@ -384,8 +390,11 @@ fn spawn_004_child_gets_empty_mask_and_default_dispositions() {
         if exited(code) != Some(0) {
             return 10;
         }
-        // The probe is a Rust program, and the Rust runtime ignores SIGPIPE before main.
-        let ign: Vec<&str> = ok_value(&lines[1]).split(',').filter(|s| !s.is_empty() && *s != "13").collect();
+        // The probe is a Rust program: before main the runtime ignores SIGPIPE and installs
+        // stack-overflow handlers for SIGSEGV and SIGBUS.
+        let runtime = [libc::SIGPIPE, libc::SIGSEGV, libc::SIGBUS].map(|s| s.to_string());
+        let ign: Vec<&str> =
+            ok_value(&lines[1]).split(',').filter(|s| !s.is_empty() && !runtime.iter().any(|r| r == s)).collect();
         if !ok_value(&lines[0]).is_empty() {
             eprintln!("blocked in agent: {}", lines[0]);
             return 1;
@@ -642,7 +651,8 @@ fn pty_001_relays_both_directions_and_window_size() {
     .unwrap();
     let _g = TerminalGuard::enter_raw(dev.slave.as_raw_fd()).unwrap();
     let mut relay = Relay::new(dev.slave.as_raw_fd(), dev.slave.as_raw_fd(), pty.master);
-    write_all(dev.master.as_raw_fd(), b"hello");
+    // The agent's pty starts in the developer's (cooked) mode: input is delivered per line.
+    write_all(dev.master.as_raw_fd(), b"hello\n");
     let end = Instant::now() + Duration::from_secs(3);
     let mut seen = vec![];
     while Instant::now() < end && !contains(&seen, b"AGENT-OUT") {
@@ -757,13 +767,22 @@ fn pty_003_pause_buffer_capped_at_1_mib_and_stops_reading() {
     pump_for(&mut a.relay, Duration::from_millis(500));
     assert!(a.relay.buffered() <= PAUSE_BUFFER, "buffered {}", a.relay.buffered());
     assert!(!done.load(Ordering::SeqCst), "the agent's writes must block while the buffer is full");
+    // The developer's terminal drains concurrently, as a real terminal does.
+    let dm = a.dev.master.as_raw_fd();
+    let reader = std::thread::spawn(move || {
+        let mut got = 0;
+        let end = Instant::now() + Duration::from_secs(10);
+        while got < total && Instant::now() < end {
+            got += read_for(dm, Duration::from_millis(20)).len();
+        }
+        got
+    });
     a.relay.resume().unwrap();
-    let mut got = 0;
     let end = Instant::now() + Duration::from_secs(10);
-    while got < total && Instant::now() < end {
+    while !reader.is_finished() && Instant::now() < end {
         a.relay.pump(Duration::from_millis(5)).unwrap();
-        got += read_for(a.dev.master.as_raw_fd(), Duration::from_millis(2)).len();
     }
+    let got = reader.join().unwrap();
     t.join().unwrap();
     assert_eq!(got, total, "every byte is delivered after resume");
 }
@@ -772,6 +791,13 @@ fn pty_003_pause_buffer_capped_at_1_mib_and_stops_reading() {
 fn pty_004_master_eof_is_hangup() {
     let mut a = fake_agent();
     write_all(a.slave.as_raw_fd(), b"last words");
+    // macOS discards unread pty output when the last slave descriptor closes: relay it first.
+    let mut seen = vec![];
+    let end = Instant::now() + Duration::from_secs(2);
+    while Instant::now() < end && !contains(&seen, b"last words") {
+        a.relay.pump(Duration::from_millis(20)).unwrap();
+        seen.extend(read_for(a.dev.master.as_raw_fd(), Duration::from_millis(5)));
+    }
     drop(a.slave);
     let end = Instant::now() + Duration::from_secs(2);
     let mut ev = RelayEvent::Progress;
@@ -779,7 +805,7 @@ fn pty_004_master_eof_is_hangup() {
         ev = a.relay.pump(Duration::from_millis(20)).expect("EIO on the master must not be an error");
     }
     assert_eq!(ev, RelayEvent::Hangup);
-    assert!(contains(&read_for(a.dev.master.as_raw_fd(), Duration::from_millis(50)), b"last words"));
+    assert!(contains(&seen, b"last words"));
 }
 
 // @spec PROC-PTY-005
@@ -811,20 +837,20 @@ fn pty_006_terminal_restored_on_drop_panic_and_signal_path() {
         let _g = TerminalGuard::enter_raw(fd).unwrap();
         assert!(is_raw(&termios(fd)));
     }
-    assert_eq!(termios(fd).c_lflag, before.c_lflag, "restored on drop");
+    assert_eq!(lflag(fd), before.c_lflag & !libc::PENDIN, "restored on drop");
 
     let r = std::panic::catch_unwind(|| {
         let _g = TerminalGuard::enter_raw(fd).unwrap();
         panic!("boom");
     });
     assert!(r.is_err());
-    assert_eq!(termios(fd).c_lflag, before.c_lflag, "restored on panic");
+    assert_eq!(lflag(fd), before.c_lflag & !libc::PENDIN, "restored on panic");
 
     let g = TerminalGuard::enter_raw(fd).unwrap();
     std::mem::forget(g);
     // The shutdown-signal paths call this; it must work without the guard.
     restore_terminal_now();
-    assert_eq!(termios(fd).c_lflag, before.c_lflag, "restored from the signal path");
+    assert_eq!(lflag(fd), before.c_lflag & !libc::PENDIN, "restored from the signal path");
 }
 
 // @spec PROC-PTY-007
@@ -854,7 +880,7 @@ fn pty_007_suspend_restores_forwards_and_stops() {
     let mut st = 0;
     assert_eq!(unsafe { libc::waitpid(pid, &mut st, libc::WUNTRACED) }, pid);
     assert!(libc::WIFSTOPPED(st), "airlock must stop itself");
-    assert_eq!(termios(fd).c_lflag, before.c_lflag, "the terminal is restored while stopped");
+    assert_eq!(lflag(fd), before.c_lflag & !libc::PENDIN, "the terminal is restored while stopped");
     unsafe { libc::kill(pid, libc::SIGCONT) };
     assert_eq!(exited(wait(pid)), Some(0));
     let got = String::from_utf8(read_for(r.as_raw_fd(), Duration::from_secs(1))).unwrap();

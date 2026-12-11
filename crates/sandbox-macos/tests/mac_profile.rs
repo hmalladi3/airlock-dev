@@ -14,7 +14,7 @@ fn host() -> Host {
 }
 
 fn slot() -> SlotValues {
-    SlotValues { proxy_port: 51234, tmp_dir: "/Users/u/.local/state/airlock/slots/3/tmp".into(), marker: "/.airlock-slot-501-3-abcd".into() }
+    SlotValues { proxy_port: 51234, tmp_dir: "/Users/u/.local/state/airlock/slots/3/tmp".into(), marker: "/Users/u/.local/state/airlock/slots/3/marker-abcd".into() }
 }
 
 /// A spec whose grant paths exist (POL already removed missing ones; generation re-checks).
@@ -380,7 +380,7 @@ fn slot_005_profile_is_deterministic() {
     assert_eq!(a, b);
     // Nothing per-session: pid, time or a session id never appear.
     let pid = std::process::id().to_string();
-    assert!(!a.text.contains(&format!("{pid}")) || slot().tmp_dir.to_str().unwrap().contains(&pid));
+    assert!(!a.text.contains(&pid) || slot().tmp_dir.to_str().unwrap().contains(&pid));
     // The marker read rule identifies the slot's sandbox.
     assert!(a.text.contains(&format!("(literal {})", q(&slot().marker))));
 }

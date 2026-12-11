@@ -90,8 +90,7 @@ mod mac {
             MacSandbox::new(prep, backend)
         }
         fn out(&self) -> PathBuf {
-            let p = self.scratch.join(format!("out-{}", rand_suffix()));
-            p
+            self.scratch.join(format!("out-{}", rand_suffix()))
         }
         /// Run `script` sandboxed under `spec`; returns (status, results).
         fn run(&self, spec: &SandboxSpec, script: &str) -> (i32, Vec<String>) {
@@ -673,7 +672,7 @@ mod mac {
             &mut NoHooks,
             ShutdownConfig { grace: Duration::from_millis(200), max_rounds: 50, poll: Duration::from_millis(10) },
         );
-        let escaped_alive = wait_until(Duration::from_secs(2), || !alive(escaped)) == false;
+        let escaped_alive = !wait_until(Duration::from_secs(2), || !alive(escaped));
         let dev_alive = dev.try_wait().unwrap().is_none();
         let _ = dev.kill();
         let _ = dev.wait();

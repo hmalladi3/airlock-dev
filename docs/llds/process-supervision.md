@@ -120,7 +120,7 @@ The agent can't signal airlock (LNX signal isolation; MAC `same-sandbox`).
   - Registration failing with `ESRCH` is treated as an exit.
   - `NOTE_FORK` bursts are coalesced into one enumeration per loop iteration, so a fork storm (`cargo build`, `rustc`) doesn't cost one scan per fork.
 - **Listener ledger.** `proc_pidinfo(PROC_PIDLISTFDS)` + `proc_pidfdinfo(PROC_PIDFDSOCKETINFO)` (`SOCKINFO_TCP`, `TSI_S_LISTEN`, `insi_lport` in network byte order) are sampled on `NOTE_FORK`/`NOTE_EXEC` and on a 1 s timer. Each sample records the port, the pid and the process start time.
-- **Slot marker identification.** A process is **positively identified** as belonging to this slot's sandbox when `sandbox_check(pid, "file-read-data", SANDBOX_FILTER_PATH, <slot marker>) == 0`, and it is same-uid with a start time after the session began.
+- **Slot marker identification.** A process is **positively identified** as belonging to this slot's sandbox when `sandbox_check(pid, "file-read-data", SANDBOX_FILTER_PATH, <slot marker>) == 0` while the same check on the slot control file is denied, and it is same-uid with a start time after the session began.
 - **Supervisor death.** There's no `PDEATHSIG` on macOS, so the agent and its tree survive. They are network-dead, because the proxy is gone and the next session in that slot uses a different token. **Documented for v1** (D9).
 
 ## Session Shutdown

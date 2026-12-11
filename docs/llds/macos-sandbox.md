@@ -42,7 +42,7 @@ Compiling costs about 5 ms and profiles can't be layered. The budget can only be
   - a lock file `<state dir>/slots/<k>.lock`, held with `flock` for the session's lifetime;
   - a **stable proxy port**, chosen randomly in 49152–65535 when the slot is first used and persisted in `<state dir>/slots/ports.toml`;
   - a **stable temp dir** `<state dir>/slots/<k>/tmp`, emptied at session start without following symlinks;
-  - a **slot marker path** `/.airlock-slot-<uid>-<k>-<install-nonce>`. It never exists. Its read rule lets `sandbox_check` identify processes in this slot's sandbox (PROC).
+  - a **slot marker file** `<state>/slots/<k>/marker-<install-nonce>`, created when the slot is claimed. Its read rule lets `sandbox_check` identify processes in this slot's sandbox (PROC). It must exist: `sandbox_check` reports every path that doesn't exist as denied, whatever the profile says. A sibling `<state>/slots/control` file, which no profile grants, guards against sandboxes that allow reading everything.
 - **Claiming a slot.** A session takes the lowest-numbered slot whose lock it can acquire **and** whose proxy port it can bind. If no slot qualifies, the session falls back to an ephemeral port, a per-session temp dir and an uncached compile (about 5 ms), and records a warning.
 - **The cache.** `<state dir>/sbcache/<policy_hash>-<k>-<os_build>.sb.bin` holds the bytecode, alongside a SHA-256 of it. The state dir is a protected path (POL-PROT-002) and is integrity-checked (POL-LOC-005).
   - If the hash doesn't match, or the cached bytecode fails to apply, airlock recompiles and replaces the entry.
@@ -70,7 +70,7 @@ All paths are POL canonical forms, for example `/private/tmp`, not `/tmp`. Every
 | `file-ioctl` | allow on `/dev/tty`, `/dev/ttys*`, `/dev/ptmx`, `/dev/null` | `tcsetattr`, `TIOCGWINSZ` on already-open fds. Opening other terminals is still denied, because `ttys*` gets no `file-read-data` or `file-write-data`. |
 | `pseudo-tty` | deny (see LNX Open Question 1) | New ptys inside the session are unsupported in v1. |
 | `system-socket` | allow | Required before any `socket()` call. |
-| `sysctl-read` | allow listed names only: `hw.ncpu`, `hw.activecpu`, `hw.physicalcpu`, `hw.logicalcpu`, `hw.memsize`, `hw.pagesize`, `hw.cachelinesize`, the `hw.optional.*` prefix, `hw.perflevel*` prefix, `machdep.cpu.*` prefix, `kern.osversion`, `kern.osrelease`, `kern.ostype`, `kern.osproductversion`, `kern.argmax`, `kern.hostname`, `kern.boottime`, `kern.maxfilesperproc`, `sysctl.proc_translated`, `vm.footprint_suppressed_changed` (final list validated by REL) | CPU and OS detection (Rust, Go, Node). |
+| `sysctl-read` | allow listed names only: `hw.ncpu`, `hw.activecpu`, `hw.physicalcpu`, `hw.logicalcpu`, `hw.memsize`, `hw.pagesize`, `hw.cachelinesize`, the `hw.optional.*` prefix, `hw.perflevel*` prefix, `machdep.cpu.*` prefix, `kern.osversion`, `kern.osrelease`, `kern.ostype`, `kern.osproductversion`, `kern.argmax`, `kern.hostname`, `kern.boottime`, `kern.maxfilesperproc`, `sysctl.proc_translated`, `vm.footprint_suppressed_changed`, and three names libSystem reads at every process start: `hw.pagesize_compat` (without it the page size reads as 0 and the Rust runtime aborts), `kern.osvariant_status`, `machdep.ptrauth_enabled` (final list validated by REL) | CPU and OS detection (Rust, Go, Node). |
 | `user-preference-read` | allow | Library defaults. |
 | `user-preference-write` | **deny** (explicit) | Verified: blocks persistence through foreign preference domains. |
 | `ipc-posix-sem*` | allow | Python `multiprocessing` locks. |
@@ -84,6 +84,7 @@ All paths are POL canonical forms, for example `/private/tmp`, not `/tmp`. Every
   - `write` → `file-read*`, `file-write*` and `process-exec*`
 - **Paths missing at session start are skipped**, matching LNX. A grant on a path that doesn't exist yet is inert for the whole session on both OSes. Without this rule, Seatbelt would honor it once the path appeared, and Linux would not.
 - **Base read grants:**
+  - the root directory itself (`(literal "/")`, not the tree): dyld opens it while starting every process
   - `/usr`, `/bin`, `/sbin`, `/System`, `/Library/Apple`
   - `/private/etc` entries (`hosts`, `passwd`, `group`, `localtime`, `ssl`, `resolv.conf`, `services`, `protocols`)
   - `/private/var/db/timezone`, the dyld shared-cache paths
@@ -91,7 +92,7 @@ All paths are POL canonical forms, for example `/private/tmp`, not `/tmp`. Every
   - **Command Line Tools and Xcode:** `/Library/Developer/CommandLineTools`, `/Applications/Xcode.app` (if present), `/private/var/db/xcode_select_link`. Without these, the `/usr/bin/git`, `cc`, `clang` and `python3` shims fail.
 - **Base write grants:** `/dev/null`, `/dev/zero`, `/dev/random`, `/dev/urandom`, `/dev/tty`, and the slot temp dir (`TMPDIR`). Also the per-user Darwin temp and cache dirs (`confstr(_CS_DARWIN_USER_TEMP_DIR)` and `_CS_DARWIN_USER_CACHE_DIR`), redirected per slot by setting `TMPDIR` and documented. If redirecting isn't possible, these grants are an open item for the REL matrix.
 - **Explicit trailing denies** for protected paths (`file-read*`, `file-write*`) and persistence paths (`file-write*`, `file-link`). These are redundant with POL's nesting rules on purpose, as defense in depth, and they win because they come last.
-- **No-log denies.** `(with no-log)` on known-noisy denials (`/private/var/folders` probes, Spotlight metadata, preference probes) keeps `sandboxd`/`logd` cost out of hot paths.
+- **No-log denies.** `(with no-log)` on known-noisy denials (`/private/var/folders` probes, Spotlight metadata, preference probes, and libSystem's startup probes: `/dev/dtracehelper`, `kern.bootargs`, `security.mac.lockdown_mode_state`, `hw.ephemeral_storage`) keeps `sandboxd`/`logd` cost out of hot paths.
 
 ### Network
 

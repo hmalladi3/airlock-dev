@@ -5,7 +5,7 @@
 Terms used throughout:
 - **Interactive**: stdin is a terminal, stdout is a terminal, airlock is in the terminal's foreground process group at start, and `--non-interactive` is not set (CLI-INT-001).
 - **Session descendant**: the agent or any process whose parent chain leads to the agent.
-- **Slot-marked** (macOS): `sandbox_check` reports that the process's sandbox allows reading the session slot's marker path.
+- **Slot-marked** (macOS): `sandbox_check` reports that the process's sandbox allows reading the session slot's marker file and denies reading the slot control file.
 
 ## Spawn
 

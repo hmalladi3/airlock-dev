@@ -1,7 +1,8 @@
 //! SBPL profile generation (MAC-BASE, MAC-FS, MAC-NET). Pure: the same inputs always produce
 //! the same text (MAC-SLOT-005).
 
-use std::path::PathBuf;
+use std::fmt::Write as _;
+use std::path::{Path, PathBuf};
 
 use sandbox_core::spec::SandboxSpec;
 
@@ -24,6 +25,10 @@ pub const SYSCTL_NAMES: &[&str] = &[
     "kern.maxfilesperproc",
     "sysctl.proc_translated",
     "vm.footprint_suppressed_changed",
+    // libSystem reads these at every process start.
+    "hw.pagesize_compat",
+    "kern.osvariant_status",
+    "machdep.ptrauth_enabled",
 ];
 
 /// The MAC base sysctl list: prefixes.
@@ -57,6 +62,34 @@ pub const SETUID_DENY: &[&str] = &[
     "/usr/bin/crontab",
 ];
 
+/// Where the dyld shared cache lives across supported macOS versions.
+pub const DYLD_CACHE_CANDIDATES: &[&str] = &[
+    "/System/Volumes/Preboot/Cryptexes/OS/System/Library/dyld",
+    "/System/Cryptexes/OS/System/Library/dyld",
+    "/private/var/db/dyld",
+];
+
+const XCODE: &str = "/Applications/Xcode.app";
+
+/// Base read grants that are directory trees (MAC-FS-003).
+const BASE_READ_TREES: &[&str] = &[
+    "/usr",
+    "/bin",
+    "/sbin",
+    "/System",
+    "/Library/Apple",
+    "/private/var/db/timezone",
+    "/Library/Developer/CommandLineTools",
+];
+
+/// Base read grants under `/private/etc` (MAC-FS-003).
+const BASE_ETC: &[&str] = &["hosts", "passwd", "group", "localtime", "ssl", "resolv.conf", "services", "protocols"];
+
+/// Base write grants on devices (MAC-FS-004).
+const BASE_DEV_WRITE: &[&str] = &["/dev/null", "/dev/zero", "/dev/random", "/dev/urandom", "/dev/tty"];
+
+const MDNS: &str = "/private/var/run/mDNSResponder";
+
 /// Host facts the base grants depend on. Fixed per machine, never per session.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Host {
@@ -70,7 +103,9 @@ pub struct Host {
 impl Host {
     /// Detect the current host.
     pub fn detect() -> Host {
-        todo!()
+        let homebrew = if cfg!(target_arch = "aarch64") { "/opt/homebrew" } else { "/usr/local" };
+        let dyld_cache_dirs = DYLD_CACHE_CANDIDATES.iter().map(PathBuf::from).filter(|p| p.is_dir()).collect();
+        Host { homebrew: homebrew.into(), xcode_present: Path::new(XCODE).is_dir(), dyld_cache_dirs }
     }
 }
 
@@ -91,14 +126,160 @@ pub struct Profile {
 
 /// Escape `s` as an SBPL string literal, including the quotes.
 pub fn sbpl_string(s: &str) -> String {
-    let _ = s;
-    todo!()
+    let mut out = String::with_capacity(s.len() + 2);
+    out.push('"');
+    for c in s.chars() {
+        match c {
+            '"' => out.push_str("\\\""),
+            '\\' => out.push_str("\\\\"),
+            '\n' => out.push_str("\\n"),
+            '\r' => out.push_str("\\r"),
+            '\t' => out.push_str("\\t"),
+            c if (c as u32) < 0x20 || c == '\u{7f}' => {
+                let _ = write!(out, "\\x{:02x}", c as u32);
+            }
+            c => out.push(c),
+        }
+    }
+    out.push('"');
+    out
+}
+
+fn ps(p: &Path) -> String {
+    sbpl_string(&p.to_string_lossy())
+}
+
+fn subpaths<'a>(paths: impl IntoIterator<Item = &'a Path>) -> String {
+    paths.into_iter().map(|p| format!(" (subpath {})", ps(p))).collect()
 }
 
 /// Generate the profile.
 // @spec MAC-BASE-001, MAC-BASE-002, MAC-BASE-003, MAC-BASE-004, MAC-BASE-005, MAC-BASE-006, MAC-BASE-007, MAC-BASE-008, MAC-BASE-009, MAC-BASE-010, MAC-BASE-011, MAC-BASE-012
 // @spec MAC-FS-001, MAC-FS-002, MAC-FS-003, MAC-FS-004, MAC-FS-005, MAC-FS-006, MAC-NET-001, MAC-NET-002, MAC-NET-003, MAC-NET-004, MAC-NET-005, MAC-SLOT-005
 pub fn generate(spec: &SandboxSpec, slot: &SlotValues, host: &Host) -> Profile {
-    let _ = (spec, slot, host);
-    todo!()
+    let mut skipped = vec![];
+    let mut present = |paths: &[PathBuf]| -> Vec<PathBuf> {
+        let mut out = vec![];
+        for p in paths {
+            if p.exists() {
+                out.push(p.clone());
+            } else {
+                skipped.push(p.clone());
+            }
+        }
+        out
+    };
+    let read = present(&spec.read);
+    let write = present(&spec.write);
+    // Writable trees: policy write grants plus the slot's temp dir.
+    let mut writable: Vec<&Path> = write.iter().map(PathBuf::as_path).collect();
+    writable.push(&slot.tmp_dir);
+
+    let mut t = String::new();
+    let mut line = |s: String| {
+        t.push_str(&s);
+        t.push('\n');
+    };
+    line("(version 1)".into());
+    line("(deny default)".into());
+    line("; Noisy probes: denied by default anyway; keep them out of the log. Later grants override.".into());
+    line("(deny file-read* file-write* (with no-log) (subpath \"/private/var/folders\") (literal \"/dev/dtracehelper\"))".into());
+    line("(deny sysctl-read (with no-log) (sysctl-name \"kern.bootargs\") (sysctl-name \"security.mac.lockdown_mode_state\") (sysctl-name \"hw.ephemeral_storage\"))".into());
+
+    line("; Base operations".into());
+    line("(allow process-fork)".into());
+    line("(allow signal (target same-sandbox))".into());
+    line("(allow process-info* (target self))".into());
+    line("(allow process-info* (target same-sandbox))".into());
+    line("(allow file-read-metadata)".into());
+    line("(allow file-read* (literal \"/\"))".into());
+    line("(allow system-socket)".into());
+    line(
+        "(allow file-ioctl (literal \"/dev/tty\") (literal \"/dev/ptmx\") (literal \"/dev/null\") (regex #\"^/dev/ttys[0-9]+$\"))"
+            .into(),
+    );
+    let mut sys = String::from("(allow sysctl-read");
+    for n in SYSCTL_NAMES {
+        let _ = write!(sys, " (sysctl-name {})", sbpl_string(n));
+    }
+    for n in SYSCTL_PREFIXES {
+        let _ = write!(sys, " (sysctl-name-prefix {})", sbpl_string(n));
+    }
+    sys.push(')');
+    line(sys);
+    line("(allow user-preference-read)".into());
+    line("(allow ipc-posix-sem*)".into());
+    if spec.posix_shm {
+        line("(allow ipc-posix-shm*)".into());
+    }
+    let mut mach = String::from("(allow mach-lookup");
+    for n in MACH_ALLOW {
+        let _ = write!(mach, " (global-name {})", sbpl_string(n));
+    }
+    mach.push(')');
+    line(mach);
+
+    line("; Base filesystem".into());
+    let mut trees: Vec<PathBuf> = BASE_READ_TREES.iter().map(PathBuf::from).collect();
+    trees.push(host.homebrew.clone());
+    if host.xcode_present {
+        trees.push(XCODE.into());
+    }
+    trees.extend(host.dyld_cache_dirs.iter().cloned());
+    let mut base = format!("(allow file-read* process-exec*{}", subpaths(trees.iter().map(PathBuf::as_path)));
+    for e in BASE_ETC {
+        let _ = write!(base, " (literal {})", sbpl_string(&format!("/private/etc/{e}")));
+    }
+    let _ = write!(base, " (subpath {})", sbpl_string("/private/etc/ssl"));
+    let _ = write!(base, " (literal {})", sbpl_string("/private/var/db/xcode_select_link"));
+    base.push(')');
+    line(base);
+    let devs: String = BASE_DEV_WRITE.iter().map(|d| format!(" (literal {})", sbpl_string(d))).collect();
+    line(format!("(allow file-read* file-write*{devs})"));
+    line(format!("(allow file-read* file-write* (subpath {}))", ps(&slot.tmp_dir)));
+    line("; Slot marker: sandbox_check on it identifies this slot's processes".into());
+    line(format!("(allow file-read* (literal {}))", ps(&slot.marker)));
+
+    line("; Policy grants".into());
+    for p in &read {
+        line(format!("(allow file-read* process-exec* (subpath {}))", ps(p)));
+    }
+    for p in &write {
+        line(format!("(allow file-read* file-write* process-exec* (subpath {}))", ps(p)));
+    }
+
+    line("; Network".into());
+    let mut out = format!("(allow network-outbound (remote tcp \"localhost:{}\")", slot.proxy_port);
+    for p in &spec.loopback_ports {
+        let _ = write!(out, " (remote tcp \"localhost:{p}\")");
+    }
+    for s in &spec.unix_sockets {
+        let _ = write!(out, " (remote unix-socket (path-literal {}))", ps(s));
+    }
+    for w in &writable {
+        let _ = write!(out, " (remote unix-socket (subpath {}))", ps(w));
+    }
+    out.push(')');
+    line(out);
+    let mut bind = String::from("(allow network-bind network-inbound (local tcp \"localhost:*\")");
+    for w in &writable {
+        let _ = write!(bind, " (local unix-socket (subpath {}))", ps(w));
+    }
+    bind.push(')');
+    line(bind);
+
+    line("; Denies: after every allow, so they win".into());
+    line("(deny user-preference-write)".into());
+    for b in SETUID_DENY {
+        line(format!("(deny process-exec* (literal {}))", sbpl_string(b)));
+    }
+    line(format!("(deny file-read* file-write* (literal {}))", sbpl_string(MDNS)));
+    line(format!("(deny network-outbound (remote unix-socket (path-literal {})))", sbpl_string(MDNS)));
+    for p in &spec.deny {
+        line(format!("(deny file-read* file-write* (subpath {}))", ps(p)));
+    }
+    for p in &spec.deny_write {
+        line(format!("(deny file-write* file-link (subpath {}))", ps(p)));
+    }
+    Profile { text: t, skipped }
 }
