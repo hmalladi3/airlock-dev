@@ -11,6 +11,9 @@ use std::path::PathBuf;
 fn main() {
     println!("cargo:rerun-if-changed=data/psl-rules.txt");
     println!("cargo:rerun-if-changed=build.rs");
+    println!("cargo:rerun-if-changed=data/psl-version");
+    println!("cargo:rerun-if-changed=../../Cargo.lock");
+    check_psl_version();
     let rules = std::fs::read_to_string("data/psl-rules.txt").expect("data/psl-rules.txt");
     // parent -> (has ICANN descendant, has private descendant)
     let mut parents: BTreeMap<String, (bool, bool)> = BTreeMap::new();
@@ -60,4 +63,25 @@ fn main() {
 /// are TLDs that are suffixes themselves).
 fn idna_like(name: &str) -> Result<String, ()> {
     if name.is_ascii() { Ok(name.to_ascii_lowercase()) } else { Err(()) }
+}
+
+/// The vendored rules must come from the `psl` version the build links (see `data/README.md`).
+fn check_psl_version() {
+    let vendored = std::fs::read_to_string("data/psl-version").expect("data/psl-version").trim().to_string();
+    // Inside the workspace, Cargo.lock says which psl is linked. (A packaged crate has no
+    // workspace lock; the exact `=` pin in Cargo.toml covers that case.)
+    let Ok(lock) = std::fs::read_to_string("../../Cargo.lock") else { return };
+    let locked = lock
+        .split("[[package]]")
+        .find(|p| p.contains("\nname = \"psl\"\n"))
+        .and_then(|p| p.lines().find_map(|l| l.strip_prefix("version = \"")))
+        .map(|v| v.trim_end_matches('"').to_string());
+    if let Some(locked) = locked
+        && locked != vendored
+    {
+        panic!(
+            "Cargo.lock links psl {locked}, but data/psl-rules.txt is from psl {vendored}: \
+             copy data/rules.txt from the psl {locked} crate and update data/psl-version"
+        );
+    }
 }

@@ -515,8 +515,9 @@ impl State {
             }
             // Batching window: after work, collect for a moment without parking on the queue, so
             // producers in a burst enqueue without paying for a wake-up (AUD-PERF-001).
+            // `seal()` unparks the writer, so the seal never waits out the window.
             if worked {
-                std::thread::sleep(BATCH_WINDOW);
+                thread::park_timeout(BATCH_WINDOW);
             }
         }
     }
@@ -626,6 +627,10 @@ impl AuditWriter {
     pub fn seal(mut self, seal: Event) -> SealOutcome {
         let (reply_tx, reply_rx) = bounded(1);
         let sent = self.tx.send(Msg::Seal(seal, reply_tx)).is_ok();
+        // Cut short any batching window so session exit pays no extra wait.
+        if let Some(t) = &self.thread {
+            t.thread().unpark();
+        }
         let out = if sent { reply_rx.recv().ok() } else { None };
         self.shutdown();
         out.unwrap_or(SealOutcome { status: SealStatus::SealFailed, final_hash: [0; 32], anchor_line: None })

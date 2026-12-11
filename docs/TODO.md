@@ -2,14 +2,13 @@
 
 ## In progress
 
-- Phase 6, POL + AUD: `sandbox-core` implemented; all 160 POL/AUD spec IDs are `[x]`, 332 tests pass on macOS, 2 perf tests pass in `--release --ignored` on the dev laptop (not yet the reference hardware). Awaiting review
+- Batch 2 (LNX, MAC, PROC), Phase 5: crates `sandbox-linux` and `sandbox-macos` plus the PROC spawn contract in `sandbox-core`; spec-tagged failing tests first, then implementation until green on macOS, `al-k515` (5.15) and `al-k68` (6.8)
 
 ## Up next
 
-- **Run the POL/AUD suites on Linux.** The crate and tests type-check for `x86_64-unknown-linux-gnu`, but nothing has run on Linux yet: the Lima VMs (`al-k515`, `al-k68`) have no Rust toolchain and no host mount. Needs approval to install rustup in a VM (or a Linux CI job)
 - **Base-layer content owned by other segments (cross-segment; decide when GATE/LNX/MAC are implemented):** the CLI LLD lists the platform base grants (LNX-FS-004, MAC) and the built-in gate rules (GATE-BI-001) as base-layer content, but POL's `base_layer` holds neither. The sandboxes apply their base grants themselves; GATE-BI-001 rules need the multi-method/multi-path `match` shapes GATE owns. Either GATE adds its rules to the base layer through a POL hook, or the CLI LLD's base-layer list is narrowed
 - **Preset paths left out (CLI segment):** the `claude-code` preset's "npm global prefix" read and the `codex` preset's "codex install dir" read have no fixed path; the compiled-in presets omit them until the CLI defines how they are found
-- **PSL coupling:** `crates/sandbox-core/data/psl-rules.txt` is the rule list of the pinned `psl = "=2.1.276"`; `build.rs` derives the "suffix base" parents (POL-NET-004/005/010) from it. Bump both together
+- **PSL coupling:** `crates/sandbox-core/data/psl-rules.txt` is the rule list of the pinned `psl`; `data/psl-version` records its version and `build.rs` fails the build if `Cargo.lock` links a different one. Bump all three together
 
 - **Gate before Phase 5 EGR/CRED/CLI tests — still open:** github.com git smart-HTTP Bearer vs Basic (needs a real token); Claude Code custom-key approval keyed on key value (interactive); cursor-agent files and hosts (not installed); claude-code interactive-mode hosts. Settled 2026-12-10: codex root store, pip, httpx, cargo/libgit2, axios, rustls-native-certs, Keychain under Seatbelt, placeholder prefixes, `~/.claude.json` write method and `{}`, LibreSSL
 
@@ -34,10 +33,11 @@
 
 ## Waiting on the user
 
-- Review the POL/AUD implementation and the spec/test changes it made (session report): "suffix base" term in POL-NET-004/005/010; AUD-PERF-001 test paced so the writer keeps up
-- Approve installing a Rust toolchain in a Lima VM to run the suites on Linux
+- Nothing pending
 
 ## Done
+
+- 2026-12-10: POL/AUD implementation approved (suffix bases, re-paced AUD-PERF-001 test, 1 ms writer batch window, deferred gate/base grants and preset paths). Follow-ups done: PSL version drift check (`data/psl-version` vs `Cargo.lock`, plus a unit test that every vendored rule is known to the linked `psl`); sealing unparks the writer so exit never waits out the batch window. Suite green on Linux 5.15 and 6.8 (Rust 1.99.0 installed in both Lima VMs)
 
 - 2026-12-10: Phase 6, POL + AUD implemented in `sandbox-core`; all POL/AUD tests pass on macOS; spec markers set to `[x]`. Implementation-time spec change: "suffix base" (a domain with public suffixes beneath it, e.g. `amazonaws.com`) counts as a suffix for wildcard rules (POL-NET-004/005/010, LLD updated). AUD-PERF-001 test re-paced to its "writer is keeping up" precondition (it had measured a full queue)
 

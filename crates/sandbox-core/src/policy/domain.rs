@@ -253,3 +253,31 @@ impl std::fmt::Display for DomainPattern {
         Ok(())
     }
 }
+
+#[cfg(test)]
+mod tests {
+    // @spec POL-NET-004, POL-NET-005, POL-NET-010
+    #[test]
+    fn vendored_psl_rules_match_the_linked_psl_crate() {
+        // Every plain ASCII rule in the vendored list is a known suffix to the linked crate, so
+        // the derived parents come from the same list the lookups use.
+        let mut checked = 0;
+        for rule in include_str!("../../data/psl-rules.txt").lines().map(str::trim) {
+            if rule.is_empty() || rule.starts_with("//") || rule.starts_with('!') || rule.starts_with("*.") || !rule.is_ascii() {
+                continue;
+            }
+            let s = psl::suffix(rule.as_bytes()).unwrap_or_else(|| panic!("{rule}: unknown to psl"));
+            assert!(s.is_known() && s.as_bytes() == rule.as_bytes(), "{rule}: psl resolves it to {:?}", std::str::from_utf8(s.as_bytes()));
+            checked += 1;
+        }
+        assert!(checked > 5_000, "only {checked} rules checked");
+    }
+
+    #[test]
+    fn derived_parents_include_shared_hosting_bases() {
+        for (d, icann, private) in [("amazonaws.com", false, true), ("kawasaki.jp", true, false)] {
+            let i = super::PSL_PARENTS.binary_search_by(|(x, _, _)| (*x).cmp(d)).unwrap_or_else(|_| panic!("{d} missing"));
+            assert_eq!((super::PSL_PARENTS[i].1, super::PSL_PARENTS[i].2), (icann, private), "{d}");
+        }
+    }
+}
