@@ -209,6 +209,14 @@ These are emitted as notices to the CLI after the agent is spawned, off the star
 - **Agent credential files (B3-8).** If the resolved policy grants read access to a known agent credential file that exists (`~/.claude/.credentials.json`, `~/.codex/auth.json`), emit one warning. The agent's own login token is readable by the agent and is outside airlock's protection in v1.
 - Every warning is also recorded in `sandbox.applied` with credential names and file paths only. Each kind can be silenced in user config: `[warnings]` `env_credential`, `ancestor_env`, `agent_credential_files` (POL).
 
+## Implementation Notes
+
+- **Libraries:**
+  - `aho-corasick` for the multi-pattern stream scrubber;
+  - `flate2` and `brotli` for response decompression;
+  - `zeroize` for real-value buffers.
+- **Request order.** `gate::pipeline::evaluate` runs the foreign-credential check, GATE, then substitution, in that order (CRED-CHK-001, GATE-RULE-005). EGR reaches it through its request hook.
+
 ## Decisions & Alternatives
 
 | Decision | Chosen | Alternatives Considered | Rationale |

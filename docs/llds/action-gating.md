@@ -304,6 +304,16 @@ The outcome of each item is recorded in a `guard.review` event.
 - Open prompts resolve to `deny` (*Prompt lifecycle*).
 - The project guard keeps quarantining and reverting, because those actions only restrict.
 
+## Implementation Notes
+
+- **Built-in rules live in code.** They are built by `gate::builtin_rules` with `[builtin]` provenance, not stored in POL's base layer. The multi-method and multi-path `match` shapes they need are GATE's own.
+- **Libraries:** `gix` (object database and config crates only) for:
+  - reading and hash-verifying commits for ancestry (GATE-PUSH-007/008);
+  - format-preserving git config edits (GATE-GRD-010).
+
+  Nothing ever executes `git`.
+- **Testability.** The prompt overlay is behind the `Overlay` trait (open, write, read with timeout, close, nudge), so queueing, input-guard and timeout behavior are tested with a scripted fake.
+
 ## Decisions & Alternatives
 
 | Decision | Chosen | Alternatives Considered | Rationale |

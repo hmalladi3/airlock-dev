@@ -1,0 +1,648 @@
+//! GATE: network-access and request decisions, prompt interaction, queueing, limits, and the
+//! degraded state. Prompts are driven through a fake overlay.
+
+use std::sync::atomic::Ordering;
+use std::sync::mpsc::{Receiver, Sender, channel};
+use std::sync::{Arc, Mutex};
+use std::thread::JoinHandle;
+use std::time::{Duration, Instant};
+
+use sandbox_core::audit::{Event, EventType};
+use sandbox_core::gate::engine::{Cancel, Gate, GateConfig, GateHooks, Grant, NetDescriptor, Overlay, PersistRefusal, QUEUE_CAP, Verdict};
+use sandbox_core::gate::{Action, Class, Facts, GateRule, Match};
+use sandbox_core::http::Request;
+use sandbox_core::policy::{DomainPattern, LayerKind};
+
+// ---------------------------------------------------------------------------------------------
+// Fakes
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Ev {
+    Open,
+    Write(String),
+    Close,
+    Nudge,
+}
+
+struct Fake {
+    log: Mutex<Vec<(Instant, Ev)>>,
+    rx: Mutex<Receiver<Vec<u8>>>,
+}
+
+impl Overlay for Fake {
+    fn open(&self) {
+        self.log.lock().unwrap().push((Instant::now(), Ev::Open));
+    }
+    fn write(&self, bytes: &[u8]) {
+        self.log.lock().unwrap().push((Instant::now(), Ev::Write(String::from_utf8_lossy(bytes).into_owned())));
+    }
+    fn read(&self, timeout: Duration) -> Option<Vec<u8>> {
+        self.rx.lock().unwrap().recv_timeout(timeout).ok()
+    }
+    fn close(&self) {
+        self.log.lock().unwrap().push((Instant::now(), Ev::Close));
+    }
+    fn nudge(&self) {
+        self.log.lock().unwrap().push((Instant::now(), Ev::Nudge));
+    }
+}
+
+#[derive(Default)]
+struct Hooks {
+    events: Mutex<Vec<Event>>,
+    persisted: Mutex<Vec<(String, u16)>>,
+    refuse: Mutex<Option<PersistRefusal>>,
+}
+
+impl GateHooks for Hooks {
+    fn audit(&self, ev: Event) {
+        self.events.lock().unwrap().push(ev);
+    }
+    fn persist_allow(&self, host: &str, port: u16) -> Result<(), PersistRefusal> {
+        if let Some(r) = self.refuse.lock().unwrap().clone() {
+            return Err(r);
+        }
+        self.persisted.lock().unwrap().push((host.into(), port));
+        Ok(())
+    }
+}
+
+struct T {
+    gate: Arc<Gate>,
+    fake: Arc<Fake>,
+    keys: Sender<Vec<u8>>,
+    hooks: Arc<Hooks>,
+}
+
+const GUARD: Duration = Duration::from_millis(150);
+
+fn cfg() -> GateConfig {
+    GateConfig { input_guard: GUARD, prompt_timeout: Duration::from_secs(5), ..GateConfig::default() }
+}
+
+fn t_with(rules: Vec<GateRule>, cfg: GateConfig) -> T {
+    let (tx, rx) = channel();
+    let fake = Arc::new(Fake { log: Mutex::new(vec![]), rx: Mutex::new(rx) });
+    let hooks = Arc::new(Hooks::default());
+    let gate = Arc::new(Gate::new(rules, cfg, fake.clone(), hooks.clone()));
+    T { gate, fake, keys: tx, hooks }
+}
+
+fn t() -> T {
+    t_with(test_rules(), cfg())
+}
+
+fn host(h: &str) -> DomainPattern {
+    DomainPattern { host: h.into(), wildcard: false, port: None }
+}
+
+fn rule(id: &str, h: &str, methods: &[&str], action: Action, layer: LayerKind) -> GateRule {
+    GateRule {
+        id: id.into(),
+        matches: vec![Match { hosts: vec![host(h)], methods: methods.iter().map(|m| m.to_string()).collect(), path: None, graphql: None, git_push: None }],
+        class: Class::Destructive,
+        action,
+        reason: format!("reason for {id}"),
+        layer,
+    }
+}
+
+fn test_rules() -> Vec<GateRule> {
+    vec![
+        rule("del", "api.example.com", &["DELETE"], Action::Prompt, LayerKind::Builtin),
+        rule("forbid", "api.example.com", &["PURGE"], Action::Deny, LayerKind::User),
+        rule("also-prompt", "api.example.com", &["PURGE"], Action::Prompt, LayerKind::Project),
+    ]
+}
+
+fn nd(h: &str) -> NetDescriptor {
+    NetDescriptor { host: h.into(), port: 443, private_addr: None, process: Some(("node".into(), 4121)), placeholder_seen: false }
+}
+
+impl T {
+    /// Ask for network access on a thread.
+    fn net(&self, h: &str) -> JoinHandle<Verdict> {
+        self.net_c(h, Cancel::default())
+    }
+    fn net_c(&self, h: &str, c: Cancel) -> JoinHandle<Verdict> {
+        let g = self.gate.clone();
+        let d = nd(h);
+        std::thread::spawn(move || g.network_access(&d, &c))
+    }
+    fn eval(&self, method: &str, path: &str) -> JoinHandle<Verdict> {
+        let g = self.gate.clone();
+        let r = Request::new(method, "api.example.com", 443, path);
+        std::thread::spawn(move || g.evaluate(&r, &Facts::default(), &Cancel::default()))
+    }
+    /// Wait until `n` prompts have opened, then until the input guard has passed.
+    fn shown(&self, n: usize) {
+        let t0 = Instant::now();
+        while self.opens() < n {
+            assert!(t0.elapsed() < Duration::from_secs(5), "prompt {n} never opened; log: {:?}", self.events());
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        std::thread::sleep(GUARD + Duration::from_millis(60));
+    }
+    fn opens(&self) -> usize {
+        self.events().iter().filter(|e| **e == Ev::Open).count()
+    }
+    fn events(&self) -> Vec<Ev> {
+        self.fake.log.lock().unwrap().iter().map(|(_, e)| e.clone()).collect()
+    }
+    fn text(&self) -> String {
+        self.events().iter().filter_map(|e| if let Ev::Write(s) = e { Some(s.clone()) } else { None }).collect()
+    }
+    fn press(&self, k: &[u8]) {
+        self.keys.send(k.to_vec()).unwrap();
+    }
+    fn decisions(&self) -> Vec<serde_json::Map<String, serde_json::Value>> {
+        self.hooks.events.lock().unwrap().iter().filter(|e| e.ty == EventType::GateDecision).map(|e| e.data.clone()).collect()
+    }
+}
+
+fn deny_reason(v: &Verdict) -> String {
+    match v {
+        Verdict::Deny { reason, .. } => reason.clone(),
+        other => panic!("expected deny, got {other:?}"),
+    }
+}
+
+fn no_prompt(t: &T) {
+    std::thread::sleep(Duration::from_millis(50));
+    assert_eq!(t.opens(), 0, "{:?}", t.events());
+}
+
+// ---------------------------------------------------------------------------------------------
+// Network access
+
+// @spec GATE-NET-001
+#[test]
+fn net_001_decision_rows() {
+    // Row 7: prompt.
+    let x = t();
+    let h = x.net("new.example.com");
+    x.shown(1);
+    x.press(b"o");
+    assert_eq!(h.join().unwrap(), Verdict::Allow(Some(Grant::Once)));
+
+    // Row 1 beats row 2 and the overlay.
+    let x = t_with(vec![], GateConfig { unknown_deny: true, ..cfg() });
+    x.gate.set_degraded();
+    assert_eq!(deny_reason(&x.net("a.example.com").join().unwrap()), "audit_degraded");
+    // Row 2.
+    let x = t_with(vec![], GateConfig { unknown_deny: true, ..cfg() });
+    assert_eq!(deny_reason(&x.net("a.example.com").join().unwrap()), "not_allowlisted");
+    no_prompt(&x);
+    // Row 4.
+    let x = t_with(vec![], GateConfig { interactive: false, ..cfg() });
+    assert_eq!(deny_reason(&x.net("a.example.com").join().unwrap()), "denied_noninteractive");
+    // Row 3 beats row 4? No: the overlay can only hold interactive approvals, so check it
+    // interactively: approve for the session, then ask again without a prompt.
+    let x = t();
+    let h = x.net("s.example.com");
+    x.shown(1);
+    x.press(b"s");
+    assert_eq!(h.join().unwrap(), Verdict::Allow(Some(Grant::Session)));
+    assert_eq!(x.net("s.example.com").join().unwrap(), Verdict::Allow(None));
+    assert_eq!(x.opens(), 1, "no second prompt");
+}
+
+// @spec GATE-NET-002
+#[test]
+fn net_002_session_grants_are_exact() {
+    let x = t();
+    let h = x.net("api.example.com");
+    x.shown(1);
+    x.press(b"s");
+    h.join().unwrap();
+    assert!(x.gate.approved("api.example.com", 443));
+    assert!(!x.gate.approved("sub.api.example.com", 443));
+    assert!(!x.gate.approved("example.com", 443));
+    assert!(!x.gate.approved("api.example.com", 8443));
+}
+
+// ---------------------------------------------------------------------------------------------
+// Choices
+
+// @spec GATE-CH-001
+#[test]
+fn ch_001_keys() {
+    for (keys, want) in [(&b"o"[..], Some(Grant::Once)), (b"s", Some(Grant::Session)), (b"a\r", Some(Grant::Allowlist))] {
+        let x = t();
+        let h = x.net("k.example.com");
+        x.shown(1);
+        x.press(keys);
+        assert_eq!(h.join().unwrap(), Verdict::Allow(want), "{keys:?}");
+    }
+    for k in [&b"d"[..], b"\x1b", b"\x03", b"\x1a", b"\x04"] {
+        let x = t();
+        let h = x.net("k.example.com");
+        x.shown(1);
+        x.press(k);
+        assert_eq!(deny_reason(&h.join().unwrap()), "denied", "{k:?}");
+    }
+}
+
+// @spec GATE-CH-002, GATE-CH-004
+#[test]
+fn ch_002_004_always_allow_needs_enter_and_persists() {
+    let x = t();
+    let h = x.net("p.example.com");
+    x.shown(1);
+    x.press(b"a");
+    std::thread::sleep(Duration::from_millis(50));
+    assert!(x.text().contains("press Enter to always allow p.example.com"), "{}", x.text());
+    x.press(b"x");
+    std::thread::sleep(Duration::from_millis(50));
+    x.press(b"o");
+    assert_eq!(h.join().unwrap(), Verdict::Allow(Some(Grant::Once)), "any other key goes back");
+    assert!(x.hooks.persisted.lock().unwrap().is_empty());
+
+    let x = t();
+    let d = NetDescriptor { port: 8443, ..nd("p.example.com") };
+    let g = x.gate.clone();
+    let h = std::thread::spawn(move || g.network_access(&d, &Cancel::default()));
+    x.shown(1);
+    x.press(b"a");
+    std::thread::sleep(Duration::from_millis(30));
+    x.press(b"\r");
+    assert_eq!(h.join().unwrap(), Verdict::Allow(Some(Grant::Allowlist)));
+    assert_eq!(*x.hooks.persisted.lock().unwrap(), [("p.example.com".to_string(), 8443)]);
+
+    // Refused: approve once, and a second overlay with the reason and diff.
+    let x = t();
+    *x.hooks.refuse.lock().unwrap() = Some(PersistRefusal { reason: "airlock.toml changed since it was trusted".into(), diff: "+allow = [\"evil\"]".into() });
+    let h = x.net("p.example.com");
+    x.shown(1);
+    x.press(b"a");
+    std::thread::sleep(Duration::from_millis(30));
+    x.press(b"\r");
+    // The second overlay waits for acknowledgement.
+    x.shown(2);
+    x.press(b"\r");
+    assert_eq!(h.join().unwrap(), Verdict::Allow(Some(Grant::Once)));
+    let text = x.text();
+    assert!(text.contains("changed since it was trusted") && text.contains("+allow"), "{text}");
+}
+
+// @spec GATE-CH-003
+#[test]
+fn ch_003_no_always_for_actions() {
+    let x = t();
+    let h = x.eval("DELETE", "/repos/1");
+    x.shown(1);
+    x.press(b"a");
+    std::thread::sleep(Duration::from_millis(50));
+    assert!(!x.text().contains("press Enter to always allow"));
+    x.press(b"d");
+    assert_eq!(deny_reason(&h.join().unwrap()), "denied");
+}
+
+// @spec GATE-CH-005, GATE-RULE-007
+#[test]
+fn ch_005_rule_007_approvals_lift_prompts_not_denies() {
+    let x = t();
+    let h = x.eval("DELETE", "/repos/1");
+    x.shown(1);
+    x.press(b"o");
+    assert_eq!(h.join().unwrap(), Verdict::Allow(Some(Grant::Once)));
+    let h = x.eval("DELETE", "/repos/1");
+    x.shown(2);
+    x.press(b"s");
+    assert_eq!(h.join().unwrap(), Verdict::Allow(Some(Grant::Session)), "once covered only that request");
+    assert_eq!(x.eval("DELETE", "/repos/1").join().unwrap(), Verdict::Allow(None), "session key on the overlay");
+    let h = x.eval("DELETE", "/repos/2");
+    x.shown(3);
+    x.press(b"d");
+    assert_eq!(deny_reason(&h.join().unwrap()), "denied", "a different concrete path is a different key");
+    // PURGE matches a deny and a prompt rule: deny, and nothing lifts it.
+    assert_eq!(deny_reason(&x.eval("PURGE", "/repos/1").join().unwrap()), "gate_denied:forbid");
+}
+
+// @spec GATE-CH-006
+#[test]
+fn ch_006_timeout() {
+    let x = t_with(vec![], GateConfig { prompt_timeout: Duration::from_millis(400), ..cfg() });
+    let t0 = Instant::now();
+    assert_eq!(deny_reason(&x.net("slow.example.com").join().unwrap()), "timeout");
+    assert!(t0.elapsed() >= Duration::from_millis(400));
+    assert_eq!(GateConfig::default().prompt_timeout, Duration::from_secs(60));
+}
+
+// @spec GATE-CH-007
+#[test]
+fn ch_007_request_waits() {
+    let x = t();
+    let t0 = Instant::now();
+    let h = x.net("w.example.com");
+    x.shown(1);
+    std::thread::sleep(Duration::from_millis(300));
+    assert!(!h.is_finished(), "held without a response");
+    x.press(b"o");
+    h.join().unwrap();
+    assert!(t0.elapsed() >= Duration::from_millis(300));
+}
+
+// ---------------------------------------------------------------------------------------------
+// Request decisions
+
+// @spec GATE-RULE-008
+#[test]
+fn rule_008_auto_deny_before_prompting() {
+    let x = t_with(test_rules(), GateConfig { interactive: false, ..cfg() });
+    assert_eq!(deny_reason(&x.eval("DELETE", "/r").join().unwrap()), "denied_noninteractive");
+    let x = t();
+    x.gate.set_degraded();
+    assert_eq!(deny_reason(&x.eval("DELETE", "/r").join().unwrap()), "audit_degraded");
+    no_prompt(&x);
+}
+
+// @spec GATE-RULE-009
+#[test]
+fn rule_009_deny_reason() {
+    let x = t();
+    let v = x.eval("PURGE", "/x").join().unwrap();
+    assert_eq!(deny_reason(&v), "gate_denied:forbid");
+    no_prompt(&x);
+    assert_eq!(x.eval("GET", "/x").join().unwrap(), Verdict::Allow(None), "no rule matched");
+}
+
+// @spec GATE-RULE-010
+#[test]
+fn rule_010_decisions_recorded() {
+    let x = t();
+    x.eval("PURGE", "/x").join().unwrap();
+    let h = x.eval("DELETE", "/y");
+    x.shown(1);
+    std::thread::sleep(Duration::from_millis(100));
+    x.press(b"o");
+    h.join().unwrap();
+    let h = x.net("n.example.com");
+    x.shown(2);
+    x.press(b"d");
+    h.join().unwrap();
+    let d = x.decisions();
+    assert_eq!(d.len(), 3, "{d:?}");
+    let purge = &d[0];
+    let rules = format!("{}", purge["rules"]);
+    assert!(rules.contains("forbid") && rules.contains("also-prompt"), "every matched rule: {rules}");
+    assert!(rules.contains("user") && rules.contains("project"), "with provenance: {rules}");
+    assert_eq!(purge["class"], "destructive");
+    assert!(purge["outcome"].as_str().unwrap().contains("deny"));
+    let del = &d[1];
+    assert!(del["wait_ms"].as_u64().unwrap() >= 100, "wait time: {del:?}");
+    assert!(del["outcome"].as_str().unwrap().contains("approve_once"));
+    assert_eq!(d[2]["host"], "n.example.com");
+}
+
+// @spec GATE-FAIL-001
+#[test]
+fn fail_001_degraded_denies_even_allows() {
+    let x = t();
+    x.gate.set_degraded();
+    assert_eq!(deny_reason(&x.eval("GET", "/no-rule").join().unwrap()), "audit_degraded");
+    assert_eq!(deny_reason(&x.net("q.example.com").join().unwrap()), "audit_degraded");
+    no_prompt(&x);
+}
+
+// ---------------------------------------------------------------------------------------------
+// Presentation through the overlay
+
+// @spec GATE-UI-001, GATE-UI-007
+#[test]
+fn ui_001_007_open_and_close_order() {
+    let x = t();
+    let h = x.net("o.example.com");
+    x.shown(1);
+    x.press(b"o");
+    h.join().unwrap();
+    std::thread::sleep(Duration::from_millis(100));
+    let ev = x.events();
+    assert_eq!(ev[0], Ev::Open, "overlay first: {ev:?}");
+    let Ev::Write(first) = &ev[1] else { panic!("{ev:?}") };
+    assert!(first.starts_with(&String::from_utf8(sandbox_core::gate::ui::preamble()).unwrap()), "preamble before drawing");
+    assert!(x.text().contains("K7QF"), "sigil");
+    let close = ev.iter().position(|e| *e == Ev::Close).expect("closed");
+    let Ev::Write(clear) = &ev[close - 1] else { panic!("{ev:?}") };
+    assert!(clear.contains("\x1b8"), "cursor restored before closing: {clear:?}");
+    assert_eq!(ev.last(), Some(&Ev::Nudge), "then the redraw nudge (GATE-UI-008)");
+}
+
+// @spec GATE-UI-006
+#[test]
+fn ui_006_input_guard() {
+    let x = t();
+    let h = x.net("g.example.com");
+    while x.opens() < 1 {
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    x.press(b"o");
+    std::thread::sleep(GUARD + Duration::from_millis(60));
+    assert!(!h.is_finished(), "typed during the guard: discarded");
+    x.press(b"\x1b[200~o\x1b[201~");
+    std::thread::sleep(Duration::from_millis(50));
+    assert!(!h.is_finished(), "pasted: discarded");
+    x.press(b"d");
+    assert_eq!(deny_reason(&h.join().unwrap()), "denied");
+    assert_eq!(GateConfig::default().input_guard, Duration::from_millis(400));
+}
+
+// @spec GATE-UI-008
+#[test]
+fn ui_008_nudge_resizes_and_signals() {
+    let mut m = 0;
+    let mut s = 0;
+    let ws = libc::winsize { ws_row: 40, ws_col: 100, ws_xpixel: 0, ws_ypixel: 0 };
+    assert_eq!(unsafe { libc::openpty(&mut m, &mut s, std::ptr::null_mut(), std::ptr::null_mut(), &ws as *const _ as *mut _) }, 0);
+    let seen = Mutex::new(vec![]);
+    let t0 = Instant::now();
+    sandbox_core::gate::ui::nudge(m, &|| {
+        let mut w = libc::winsize { ws_row: 0, ws_col: 0, ws_xpixel: 0, ws_ypixel: 0 };
+        unsafe { libc::ioctl(s, libc::TIOCGWINSZ, &mut w) };
+        seen.lock().unwrap().push((t0.elapsed(), w.ws_col, w.ws_row));
+    })
+    .unwrap();
+    let v = seen.into_inner().unwrap();
+    assert_eq!(v.len(), 2);
+    assert_eq!((v[0].1, v[0].2), (99, 40));
+    assert_eq!((v[1].1, v[1].2), (100, 40));
+    assert!(v[1].0 - v[0].0 >= Duration::from_millis(50));
+    unsafe {
+        libc::close(m);
+        libc::close(s);
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
+// Queue and lifecycle
+
+// @spec GATE-Q-001, GATE-Q-002
+#[test]
+fn q_001_002_one_at_a_time_and_dedup() {
+    let x = t();
+    let a1 = x.net("a.example.com");
+    x.shown(1);
+    let a2 = x.net("a.example.com");
+    let b = x.net("b.example.com");
+    std::thread::sleep(Duration::from_millis(100));
+    assert_eq!(x.opens(), 1, "one prompt at a time");
+    x.press(b"s");
+    assert_eq!(a1.join().unwrap(), Verdict::Allow(Some(Grant::Session)));
+    assert_eq!(a2.join().unwrap(), Verdict::Allow(Some(Grant::Session)), "same key shares the decision");
+    x.shown(2);
+    x.press(b"d");
+    assert_eq!(deny_reason(&b.join().unwrap()), "denied");
+    assert_eq!(x.opens(), 2);
+    let ev = x.events();
+    let opens: Vec<usize> = ev.iter().enumerate().filter(|(_, e)| **e == Ev::Open).map(|(i, _)| i).collect();
+    assert!(ev[opens[0]..opens[1]].contains(&Ev::Close), "the first closed before the second opened");
+}
+
+// @spec GATE-Q-003
+#[test]
+fn q_003_cancelled_waiters() {
+    let x = t();
+    let shown = Cancel::default();
+    let a = x.net_c("a.example.com", shown.clone());
+    x.shown(1);
+    let c = Cancel::default();
+    let b = x.net_c("b.example.com", c.clone());
+    std::thread::sleep(Duration::from_millis(50));
+    c.0.store(true, Ordering::SeqCst);
+    shown.0.store(true, Ordering::SeqCst);
+    std::thread::sleep(Duration::from_millis(100));
+    assert_eq!(x.opens(), 1);
+    x.press(b"s");
+    a.join().unwrap();
+    let _ = b.join().unwrap();
+    std::thread::sleep(Duration::from_millis(100));
+    assert_eq!(x.opens(), 1, "the cancelled queued prompt was removed");
+    assert!(x.gate.approved("a.example.com", 443), "a shown prompt stays until decided, and its decision counts");
+    assert!(x.decisions().iter().any(|d| d["host"] == "b.example.com" && d["outcome"] == "cancelled"), "{:?}", x.decisions());
+}
+
+// @spec GATE-Q-004, GATE-Q-005
+#[test]
+fn q_004_005_degraded_and_shutdown_resolve_everything() {
+    for (reason, act) in [("audit_degraded", 0), ("shutdown", 1)] {
+        let x = t();
+        let a = x.net("a.example.com");
+        x.shown(1);
+        let b = x.net("b.example.com");
+        std::thread::sleep(Duration::from_millis(50));
+        if act == 0 {
+            x.gate.set_degraded();
+        } else {
+            x.gate.shutdown();
+        }
+        assert_eq!(deny_reason(&a.join().unwrap()), reason);
+        assert_eq!(deny_reason(&b.join().unwrap()), reason);
+        std::thread::sleep(Duration::from_millis(50));
+        assert_eq!(x.events().iter().filter(|e| **e == Ev::Close).count(), 1, "overlay closed");
+    }
+}
+
+// @spec GATE-Q-006
+#[test]
+fn q_006_suspend_and_resume() {
+    let x = t_with(vec![], GateConfig { prompt_timeout: Duration::from_millis(800), ..cfg() });
+    let h = x.net("z.example.com");
+    x.shown(1);
+    x.gate.suspend();
+    std::thread::sleep(Duration::from_millis(1000));
+    assert!(!h.is_finished(), "no timeout while suspended");
+    assert!(x.events().contains(&Ev::Close));
+    x.gate.resume();
+    while x.opens() < 2 {
+        std::thread::sleep(Duration::from_millis(5));
+    }
+    x.press(b"o");
+    std::thread::sleep(Duration::from_millis(50));
+    assert!(!h.is_finished(), "fresh input guard");
+    std::thread::sleep(GUARD + Duration::from_millis(10));
+    x.press(b"o");
+    assert_eq!(h.join().unwrap(), Verdict::Allow(Some(Grant::Once)));
+}
+
+// @spec GATE-Q-007
+#[test]
+fn q_007_repeat_denials() {
+    let x = t();
+    for i in 1..=2 {
+        let h = x.net("r.example.com");
+        x.shown(i);
+        x.press(b"d");
+        h.join().unwrap();
+    }
+    assert_eq!(deny_reason(&x.net("r.example.com").join().unwrap()), "auto_denied_repeat");
+    assert_eq!(x.opens(), 2);
+}
+
+// @spec GATE-Q-008, GATE-Q-009
+#[test]
+fn q_008_009_flood_guard_and_override() {
+    let x = t();
+    for i in 1..=11 {
+        let h = x.net(&format!("f{i}.example.com"));
+        x.shown(i);
+        x.press(b"o");
+        h.join().unwrap();
+    }
+    let v = x.net("f12.example.com").join().unwrap();
+    assert_eq!(deny_reason(&v), "auto_denied_flood");
+    assert!(x.text().contains("too many requests needing approval"), "{}", x.text());
+    assert!(x.text().contains("[k] keep prompting"));
+    // Override with k (after the guard).
+    std::thread::sleep(GUARD + Duration::from_millis(60));
+    x.press(b"k");
+    std::thread::sleep(Duration::from_millis(100));
+    assert!(x.decisions().iter().any(|d| d["outcome"] == "flood_override"));
+    let opens = x.opens();
+    let h = x.net("f13.example.com");
+    x.shown(opens + 1);
+    x.press(b"o");
+    assert_eq!(h.join().unwrap(), Verdict::Allow(Some(Grant::Once)), "prompting again");
+
+    // Deduplicated and auto-denied requests don't count.
+    let x = t();
+    for i in 1..=10 {
+        let h = x.net(&format!("g{i}.example.com"));
+        x.shown(i);
+        let dup = x.net(&format!("g{i}.example.com"));
+        x.press(b"o");
+        h.join().unwrap();
+        dup.join().unwrap();
+    }
+    let h = x.net("g11.example.com");
+    x.shown(11);
+    x.press(b"o");
+    assert_eq!(h.join().unwrap(), Verdict::Allow(Some(Grant::Once)), "the 11th shown prompt still prompts");
+}
+
+// @spec GATE-Q-010
+#[test]
+fn q_010_queue_cap() {
+    let x = t();
+    let first = x.net("q0.example.com");
+    x.shown(1);
+    let queued: Vec<_> = (1..=QUEUE_CAP).map(|i| x.net(&format!("q{i}.example.com"))).collect();
+    std::thread::sleep(Duration::from_millis(200));
+    assert_eq!(deny_reason(&x.net("over.example.com").join().unwrap()), "prompt_queue_full");
+    x.gate.shutdown();
+    first.join().unwrap();
+    for q in queued {
+        q.join().unwrap();
+    }
+    assert_eq!(QUEUE_CAP, 32);
+}
+
+// @spec GATE-Q-011
+#[test]
+fn q_011_noninteractive_bodies() {
+    let x = t_with(test_rules(), GateConfig { interactive: false, ..cfg() });
+    let Verdict::Deny { reason, body } = x.net("ni.example.com").join().unwrap() else { panic!() };
+    assert_eq!(reason, "denied_noninteractive");
+    assert!(body.contains("ni.example.com") && body.contains("network.allow"), "{body}");
+    let Verdict::Deny { body, .. } = x.eval("DELETE", "/x").join().unwrap() else { panic!() };
+    assert!(body.contains("del"), "names the rule: {body}");
+}

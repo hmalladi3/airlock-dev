@@ -3,6 +3,9 @@
 //! [`audit::AuditSink`].
 
 pub mod audit;
+pub mod cred;
+pub mod gate;
+pub mod http;
 pub mod policy;
 pub mod proc;
 pub mod spec;

@@ -337,6 +337,21 @@ For every **exact** hostname in `network.allow` (wildcards excluded), EGR append
 - Requires git ≥ 2.31 (`GIT_CONFIG_COUNT`). Older git uses SSH, which fails because `~/.ssh` is protected and port 22 isn't reachable. airlock checks `git --version` lazily, only when first needed, and warns once.
 - **Conflicts.** git picks the longest matching `insteadOf` prefix. A user rule such as `url."git@github.com:".pushInsteadOf = "https://github.com/"` turns HTTPS pushes back into SSH. After spawning the agent, EGR reads the user's global git config and `{project}`'s git config with a git-config parser (no execution). It emits one warning notice to the CLI per rule that rewrites an allowed host's HTTPS URL into an SSH form, naming the file and key.
 
+## Implementation Notes
+
+- **Libraries:**
+  - `tokio`: the proxy's I/O runs on a small runtime owned by the `egress` crate. The public API stays synchronous (`Proxy::start`, `set_degraded`, `close_all`), so the CLI and PROC don't depend on async.
+  - `rustls` with the `ring` provider for both TLS sides.
+  - `rcgen` for the CA and leaf certificates.
+  - `h2` for HTTP/2 inside intercepted sessions.
+  - `rustls-platform-verifier` for upstream verification (*TLS Interception*).
+- **Seams.** The proxy takes:
+  - a `Lookup` (the platform resolver in production);
+  - a `Dialer` (direct TCP in production);
+  - a `ProxyHooks` implementation through which it reaches GATE, CRED and AUD. The CLI implements `ProxyHooks::request` with `gate::pipeline::evaluate` (CRED check → GATE → substitution).
+
+  Tests use fakes to map documentation addresses to local servers, so no test ever needs a real loopback destination to pass the address checks.
+
 ## Decisions & Alternatives
 
 | Decision | Chosen | Alternatives Considered | Rationale |

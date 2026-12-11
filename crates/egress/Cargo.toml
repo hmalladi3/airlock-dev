@@ -1,0 +1,22 @@
+[package]
+name = "egress"
+description = "Egress proxy, DNS, TLS interception and trust files for airlock"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+sandbox-core = { path = "../sandbox-core" }
+libc = "0.2"
+
+[dev-dependencies]
+tempfile = "3"
+base64 = "0.22"
+serde_json = "1"
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
+rcgen = "0.14"
+x509-parser = "0.18"
+oid-registry = "0.8"
+sha2 = "0.10"
