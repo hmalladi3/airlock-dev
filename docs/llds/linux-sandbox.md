@@ -160,9 +160,13 @@ In the forked child, in this order:
 
 ### Threading
 
-One **receiver thread** reads notifications. Fast decisions are answered inline: every deny, and binds. Allowed `connect` calls are handed to a bounded **worker pool** of 8 threads. A connect to a loopback or unix peer can block when the listener's backlog is full, and must not stall every other connect in the session.
+A pool of **8 threads** each block in `SECCOMP_IOCTL_NOTIF_RECV`. The kernel hands each notification to exactly one waiting thread (a FIFO semaphore, so idle threads don't wake as a herd), and that thread handles it to completion: denials, binds, listens and signal decisions without blocking, and an allowed `connect` by performing it. A connect to a loopback or unix peer can block when the listener's backlog is full; it then occupies only its own thread, and the other seven keep answering.
 
-A worker whose `connect` hasn't completed within **5 s** is interrupted with a thread-directed signal, and the agent receives `-ETIMEDOUT`.
+Nothing is handed between threads. An earlier design had one receiver thread queue allowed connects to a worker pool; waking a parked worker cost about 11 µs at p50 and most of the LNX-PERF-002 tail, so it was removed. The trade-off: if all 8 threads are blocked in connects, every other notification (denials included) waits until one finishes, at most 5 s.
+
+For a blocking socket, the connect is bounded by setting `SO_SNDTIMEO` on the duplicate to **5 s** (or the agent's own timeout, if shorter), restored afterwards. If our timeout fires, the attempt is dissolved with an `AF_UNSPEC` connect and the agent receives `-ETIMEDOUT`. A non-blocking socket returns `EINPROGRESS` at once, which is passed through.
+
+Shutdown sets a stop flag and interrupts the threads with a thread-directed real-time signal (installed without `SA_RESTART`, unblocked only on these threads), repeating until all have exited; an in-flight connect is interrupted the same way. The listener is closed after the threads are joined.
 
 ### Inspecting a notification (all trapped syscalls)
 
@@ -237,7 +241,7 @@ It allows the signal only if every target process is a **session descendant**, i
 ### Failure modes
 
 - **Supervisor crash:** the listener fd closes, and every pending and later trapped syscall fails with `ENOSYS`.
-- **Supervisor hang:** a stuck receiver thread would block trapped syscalls indefinitely. The receiver therefore never performs blocking I/O itself (that's what the worker pool is for), and PROC's shutdown path closes the listener fd.
+- **Supervisor hang:** a stuck supervisor thread would block trapped syscalls. Threads block only in allowed connects, each bounded by 5 s, so at worst all 8 are busy for 5 s; PROC's shutdown path interrupts them and closes the listener fd.
 
 ## Platform Differences (stricter on Linux)
 

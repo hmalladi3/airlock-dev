@@ -72,7 +72,7 @@ Terms used throughout:
   Only then shall it act.
 - [x] **LNX-NOTIF-002**: If the supervisor cannot map, open, read or duplicate for a notification, then it shall reply `-EACCES` and record `net.connect` with reason `supervisor_cannot_inspect`.
 - [x] **LNX-NOTIF-003**: The supervisor shall make every decision from its private copy of the arguments, and perform the allowed operation itself on a duplicate of the agent's socket obtained with `pidfd_getfd`. It shall never let the kernel re-read agent memory for an allowed call.
-- [x] **LNX-NOTIF-004**: The supervisor shall answer denials and `bind` notifications on its receiver thread, and perform allowed `connect` operations on a bounded worker pool of 8 threads.
+- [x] **LNX-NOTIF-004**: The supervisor shall receive notifications on a pool of 8 threads, each blocked in `SECCOMP_IOCTL_NOTIF_RECV`; the thread that receives a notification shall handle it to completion, performing an allowed `connect` itself, and shall never hand it to another thread.
 - [x] **LNX-NOTIF-005**: If an allowed `connect` performed by the supervisor has not completed within 5 s, then the supervisor shall interrupt it and reply `-ETIMEDOUT`.
 - [x] **LNX-NOTIF-006**: When a `connect` notification arrives for a socket whose duplicate is already connected to the same peer as the requested address, the supervisor shall reply `0`.
 - [x] **LNX-NOTIF-007**: If the duplicated socket's address family differs from the family of the copied address, then the supervisor shall reply `-EINVAL`.
@@ -125,7 +125,7 @@ Terms used throughout:
 ## Failure Behavior
 
 - [x] **LNX-FAIL-001**: If the supervisor's notification listener is closed, then every pending and subsequent trapped syscall from sandboxed processes shall fail (kernel `ENOSYS`), and no trapped call shall succeed without supervisor action.
-- [x] **LNX-FAIL-002**: The supervisor's notification receiver thread shall perform no blocking operation other than receiving notifications.
+- [x] **LNX-FAIL-002**: Apart from receiving notifications, a supervisor thread shall block only while performing an allowed `connect` (bounded by LNX-NOTIF-005); denials, binds, listens and signal decisions shall not block.
 
 ## Performance
 

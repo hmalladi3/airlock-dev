@@ -931,37 +931,48 @@ mod lnx {
         });
         let mut spec = s.spec();
         spec.loopback_ports.push(listed);
-        const N: u32 = 300;
-        let ops: Vec<String> = (0..N).map(|_| format!("socket 2 1 0; connect 127.0.0.1:{listed}")).collect();
-        let script = ops.join("; ");
-        // The same script unsandboxed, to subtract process start-up and the connects themselves.
-        let plain = || {
+        // Each probe stays under the default 1024-descriptor limit.
+        const N: usize = 300;
+        const RUNS: usize = 4;
+        let script = vec![format!("socket 2 1 0; time connect 127.0.0.1:{listed}"); N].join("; ");
+        let samples = |lines: Vec<String>| -> Vec<u64> {
+            lines
+                .iter()
+                .filter_map(|l| l.split_once(" ns="))
+                .map(|(r, ns)| {
+                    assert_eq!(r, "ok", "connect failed");
+                    ns.parse().unwrap()
+                })
+                .collect()
+        };
+        let plain_run = || {
             let out = s.scratch.join(format!("out-{}", unique()));
             let argv = probe_argv(&script);
             let env = vec![c("AIRLOCK_PROBE=1"), c(format!("AIRLOCK_PROBE_OUT={}", out.display()))];
             let cmd = Command { program: argv[0].clone(), argv, env, cwd: None };
-            let t0 = Instant::now();
             let sp = spawn(&cmd, SpawnOptions::default(), &mut sandbox_core::proc::spawn::NoSandbox).unwrap();
             wait(sp.pid);
-            t0.elapsed()
+            read_results(&out)
         };
-        let sandboxed = || {
-            let t0 = Instant::now();
-            let (_st, r) = s.run(&spec, &script);
-            let el = t0.elapsed();
-            assert!(r.iter().all(|l| l.starts_with("ok")), "{r:?}");
-            el
-        };
-        let mut added = vec![];
-        for _ in 0..5 {
-            let (a, b) = (sandboxed(), plain());
-            added.push(a.saturating_sub(b) / N);
+        let (mut sb, mut plain) = (vec![], vec![]);
+        for _ in 0..RUNS {
+            sb.extend(samples(s.run(&spec, &script).1));
+            plain.extend(samples(plain_run()));
         }
-        added.sort();
-        let med = added[added.len() / 2];
-        eprintln!("supervision adds {med:?} per loopback connect (median of 5 runs of {N})");
-        // A mean over many connects; the p99 form needs per-operation timing in the probe.
-        assert!(med <= Duration::from_micros(50), "{med:?}");
+        assert_eq!(sb.len(), N * RUNS);
+        let q = |v: &mut Vec<u64>, p: f64| {
+            v.sort_unstable();
+            Duration::from_nanos(v[((v.len() - 1) as f64 * p) as usize])
+        };
+        let (sb50, pl50) = (q(&mut sb, 0.5), q(&mut plain, 0.5));
+        let (sb99, pl99) = (q(&mut sb, 0.99), q(&mut plain, 0.99));
+        // Added latency at p99: the supervised p99 less the unsupervised p99 of the same calls.
+        let added = sb99.saturating_sub(pl99);
+        eprintln!(
+            "supervised connect p50 {sb50:?} p99 {sb99:?}; unsupervised p50 {pl50:?} p99 {pl99:?}; added at p99 {added:?} ({} samples)",
+            sb.len()
+        );
+        assert!(added <= Duration::from_micros(50), "added at p99 {added:?}");
     }
 
     pub fn trials() -> Vec<Trial> {

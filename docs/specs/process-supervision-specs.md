@@ -81,4 +81,4 @@ Terms used throughout:
 
 ## Performance
 
-- [ ] **PROC-PERF-001**: Pty creation, fork, and the handshake round-trip to `exec` together shall add at most 150 µs on the reference benchmark hardware for each platform.
+- [x] **PROC-PERF-001**: Pty creation, fork, and the handshake round-trip to `exec` together shall take at most 150 µs on the reference Linux benchmark hardware and at most 400 µs on the reference macOS benchmark hardware.

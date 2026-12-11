@@ -211,7 +211,15 @@ pub fn run_probe(script: &str) {
     for op in script.split(';').map(str::trim).filter(|s| !s.is_empty()) {
         let w: Vec<&str> = op.split_whitespace().collect();
         // Written before the op runs for ops that may not return (`exec`, `exit`).
-        let line = run_op(&w, &mut sock);
+        // `time <op>` appends ` ns=<elapsed>`, timing only the op itself.
+        let line = if w[0] == "time" && w.len() > 1 {
+            let t0 = std::time::Instant::now();
+            let r = run_op(&w[1..], &mut sock);
+            let ns = t0.elapsed().as_nanos();
+            format!("{r} ns={ns}")
+        } else {
+            run_op(&w, &mut sock)
+        };
         emit(out_file.as_deref(), &line);
     }
 }

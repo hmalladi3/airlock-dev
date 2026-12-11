@@ -1,6 +1,8 @@
-//! The user-notification supervisor (LNX-NOTIF, LNX-NET, LNX-BIND, LNX-SIG, LNX-FAIL): one
-//! receiver thread answering denials and binds inline, and a pool of 8 workers performing
-//! allowed connects.
+//! The user-notification supervisor (LNX-NOTIF, LNX-NET, LNX-BIND, LNX-SIG, LNX-FAIL): a pool of
+//! 8 threads, each blocked in `SECCOMP_IOCTL_NOTIF_RECV`. The kernel hands each notification to
+//! exactly one waiting thread, which handles it to completion: denials and binds without
+//! blocking, allowed connects by performing them. No notification is handed between threads,
+//! and a slow connect occupies only the thread performing it.
 //!
 //! Every decision is made from the supervisor's private copy of the arguments, and every
 //! allowed operation is performed by the supervisor on a duplicate of the agent's socket
@@ -14,7 +16,6 @@ use std::os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd};
 use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
-use crossbeam_channel::{Receiver, Sender, unbounded};
 use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
 use std::time::Instant;
@@ -28,7 +29,7 @@ use crate::addr::{Class, classify, connect_target, unmap};
 use crate::seccomp::{Arch, Nr, sys};
 use crate::track::{is_session_member, pidfd_open, pidfd_send_signal, stat};
 
-/// Connect workers (LNX-NOTIF-004).
+/// Notification threads (LNX-NOTIF-004).
 pub const WORKERS: usize = 8;
 /// Allowed-connect timeout (LNX-NOTIF-005).
 pub const CONNECT_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
@@ -299,10 +300,8 @@ impl Shared {
     }
 }
 
-/// An allowed connect, performed by a worker.
-struct Job {
-    id: u64,
-    listener: Arc<OwnedFd>,
+/// An allowed connect.
+struct Connect {
     sock: OwnedFd,
     addr: Vec<u8>,
     publish: bool,
@@ -316,9 +315,27 @@ struct Job {
 pub struct Supervisor {
     listener: Option<Arc<OwnedFd>>,
     shared: Arc<Shared>,
-    wake: OwnedFd,
-    receiver: Option<JoinHandle<()>>,
-    jobs: Option<Sender<Job>>,
+    threads: Vec<JoinHandle<()>>,
+}
+
+/// Interrupts a thread blocked in `NOTIF_RECV` at shutdown. Delivered only thread-directed,
+/// and unblocked only on the supervisor's own threads.
+fn wake_signal() -> i32 {
+    libc::SIGRTMIN() + 6
+}
+
+extern "C" fn on_wake_signal(_: libc::c_int) {}
+
+fn install_wake_handler() {
+    static ONCE: std::sync::Once = std::sync::Once::new();
+    ONCE.call_once(|| unsafe {
+        let mut sa: libc::sigaction = std::mem::zeroed();
+        sa.sa_sigaction = on_wake_signal as *const () as usize;
+        // No SA_RESTART: the blocked ioctl must return EINTR.
+        sa.sa_flags = 0;
+        libc::sigemptyset(&mut sa.sa_mask);
+        libc::sigaction(wake_signal(), &sa, std::ptr::null_mut());
+    });
 }
 
 impl Supervisor {
@@ -326,11 +343,7 @@ impl Supervisor {
     // @spec LNX-NOTIF-001, LNX-NOTIF-002, LNX-NOTIF-003, LNX-NOTIF-004, LNX-NOTIF-005, LNX-NOTIF-006, LNX-NOTIF-007, LNX-NET-001, LNX-NET-002, LNX-NET-003, LNX-NET-004, LNX-NET-005, LNX-NET-006, LNX-NET-008
     // @spec LNX-BIND-001, LNX-BIND-002, LNX-BIND-003, LNX-BIND-004, LNX-BIND-005, LNX-BIND-006, LNX-BIND-007, LNX-SIG-001, LNX-SIG-002, LNX-FAIL-002
     pub fn start(listener: OwnedFd, agent: Pid, cfg: NotifyConfig) -> std::io::Result<Supervisor> {
-        let wake = unsafe { libc::eventfd(0, libc::EFD_CLOEXEC | libc::EFD_NONBLOCK) };
-        if wake < 0 {
-            return Err(io::Error::last_os_error());
-        }
-        let wake = unsafe { OwnedFd::from_raw_fd(wake) };
+        install_wake_handler();
         let shared = Arc::new(Shared {
             cfg,
             agent,
@@ -341,15 +354,12 @@ impl Supervisor {
             bound: Mutex::new(vec![]),
         });
         let listener = Arc::new(listener);
-        let (tx, rx) = unbounded::<Job>();
+        let mut threads = vec![];
         for i in 0..WORKERS {
-            let rx = rx.clone();
-            let sh = shared.clone();
-            std::thread::Builder::new().name(format!("airlock-connect-{i}")).spawn(move || worker(&rx, &sh))?;
+            let (l, sh) = (listener.clone(), shared.clone());
+            threads.push(std::thread::Builder::new().name(format!("airlock-notify-{i}")).spawn(move || serve(&l, &sh))?);
         }
-        let (l, sh, w, t) = (listener.clone(), shared.clone(), wake.as_raw_fd(), tx.clone());
-        let receiver = std::thread::Builder::new().name("airlock-notify".into()).spawn(move || receive(l, &sh, w, &t))?;
-        Ok(Supervisor { listener: Some(listener), shared, wake, receiver: Some(receiver), jobs: Some(tx) })
+        Ok(Supervisor { listener: Some(listener), shared, threads })
     }
     /// Degraded audit: deny every connect except `AF_UNSPEC` (LNX-NET-007).
     // @spec LNX-NET-007
@@ -369,14 +379,18 @@ impl Supervisor {
     // @spec LNX-FAIL-001
     pub fn close(&mut self) {
         self.shared.stop.store(true, Ordering::SeqCst);
-        let one: u64 = 1;
-        unsafe { libc::write(self.wake.as_raw_fd(), (&one as *const u64).cast(), 8) };
-        if let Some(r) = self.receiver.take() {
-            let _ = r.join();
+        // Interrupt every thread until all have seen `stop` (a signal that lands just before a
+        // thread blocks is retried). An in-flight connect is interrupted too.
+        use std::os::unix::thread::JoinHandleExt;
+        while self.threads.iter().any(|t| !t.is_finished()) {
+            for t in self.threads.iter().filter(|t| !t.is_finished()) {
+                unsafe { libc::pthread_kill(t.as_pthread_t(), wake_signal()) };
+            }
+            std::thread::sleep(std::time::Duration::from_micros(200));
         }
-        // Workers exit once the queue closes; in-flight connects keep their own reference to
-        // the listener until they reply (at most CONNECT_TIMEOUT).
-        self.jobs = None;
+        for t in self.threads.drain(..) {
+            let _ = t.join();
+        }
         self.listener = None;
     }
 }
@@ -387,15 +401,8 @@ impl Drop for Supervisor {
     }
 }
 
-fn worker(rx: &Receiver<Job>, sh: &Shared) {
-    while let Ok(job) = rx.recv() {
-        let err = perform_connect(&job, sh);
-        reply(job.listener.as_raw_fd(), job.id, err, 0);
-    }
-}
-
 /// Connect the duplicate, bounded by [`CONNECT_TIMEOUT`] for blocking sockets.
-fn perform_connect(job: &Job, sh: &Shared) -> i32 {
+fn perform_connect(job: &Connect, sh: &Shared) -> i32 {
     let fd = job.sock.as_raw_fd();
     let nonblocking = unsafe { libc::fcntl(fd, libc::F_GETFL) } & libc::O_NONBLOCK != 0;
     // The duplicate shares the agent's socket: its timeout option is the agent's. Bound the
@@ -413,7 +420,7 @@ fn perform_connect(job: &Job, sh: &Shared) -> i32 {
         }
     }
     let mut err = sys_connect(fd, &job.addr);
-    while err == libc::EINTR {
+    while err == libc::EINTR && !sh.stop.load(Ordering::SeqCst) {
         err = sys_connect(fd, &job.addr);
         if err == libc::EALREADY {
             err = libc::EINPROGRESS;
@@ -447,33 +454,24 @@ fn perform_connect(job: &Job, sh: &Shared) -> i32 {
     err
 }
 
-fn receive(listener: Arc<OwnedFd>, sh: &Shared, wake: RawFd, jobs: &Sender<Job>) {
+fn serve(listener: &OwnedFd, sh: &Shared) {
+    unsafe {
+        let mut set: libc::sigset_t = std::mem::zeroed();
+        libc::sigemptyset(&mut set);
+        libc::sigaddset(&mut set, wake_signal());
+        libc::pthread_sigmask(libc::SIG_UNBLOCK, &set, std::ptr::null_mut());
+    }
     let lfd = listener.as_raw_fd();
-    loop {
-        let mut p = [libc::pollfd { fd: lfd, events: libc::POLLIN, revents: 0 }, libc::pollfd { fd: wake, events: libc::POLLIN, revents: 0 }];
-        let r = unsafe { libc::poll(p.as_mut_ptr(), 2, -1) };
-        if sh.stop.load(Ordering::SeqCst) {
-            return;
-        }
-        if r < 0 {
-            if errno() == libc::EINTR {
-                continue;
-            }
-            return;
-        }
-        if p[0].revents & libc::POLLIN == 0 {
-            if p[0].revents & (libc::POLLHUP | libc::POLLERR | libc::POLLNVAL) != 0 {
-                // Every sandboxed process has exited.
-                return;
-            }
-            continue;
-        }
+    while !sh.stop.load(Ordering::SeqCst) {
         let mut n = Notif::default();
         if unsafe { libc::ioctl(lfd, IOCTL_NOTIF_RECV as _, &mut n) } != 0 {
-            // ENOENT: the caller went away between poll and receive.
-            continue;
+            match errno() {
+                // Interrupted (shutdown), or the caller went away before we received it.
+                libc::EINTR | libc::ENOENT => continue,
+                _ => return,
+            }
         }
-        handle(&listener, sh, jobs, &n);
+        handle(lfd, sh, &n);
     }
 }
 
@@ -481,11 +479,10 @@ fn is(nr: u32, n: Nr) -> bool {
     n.on(Arch::native()) == Some(nr)
 }
 
-fn handle(listener: &Arc<OwnedFd>, sh: &Shared, jobs: &Sender<Job>, n: &Notif) {
-    let lfd = listener.as_raw_fd();
+fn handle(lfd: RawFd, sh: &Shared, n: &Notif) {
     let nr = n.data.nr as u32;
     if is(nr, sys::CONNECT) {
-        on_connect(listener, sh, jobs, n);
+        on_connect(lfd, sh, n);
     } else if is(nr, sys::BIND) {
         on_bind(lfd, sh, n);
     } else if is(nr, sys::LISTEN) {
@@ -535,8 +532,7 @@ fn describe(addr: &[u8]) -> String {
     }
 }
 
-fn on_connect(listener: &Arc<OwnedFd>, sh: &Shared, jobs: &Sender<Job>, n: &Notif) {
-    let lfd = listener.as_raw_fd();
+fn on_connect(lfd: RawFd, sh: &Shared, n: &Notif) {
     let caller = n.pid as Pid;
     let call = match inspect(lfd, n) {
         Ok(Some(c)) => c,
@@ -610,7 +606,8 @@ fn on_connect(listener: &Arc<OwnedFd>, sh: &Shared, jobs: &Sender<Job>, n: &Noti
             }
             sh.audit(call.tgid, dest, "allow", Some(rule), None);
             let addr = encode_inet(target, domain);
-            let _ = jobs.send(Job { id: n.id, listener: listener.clone(), sock, addr, publish, peer: Some(target), _keep: None });
+            let c = Connect { sock, addr, publish, peer: Some(target), _keep: None };
+            reply(lfd, n.id, perform_connect(&c, sh), 0);
         }
         libc::AF_UNIX => {
             let path = &addr[2..];
@@ -652,7 +649,8 @@ fn on_connect(listener: &Arc<OwnedFd>, sh: &Shared, jobs: &Sender<Job>, n: &Noti
                 return;
             };
             sh.audit(call.tgid, cdest, "allow", Some(rule), None);
-            let _ = jobs.send(Job { id: n.id, listener: listener.clone(), sock, addr, publish: false, peer: None, _keep: Some(handle) });
+            let c = Connect { sock, addr, publish: false, peer: None, _keep: Some(handle) };
+            reply(lfd, n.id, perform_connect(&c, sh), 0);
         }
         _ => {
             // Netlink (the only other family the filter lets exist): perform as asked.

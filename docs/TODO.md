@@ -2,7 +2,7 @@
 
 ## In progress
 
-- Batch 2 (LNX, MAC, PROC), Phase 7 (optimization loop): implementation green on macOS, al-k515 (5.15, Landlock ABI 1) and al-k68 (6.8, ABI 4); three specs left open, listed under "Waiting on the user"
+- Batch 3 (EGR, CRED, GATE), Phase 5: failing tests. Gated on the open client checks listed under "Up next"
 
 ## Up next
 
@@ -33,14 +33,16 @@
 
 ## Waiting on the user
 
-- **PROC-PERF-001 is unreachable on macOS as worded (decision needed):** release p50 is 103 µs on al-k68 and 92 µs on al-k515 (pass), but 353 µs on macOS. A bare C `fork`+`exec` on the same Mac measures about 290 µs, so the 150 µs budget is below the platform floor. Removing `ttyname_r` already saved about 440 µs. Options: (a) give macOS its own budget (for example 400 µs), (b) reword the spec to measure airlock's added work, excluding `fork`+`exec`, (c) keep the spec and leave it open
-- **LNX-PERF-002 p99 not yet verified:** the test measures mean added latency per connect (300 connects in one sandboxed probe minus the same unsandboxed, median of 5 runs): 30–40 µs on al-k68 and 28 µs on al-k515, against 50 µs. A real p99 needs per-operation timing inside the probe; add it to `airlock-testkit` or reword the spec to a mean. Supervisor optimizations so far: the connect pool moved from `Mutex<mpsc>` to a crossbeam MPMC channel, and the peer check runs only on `EISCONN`. An experiment doing connects inline on the receiver thread saved about 6–8 µs; the pool was kept, because LNX-NOTIF-004 requires it (a slow connect must not block other notifications)
+- **Supervisor restructure, review requested (LNX-NOTIF-004, LNX-FAIL-002 reworded):** the receiver thread plus 8-worker queue became 8 threads that each receive and handle a notification to completion (leader/follower). It removes a thread wake-up of about 11 µs p50. Trade-off: with all 8 threads stuck in slow connects, denials also wait (at most 5 s); before, denials were still answered. LLD also corrected: the 5 s connect bound uses `SO_SNDTIMEO`, not a signal
+- **LNX-PERF-002 (p99) measured but not yet verified on reference hardware:** the probe now times each connect (`time <op>` in `airlock-testkit`); the test asserts p99(supervised) − p99(unsupervised) ≤ 50 µs over 1200 connects. al-k515: 34–41 µs (passes every run). al-k68: 13–97 µs, median about 42 µs; its unsupervised p99 alone swings 7–44 µs, so the tail is host scheduling noise on a 2-vCPU VM with host load 2–4.5. Adaptive spinning was tried and reverted: on 2 vCPUs it starved the agent and doubled the tail. Stays `[ ]` until run on the reference hardware (`docs/bench.md`, pre-launch checklist)
 - **LNX-SELF-002 left open:** the sandbox layer never rewrites the supervisor's argv (tested), but the guarantee is about credentials, which arrive with CRED/CLI (Batch 3/4); mark it there
 
 - Review two implementation-time spec refinements (Batch 2): LNX-SIG-001 lets thread-directed self-signals through with `CONTINUE` (process-directed `pidfd_send_signal` would break `pthread_kill`/Go preemption); MAC-BASE-001 wording (`(version 1)` precedes `(deny default)`, an SBPL requirement)
 - MAC-GAP-001 needs a README security section; REL owns the README. A minimal `README.md` with that section will be added so the test passes; REL expands it later
 
 ## Done
+
+- 2026-12-11: Batch 2 review decisions applied: PROC-PERF-001 budget is 150 µs on Linux and 400 µs on macOS (macOS measures 355–364 µs; spec, LLD and test updated); LNX-PERF-002 keeps p99, with per-connect timing added to the probe; LNX-SIG-001, MAC-BASE-001 and the macOS implementation cascades approved; LNX-SELF-002 waits for CRED/CLI. Batch 2 commits pushed to `hmalladi3/airlock-dev`
 
 - 2026-12-11: Batch 2 Phase 6: `sandbox-linux` implemented (seccomp assembler, Landlock child setup, listener handover with `SCM_RIGHTS`, notification supervisor with an 8-worker connect pool, pidfd-verified signal mediation for ABI < 6, tracker). Workspace suites green on macOS, al-k515 and al-k68; LNX-PERF-001 23 µs (budget 400), MAC-PERF-001 66 µs (budget 500). Implemented specs marked `[x]`; MAC-ESC-* annotated at `profile::generate`
 
