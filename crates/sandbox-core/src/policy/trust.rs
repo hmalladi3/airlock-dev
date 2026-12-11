@@ -38,14 +38,19 @@ impl TrustStore {
     // @spec POL-TRUST-001
     pub fn open(state_dir: &Path) -> std::io::Result<TrustStore> {
         let dir = state_dir.join("trust");
-        fs::DirBuilder::new().recursive(true).mode(0o700).create(&dir)?;
+        fs::DirBuilder::new()
+            .recursive(true)
+            .mode(0o700)
+            .create(&dir)?;
         Ok(TrustStore { dir })
     }
 
     fn entry_path(&self, project_root: &Path) -> PathBuf {
-        let canon = fs::canonicalize(project_root).unwrap_or_else(|_| super::paths::canonicalize(project_root));
+        let canon = fs::canonicalize(project_root)
+            .unwrap_or_else(|_| super::paths::canonicalize(project_root));
         use std::os::unix::ffi::OsStrExt;
-        self.dir.join(hex::encode(sha256(canon.as_os_str().as_bytes())))
+        self.dir
+            .join(hex::encode(sha256(canon.as_os_str().as_bytes())))
     }
 
     pub fn get(&self, project_root: &Path) -> std::io::Result<Option<TrustEntry>> {
@@ -55,14 +60,24 @@ impl TrustStore {
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
             Err(e) => return Err(e),
         };
-        let nl = bytes.iter().position(|&b| b == b'\n').ok_or_else(|| invalid(format!("{}: malformed trust entry", path.display())))?;
+        let nl = bytes
+            .iter()
+            .position(|&b| b == b'\n')
+            .ok_or_else(|| invalid(format!("{}: malformed trust entry", path.display())))?;
         let mut sha = [0u8; 32];
-        hex::decode_to_slice(&bytes[..nl], &mut sha).map_err(|_| invalid(format!("{}: malformed trust entry", path.display())))?;
+        hex::decode_to_slice(&bytes[..nl], &mut sha)
+            .map_err(|_| invalid(format!("{}: malformed trust entry", path.display())))?;
         let snapshot = bytes[nl + 1..].to_vec();
         if sha256(&snapshot) != sha {
-            return Err(invalid(format!("{}: trust entry does not match its hash", path.display())));
+            return Err(invalid(format!(
+                "{}: trust entry does not match its hash",
+                path.display()
+            )));
         }
-        Ok(Some(TrustEntry { sha256: sha, snapshot }))
+        Ok(Some(TrustEntry {
+            sha256: sha,
+            snapshot,
+        }))
     }
 
     /// Replace the entry for `project_root` (POL-TRUST-010).
@@ -120,7 +135,13 @@ impl ProjectFile {
     // @spec POL-TRUST-002, POL-TRUST-003
     pub fn load(project_root: &Path) -> Result<Option<ProjectFile>, PolicyError> {
         let path = project_root.join("airlock.toml");
-        let fail = |why: String| PolicyError { spec: "POL-TRUST-002", file: Some(path.clone()), line: None, col: None, message: why };
+        let fail = |why: String| PolicyError {
+            spec: "POL-TRUST-002",
+            file: Some(path.clone()),
+            line: None,
+            col: None,
+            message: why,
+        };
         let mut f = match fs::OpenOptions::new()
             .read(true)
             .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK | libc::O_CLOEXEC)
@@ -128,10 +149,16 @@ impl ProjectFile {
         {
             Ok(f) => f,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
-            Err(e) if e.raw_os_error() == Some(libc::ELOOP) => return Err(fail("airlock.toml is a symlink; it must be a regular file".into())),
+            Err(e) if e.raw_os_error() == Some(libc::ELOOP) => {
+                return Err(fail(
+                    "airlock.toml is a symlink; it must be a regular file".into(),
+                ));
+            }
             Err(e) => return Err(fail(format!("cannot open airlock.toml: {e}"))),
         };
-        let m = f.metadata().map_err(|e| fail(format!("cannot inspect airlock.toml: {e}")))?;
+        let m = f
+            .metadata()
+            .map_err(|e| fail(format!("cannot inspect airlock.toml: {e}")))?;
         if !m.file_type().is_file() {
             return Err(fail("airlock.toml is not a regular file".into()));
         }
@@ -139,12 +166,19 @@ impl ProjectFile {
             return Err(fail("airlock.toml is larger than 256 KiB".into()));
         }
         let mut bytes = Vec::with_capacity(m.len() as usize);
-        (&mut f).take(MAX_POLICY_BYTES as u64 + 1).read_to_end(&mut bytes).map_err(|e| fail(format!("cannot read airlock.toml: {e}")))?;
+        (&mut f)
+            .take(MAX_POLICY_BYTES as u64 + 1)
+            .read_to_end(&mut bytes)
+            .map_err(|e| fail(format!("cannot read airlock.toml: {e}")))?;
         if bytes.len() > MAX_POLICY_BYTES {
             return Err(fail("airlock.toml is larger than 256 KiB".into()));
         }
         let sha256 = sha256(&bytes);
-        Ok(Some(ProjectFile { path, bytes, sha256 }))
+        Ok(Some(ProjectFile {
+            path,
+            bytes,
+            sha256,
+        }))
     }
 }
 
@@ -175,7 +209,13 @@ pub enum TrustOutcome {
 }
 
 fn gate_err(spec: &'static str, root: &Path, message: String) -> PolicyError {
-    PolicyError { spec, file: Some(root.join("airlock.toml")), line: None, col: None, message }
+    PolicyError {
+        spec,
+        file: Some(root.join("airlock.toml")),
+        line: None,
+        col: None,
+        message,
+    }
 }
 
 fn io_err(root: &Path, e: std::io::Error) -> PolicyError {
@@ -191,47 +231,83 @@ pub fn trust_gate(
     interactive: bool,
     reviewer: &mut dyn Reviewer,
 ) -> Result<TrustOutcome, PolicyError> {
-    let entry = store.get(project_root).map_err(|e| io_err(project_root, e))?;
+    let entry = store
+        .get(project_root)
+        .map_err(|e| io_err(project_root, e))?;
     let non_interactive = |what: &str| {
         gate_err(
             "POL-TRUST-008",
             project_root,
-            format!("{what} needs review, but this session is non-interactive; run `airlock policy trust` in {}", project_root.display()),
+            format!(
+                "{what} needs review, but this session is non-interactive; run `airlock policy trust` in {}",
+                project_root.display()
+            ),
         )
     };
     let Some(f) = file else {
-        let Some(_) = entry else { return Ok(TrustOutcome::NoProjectFile) };
+        let Some(_) = entry else {
+            return Ok(TrustOutcome::NoProjectFile);
+        };
         if !interactive {
             return Err(non_interactive("the removal of the trusted airlock.toml"));
         }
         if !reviewer.confirm_removal(project_root) {
-            return Err(gate_err("POL-TRUST-007", project_root, "removal of the project policy was not confirmed".into()));
+            return Err(gate_err(
+                "POL-TRUST-007",
+                project_root,
+                "removal of the project policy was not confirmed".into(),
+            ));
         }
-        store.remove(project_root).map_err(|e| io_err(project_root, e))?;
+        store
+            .remove(project_root)
+            .map_err(|e| io_err(project_root, e))?;
         return Ok(TrustOutcome::RemovalConfirmed);
     };
     if entry.as_ref().is_some_and(|e| e.sha256 == f.sha256) {
         return Ok(TrustOutcome::AlreadyTrusted);
     }
     if !interactive {
-        return Err(non_interactive(if entry.is_some() { "the changed airlock.toml" } else { "the untrusted airlock.toml" }));
+        return Err(non_interactive(if entry.is_some() {
+            "the changed airlock.toml"
+        } else {
+            "the untrusted airlock.toml"
+        }));
     }
     let new_text = String::from_utf8_lossy(&f.bytes);
     let (raw, is_diff) = match &entry {
-        Some(e) => (line_diff(&String::from_utf8_lossy(&e.snapshot), &new_text), true),
+        Some(e) => (
+            line_diff(&String::from_utf8_lossy(&e.snapshot), &new_text),
+            true,
+        ),
         None => (new_text.to_string(), false),
     };
     let escaped = escape_for_review(&raw);
-    let src = Source { provider: "project-file".into(), location: f.path.to_string_lossy().into_owned() };
+    let src = Source {
+        provider: "project-file".into(),
+        location: f.path.to_string_lossy().into_owned(),
+    };
     let effective_grants = match parse_layer(&f.bytes, LayerKind::Project, src) {
         Ok(l) => effective_grants(&l),
-        Err(e) => vec![format!("(the file does not validate and will be rejected: {e})")],
+        Err(e) => vec![format!(
+            "(the file does not validate and will be rejected: {e})"
+        )],
     };
-    let req = ReviewRequest { display: escaped.text, is_diff, effective_grants, flagged_chars: escaped.flagged };
+    let req = ReviewRequest {
+        display: escaped.text,
+        is_diff,
+        effective_grants,
+        flagged_chars: escaped.flagged,
+    };
     if !reviewer.approve(&req) {
-        return Err(gate_err("POL-TRUST-005", project_root, "the project policy was not approved".into()));
+        return Err(gate_err(
+            "POL-TRUST-005",
+            project_root,
+            "the project policy was not approved".into(),
+        ));
     }
-    store.set(project_root, &f.bytes).map_err(|e| io_err(project_root, e))?;
+    store
+        .set(project_root, &f.bytes)
+        .map_err(|e| io_err(project_root, e))?;
     Ok(TrustOutcome::Approved)
 }
 
@@ -239,18 +315,57 @@ pub fn trust_gate(
 fn effective_grants(l: &PolicyLayer) -> Vec<String> {
     let mut g = vec![];
     g.extend(l.extends.iter().map(|r| format!("preset {}", r.value)));
-    g.extend(l.filesystem.read.iter().map(|r| format!("read {}", r.value)));
-    g.extend(l.filesystem.write.iter().map(|r| format!("write {}", r.value)));
-    g.extend(l.filesystem.deny.iter().map(|r| format!("deny {}", r.value)));
-    g.extend(l.filesystem.deny_write.iter().map(|r| format!("deny_write {}", r.value)));
-    g.extend(l.network.allow.iter().map(|r| format!("network {}", r.value)));
-    g.extend(l.network.loopback_ports.iter().map(|r| format!("loopback port {}", r.value)));
+    g.extend(
+        l.filesystem
+            .read
+            .iter()
+            .map(|r| format!("read {}", r.value)),
+    );
+    g.extend(
+        l.filesystem
+            .write
+            .iter()
+            .map(|r| format!("write {}", r.value)),
+    );
+    g.extend(
+        l.filesystem
+            .deny
+            .iter()
+            .map(|r| format!("deny {}", r.value)),
+    );
+    g.extend(
+        l.filesystem
+            .deny_write
+            .iter()
+            .map(|r| format!("deny_write {}", r.value)),
+    );
+    g.extend(
+        l.network
+            .allow
+            .iter()
+            .map(|r| format!("network {}", r.value)),
+    );
+    g.extend(
+        l.network
+            .loopback_ports
+            .iter()
+            .map(|r| format!("loopback port {}", r.value)),
+    );
     if let Some(u) = &l.network.unknown {
         g.push(format!("unknown hosts: {:?}", u.value).to_lowercase());
     }
     g.extend(l.gates.iter().map(|r| format!("gate {}", r.value.id)));
-    g.extend(l.gating.protected_refs.iter().map(|r| format!("protected ref {}", r.value)));
-    g.extend(l.guard_review_paths.iter().map(|r| format!("guarded path {}", r.value)));
+    g.extend(
+        l.gating
+            .protected_refs
+            .iter()
+            .map(|r| format!("protected ref {}", r.value)),
+    );
+    g.extend(
+        l.guard_review_paths
+            .iter()
+            .map(|r| format!("guarded path {}", r.value)),
+    );
     g.into_iter().map(|s| escape_for_review(&s).text).collect()
 }
 
@@ -269,7 +384,11 @@ pub(crate) fn line_diff(old: &str, new: &str) -> String {
     let mut t = vec![vec![0u32; b.len() + 1]; a.len() + 1];
     for i in (0..a.len()).rev() {
         for j in (0..b.len()).rev() {
-            t[i][j] = if a[i] == b[j] { t[i + 1][j + 1] + 1 } else { t[i + 1][j].max(t[i][j + 1]) };
+            t[i][j] = if a[i] == b[j] {
+                t[i + 1][j + 1] + 1
+            } else {
+                t[i + 1][j].max(t[i][j + 1])
+            };
         }
     }
     let (mut i, mut j) = (0, 0);

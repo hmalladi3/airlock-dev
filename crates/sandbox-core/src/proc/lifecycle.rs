@@ -82,12 +82,19 @@ impl CleanupReport {
             .iter()
             .map(|s| json!({"pid": s.pid, "name": s.name, "signal": signal_name(s.signal), "phase": s.phase.as_str()}))
             .collect();
-        let escaped: Vec<Value> =
-            self.escaped.iter().map(|e| json!({"pid": e.pid, "name": e.name, "reason": e.reason})).collect();
+        let escaped: Vec<Value> = self
+            .escaped
+            .iter()
+            .map(|e| json!({"pid": e.pid, "name": e.name, "reason": e.reason}))
+            .collect();
         data.insert("signalled".into(), Value::Array(signalled));
         data.insert("escaped".into(), Value::Array(escaped));
         data.insert("survivors".into(), json!(self.survivors));
-        Event { ev_ns, ty: EventType::ProcCleanup, data }
+        Event {
+            ev_ns,
+            ty: EventType::ProcCleanup,
+            data,
+        }
     }
 }
 
@@ -148,7 +155,11 @@ pub enum Trigger {
 
 /// Whether an event begins shutdown.
 // @spec PROC-STOP-001
-pub fn shutdown_trigger(agent_exited: bool, signal: Option<i32>, interactive_input_eof: bool) -> Option<Trigger> {
+pub fn shutdown_trigger(
+    agent_exited: bool,
+    signal: Option<i32>,
+    interactive_input_eof: bool,
+) -> Option<Trigger> {
     if agent_exited {
         return Some(Trigger::AgentExited);
     }
@@ -161,7 +172,11 @@ pub fn shutdown_trigger(agent_exited: bool, signal: Option<i32>, interactive_inp
 /// Run the shutdown sequence: stop new work, graceful phase, forced phase, platform sweep,
 /// close the listener, restore the terminal.
 // @spec PROC-STOP-002, PROC-STOP-003, PROC-STOP-004, PROC-STOP-008, PROC-STOP-010, PROC-STOP-011
-pub fn shutdown(tracker: &mut dyn Tracker, hooks: &mut dyn ShutdownHooks, cfg: ShutdownConfig) -> CleanupReport {
+pub fn shutdown(
+    tracker: &mut dyn Tracker,
+    hooks: &mut dyn ShutdownHooks,
+    cfg: ShutdownConfig,
+) -> CleanupReport {
     let mut report = CleanupReport::default();
     hooks.stop_new_work();
 
@@ -172,7 +187,12 @@ pub fn shutdown(tracker: &mut dyn Tracker, hooks: &mut dyn ShutdownHooks, cfg: S
     for pid in tracker.descendants() {
         if tracker.signal_verified(pid, libc::SIGTERM) {
             let name = tracker.name(pid);
-            report.signalled.push(Signalled { pid, name, signal: libc::SIGTERM, phase: Phase::Graceful });
+            report.signalled.push(Signalled {
+                pid,
+                name,
+                signal: libc::SIGTERM,
+                phase: Phase::Graceful,
+            });
         }
     }
     while Instant::now() < deadline {
@@ -180,7 +200,10 @@ pub fn shutdown(tracker: &mut dyn Tracker, hooks: &mut dyn ShutdownHooks, cfg: S
         if tracker.agent_reaped() && tracker.descendants().is_empty() {
             break;
         }
-        std::thread::sleep(cfg.poll.min(deadline.saturating_duration_since(Instant::now())));
+        std::thread::sleep(
+            cfg.poll
+                .min(deadline.saturating_duration_since(Instant::now())),
+        );
     }
 
     // Forced: SIGKILL, re-enumerating until none remain or the rounds run out.
@@ -196,7 +219,12 @@ pub fn shutdown(tracker: &mut dyn Tracker, hooks: &mut dyn ShutdownHooks, cfg: S
         for pid in left {
             let name = tracker.name(pid);
             if tracker.signal_verified(pid, libc::SIGKILL) {
-                report.signalled.push(Signalled { pid, name, signal: libc::SIGKILL, phase: Phase::Forced });
+                report.signalled.push(Signalled {
+                    pid,
+                    name,
+                    signal: libc::SIGKILL,
+                    phase: Phase::Forced,
+                });
             }
         }
     }

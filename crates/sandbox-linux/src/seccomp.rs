@@ -29,7 +29,11 @@ pub enum Arch {
 
 impl Arch {
     pub fn native() -> Arch {
-        if cfg!(target_arch = "aarch64") { Arch::Aarch64 } else { Arch::X86_64 }
+        if cfg!(target_arch = "aarch64") {
+            Arch::Aarch64
+        } else {
+            Arch::X86_64
+        }
     }
     pub fn audit(self) -> u32 {
         match self {
@@ -56,10 +60,16 @@ impl Nr {
 }
 
 const fn both(x: u32, a: u32) -> Nr {
-    Nr { x86_64: Some(x), aarch64: Some(a) }
+    Nr {
+        x86_64: Some(x),
+        aarch64: Some(a),
+    }
 }
 const fn x86(x: u32) -> Nr {
-    Nr { x86_64: Some(x), aarch64: None }
+    Nr {
+        x86_64: Some(x),
+        aarch64: None,
+    }
 }
 
 pub mod sys {
@@ -277,8 +287,18 @@ impl Asm {
             };
             match i {
                 Ins::Label(_) => {}
-                Ins::Stmt(code, k) => out.push(SockFilter { code: *code, jt: 0, jf: 0, k: *k }),
-                Ins::Jmp(code, k, t, f) => out.push(SockFilter { code: *code, jt: off(*t), jf: off(*f), k: *k }),
+                Ins::Stmt(code, k) => out.push(SockFilter {
+                    code: *code,
+                    jt: 0,
+                    jf: 0,
+                    k: *k,
+                }),
+                Ins::Jmp(code, k, t, f) => out.push(SockFilter {
+                    code: *code,
+                    jt: off(*t),
+                    jf: off(*f),
+                    k: *k,
+                }),
             }
         }
         out
@@ -290,8 +310,15 @@ impl Asm {
 pub fn build(opts: &FilterOptions) -> Vec<SockFilter> {
     let arch = opts.arch;
     let deny = RET_ERRNO | EPERM;
-    let trap = if opts.notify { RET_USER_NOTIF } else { RET_ALLOW };
-    let mut a = Asm { ins: vec![], labels: 0 };
+    let trap = if opts.notify {
+        RET_USER_NOTIF
+    } else {
+        RET_ALLOW
+    };
+    let mut a = Asm {
+        ins: vec![],
+        labels: 0,
+    };
 
     // Architecture (LNX-SC-001).
     a.ld(OFF_ARCH);
@@ -356,7 +383,12 @@ pub fn build(opts: &FilterOptions) -> Vec<SockFilter> {
     for nr in DENIED {
         rule(&mut a, *nr, &ret(deny));
     }
-    for nr in [sys::CLONE3, sys::PIDFD_OPEN, sys::PIDFD_SEND_SIGNAL, sys::PIDFD_GETFD] {
+    for nr in [
+        sys::CLONE3,
+        sys::PIDFD_OPEN,
+        sys::PIDFD_SEND_SIGNAL,
+        sys::PIDFD_GETFD,
+    ] {
         rule(&mut a, nr, &ret(RET_ERRNO | ENOSYS));
     }
 
@@ -434,7 +466,13 @@ pub fn build(opts: &FilterOptions) -> Vec<SockFilter> {
     }
     rule(&mut a, sys::IOCTL, &deny_eq(1, ioctls));
     // LNX-SC-013.
-    for nr in [sys::PRLIMIT64, sys::SCHED_SETAFFINITY, sys::SCHED_SETSCHEDULER, sys::SCHED_SETPARAM, sys::SCHED_SETATTR] {
+    for nr in [
+        sys::PRLIMIT64,
+        sys::SCHED_SETAFFINITY,
+        sys::SCHED_SETSCHEDULER,
+        sys::SCHED_SETPARAM,
+        sys::SCHED_SETATTR,
+    ] {
         rule(&mut a, nr, &only_zero(0));
     }
     for nr in [sys::SETPRIORITY, sys::IOPRIO_SET] {
@@ -445,7 +483,13 @@ pub fn build(opts: &FilterOptions) -> Vec<SockFilter> {
         rule(&mut a, nr, &ret(trap));
     }
     if opts.landlock_abi < 6 {
-        for nr in [sys::KILL, sys::TKILL, sys::TGKILL, sys::RT_SIGQUEUEINFO, sys::RT_TGSIGQUEUEINFO] {
+        for nr in [
+            sys::KILL,
+            sys::TKILL,
+            sys::TGKILL,
+            sys::RT_SIGQUEUEINFO,
+            sys::RT_TGSIGQUEUEINFO,
+        ] {
             rule(&mut a, nr, &ret(trap));
         }
     }

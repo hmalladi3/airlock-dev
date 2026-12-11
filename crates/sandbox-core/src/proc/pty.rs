@@ -23,7 +23,11 @@ pub struct Pty {
 }
 
 fn cvt(r: libc::c_int) -> io::Result<libc::c_int> {
-    if r < 0 { Err(io::Error::last_os_error()) } else { Ok(r) }
+    if r < 0 {
+        Err(io::Error::last_os_error())
+    } else {
+        Ok(r)
+    }
 }
 
 fn cloexec(fd: RawFd) {
@@ -45,13 +49,29 @@ pub fn open_pty(terminal: Option<RawFd>) -> io::Result<Pty> {
     let (mut m, mut s) = (0, 0);
     // openpty writes the slave's name; buffers of this size are what every libc expects.
     let mut name = [0 as libc::c_char; 128];
-    cvt(unsafe { libc::openpty(&mut m, &mut s, name.as_mut_ptr(), tp as *mut _, wp as *mut _) })?;
+    cvt(unsafe {
+        libc::openpty(
+            &mut m,
+            &mut s,
+            name.as_mut_ptr(),
+            tp as *mut _,
+            wp as *mut _,
+        )
+    })?;
     cloexec(m);
     cloexec(s);
     let master = unsafe { OwnedFd::from_raw_fd(m) };
     let slave = unsafe { OwnedFd::from_raw_fd(s) };
-    let slave_path = PathBuf::from(unsafe { std::ffi::CStr::from_ptr(name.as_ptr()) }.to_string_lossy().into_owned());
-    Ok(Pty { master, slave, slave_path })
+    let slave_path = PathBuf::from(
+        unsafe { std::ffi::CStr::from_ptr(name.as_ptr()) }
+            .to_string_lossy()
+            .into_owned(),
+    );
+    Ok(Pty {
+        master,
+        slave,
+        slave_path,
+    })
 }
 
 /// Whether the calling process is in `fd`'s terminal foreground process group.
@@ -189,8 +209,21 @@ fn read_fd(fd: RawFd, buf: &mut [u8]) -> io::Result<Read> {
 
 /// Poll `fds` for readability; returns which are readable (or hung up).
 fn poll_in(fds: &[RawFd], timeout: Duration) -> io::Result<Vec<bool>> {
-    let mut p: Vec<libc::pollfd> = fds.iter().map(|fd| libc::pollfd { fd: *fd, events: libc::POLLIN, revents: 0 }).collect();
-    let r = unsafe { libc::poll(p.as_mut_ptr(), p.len() as libc::nfds_t, timeout.as_millis().min(i32::MAX as u128) as i32) };
+    let mut p: Vec<libc::pollfd> = fds
+        .iter()
+        .map(|fd| libc::pollfd {
+            fd: *fd,
+            events: libc::POLLIN,
+            revents: 0,
+        })
+        .collect();
+    let r = unsafe {
+        libc::poll(
+            p.as_mut_ptr(),
+            p.len() as libc::nfds_t,
+            timeout.as_millis().min(i32::MAX as u128) as i32,
+        )
+    };
     if r < 0 {
         let e = io::Error::last_os_error();
         if e.kind() == io::ErrorKind::Interrupted {
@@ -198,7 +231,9 @@ fn poll_in(fds: &[RawFd], timeout: Duration) -> io::Result<Vec<bool>> {
         }
         return Err(e);
     }
-    Ok(p.iter().map(|x| x.revents & (libc::POLLIN | libc::POLLHUP | libc::POLLERR) != 0).collect())
+    Ok(p.iter()
+        .map(|x| x.revents & (libc::POLLIN | libc::POLLHUP | libc::POLLERR) != 0)
+        .collect())
 }
 
 const CHUNK: usize = 64 * 1024;
@@ -206,7 +241,16 @@ const CHUNK: usize = 64 * 1024;
 impl Relay {
     /// Relay between the developer's terminal (`input`, `output`) and the pty `master`.
     pub fn new(input: RawFd, output: RawFd, master: OwnedFd) -> Relay {
-        Relay { input, output, master, parser: VtParser::new(), paused: false, buf: vec![], forwarding: true, hung_up: false }
+        Relay {
+            input,
+            output,
+            master,
+            parser: VtParser::new(),
+            paused: false,
+            buf: vec![],
+            forwarding: true,
+            hung_up: false,
+        }
     }
     /// The master descriptor.
     pub fn master(&self) -> RawFd {
@@ -215,7 +259,11 @@ impl Relay {
 
     fn emit(&mut self, b: &[u8]) -> io::Result<()> {
         self.parser.feed(b);
-        if self.forwarding { write_all(self.output, b) } else { Ok(()) }
+        if self.forwarding {
+            write_all(self.output, b)
+        } else {
+            Ok(())
+        }
     }
 
     /// Wait up to `timeout` and move whatever data is ready in both directions.
@@ -242,7 +290,11 @@ impl Relay {
         if read_master {
             if ready[i] {
                 let mut b = vec![0u8; CHUNK];
-                let cap = if self.paused { (PAUSE_BUFFER - self.buf.len()).min(CHUNK) } else { CHUNK };
+                let cap = if self.paused {
+                    (PAUSE_BUFFER - self.buf.len()).min(CHUNK)
+                } else {
+                    CHUNK
+                };
                 match read_fd(self.master(), &mut b[..cap])? {
                     Read::Data(n) => {
                         if self.paused {

@@ -7,7 +7,7 @@ pub mod local;
 pub mod replay;
 pub mod scrub;
 pub mod store;
-pub(crate) mod time;
+pub mod time;
 pub mod verify;
 pub mod writer;
 
@@ -156,7 +156,9 @@ pub fn bytes_value(bytes: &[u8]) -> serde_json::Value {
     use base64::Engine;
     match std::str::from_utf8(bytes) {
         Ok(s) => serde_json::Value::String(s.to_string()),
-        Err(_) => serde_json::json!({ "b64": base64::engine::general_purpose::STANDARD.encode(bytes) }),
+        Err(_) => {
+            serde_json::json!({ "b64": base64::engine::general_purpose::STANDARD.encode(bytes) })
+        }
     }
 }
 

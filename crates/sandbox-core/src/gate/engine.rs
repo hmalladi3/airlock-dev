@@ -40,7 +40,10 @@ pub enum Grant {
 pub enum Verdict {
     Allow(Option<Grant>),
     /// `403` (EGR renders it) with `reason` and a one-line `body`.
-    Deny { reason: String, body: String },
+    Deny {
+        reason: String,
+        body: String,
+    },
 }
 
 /// The terminal side of a prompt, provided by the CLI over PROC's pty relay (PROC-PTY-003).
@@ -85,7 +88,13 @@ pub struct GateConfig {
 
 impl Default for GateConfig {
     fn default() -> Self {
-        GateConfig { interactive: true, unknown_deny: false, prompt_timeout: Duration::from_secs(60), input_guard: Duration::from_millis(400), sigil: "K7QF".into() }
+        GateConfig {
+            interactive: true,
+            unknown_deny: false,
+            prompt_timeout: Duration::from_secs(60),
+            input_guard: Duration::from_millis(400),
+            sigil: "K7QF".into(),
+        }
     }
 }
 
@@ -156,7 +165,10 @@ pub struct Gate {
 }
 
 fn deny(reason: &str, body: String) -> Verdict {
-    Verdict::Deny { reason: reason.into(), body }
+    Verdict::Deny {
+        reason: reason.into(),
+        body,
+    }
 }
 
 fn layer_name(l: LayerKind) -> &'static str {
@@ -197,7 +209,11 @@ impl Inner {
 
     fn record(&self, s: &Subject<'_>, v: &Verdict, outcome: &str, start: Instant) {
         let rules: Vec<serde_json::Value> = s.rules.iter().map(|r| json!({"id": r.id, "layer": layer_name(r.layer), "action": format!("{:?}", r.action).to_lowercase()})).collect();
-        let class = s.rules.iter().map(|r| r.class).max_by_key(|c| class_rank(*c));
+        let class = s
+            .rules
+            .iter()
+            .map(|r| r.class)
+            .max_by_key(|c| class_rank(*c));
         let mut d = json!({
             "kind": s.kind,
             "host": s.host,
@@ -220,21 +236,40 @@ impl Inner {
         if let Verdict::Deny { reason, .. } = v {
             d["reason"] = json!(reason);
         }
-        let serde_json::Value::Object(data) = d else { unreachable!() };
-        self.hooks.audit(Event { ev_ns: time::now_ns(), ty: EventType::GateDecision, data });
+        let serde_json::Value::Object(data) = d else {
+            unreachable!()
+        };
+        self.hooks.audit(Event {
+            ev_ns: time::now_ns(),
+            ty: EventType::GateDecision,
+            data,
+        });
     }
 
     /// Rows 5 and 6 of GATE-NET-001, then queue a prompt and wait for its decision.
     fn prompt(&self, key: String, view: PromptView, net: bool, cancel: &Cancel, what: &str) -> Res {
         let mut st = self.lock();
         if st.degraded {
-            return Res { verdict: deny("audit_degraded", self.degraded_body(what)), outcome: "audit_degraded" };
+            return Res {
+                verdict: deny("audit_degraded", self.degraded_body(what)),
+                outcome: "audit_degraded",
+            };
         }
         if st.shutdown {
-            return Res { verdict: deny("shutdown", format!("airlock: {what} denied: the session is ending (shutdown)\n")), outcome: "shutdown" };
+            return Res {
+                verdict: deny(
+                    "shutdown",
+                    format!("airlock: {what} denied: the session is ending (shutdown)\n"),
+                ),
+                outcome: "shutdown",
+            };
         }
         let now = Instant::now();
-        while st.shown_at.front().is_some_and(|t| now.duration_since(*t) > FLOOD_WINDOW) {
+        while st
+            .shown_at
+            .front()
+            .is_some_and(|t| now.duration_since(*t) > FLOOD_WINDOW)
+        {
             st.shown_at.pop_front();
         }
         if st.flood_until.is_none_or(|u| now >= u) && st.shown_at.len() > FLOOD_PROMPTS {
@@ -244,22 +279,40 @@ impl Inner {
             // The request that starts the flood waits (briefly) for the notice to go up.
             let t0 = Instant::now();
             while st.notice == Some(false) && t0.elapsed() < Duration::from_millis(500) {
-                st = self.cv.wait_timeout(st, POLL).unwrap_or_else(|e| e.into_inner()).0;
+                st = self
+                    .cv
+                    .wait_timeout(st, POLL)
+                    .unwrap_or_else(|e| e.into_inner())
+                    .0;
             }
         }
         if st.flood_until.is_some_and(|u| now < u) {
             return Res {
-                verdict: deny("auto_denied_flood", format!("airlock: {what} denied: too many requests needing approval; auto-denying for 5 min (auto_denied_flood)\n")),
+                verdict: deny(
+                    "auto_denied_flood",
+                    format!(
+                        "airlock: {what} denied: too many requests needing approval; auto-denying for 5 min (auto_denied_flood)\n"
+                    ),
+                ),
                 outcome: "auto_denied_flood",
             };
         }
         if st.denials.get(&key).copied().unwrap_or(0) >= 2 {
             return Res {
-                verdict: deny("auto_denied_repeat", format!("airlock: {what} denied: you denied it twice this session (auto_denied_repeat)\n")),
+                verdict: deny(
+                    "auto_denied_repeat",
+                    format!(
+                        "airlock: {what} denied: you denied it twice this session (auto_denied_repeat)\n"
+                    ),
+                ),
                 outcome: "auto_denied_repeat",
             };
         }
-        let existing = st.entries.iter().find(|(_, e)| e.key == key && e.res.is_none()).map(|(id, _)| *id);
+        let existing = st
+            .entries
+            .iter()
+            .find(|(_, e)| e.key == key && e.res.is_none())
+            .map(|(id, _)| *id);
         let id = match existing {
             Some(id) => {
                 st.entries.get_mut(&id).expect("entry").waiters += 1;
@@ -268,13 +321,28 @@ impl Inner {
             None => {
                 if st.queue.len() >= QUEUE_CAP {
                     return Res {
-                        verdict: deny("prompt_queue_full", format!("airlock: {what} denied: too many prompts are waiting (prompt_queue_full)\n")),
+                        verdict: deny(
+                            "prompt_queue_full",
+                            format!(
+                                "airlock: {what} denied: too many prompts are waiting (prompt_queue_full)\n"
+                            ),
+                        ),
                         outcome: "prompt_queue_full",
                     };
                 }
                 let id = st.next;
                 st.next += 1;
-                st.entries.insert(id, Entry { key, view, net, waiters: 1, shown: false, res: None });
+                st.entries.insert(
+                    id,
+                    Entry {
+                        key,
+                        view,
+                        net,
+                        waiters: 1,
+                        shown: false,
+                        res: None,
+                    },
+                );
                 st.queue.push_back(id);
                 self.cv.notify_all();
                 id
@@ -295,9 +363,16 @@ impl Inner {
                     st.entries.remove(&id);
                     st.queue.retain(|q| *q != id);
                 }
-                return Res { verdict: deny("cancelled", String::new()), outcome: "cancelled" };
+                return Res {
+                    verdict: deny("cancelled", String::new()),
+                    outcome: "cancelled",
+                };
             }
-            st = self.cv.wait_timeout(st, POLL).unwrap_or_else(|e| e.into_inner()).0;
+            st = self
+                .cv
+                .wait_timeout(st, POLL)
+                .unwrap_or_else(|e| e.into_inner())
+                .0;
         }
     }
 
@@ -310,7 +385,10 @@ impl Inner {
         let queued: Vec<u64> = st.queue.drain(..).collect();
         for id in queued {
             if let Some(e) = st.entries.get_mut(&id) {
-                e.res = Some(Res { verdict: deny(reason, format!("airlock: request denied ({reason})\n")), outcome: reason });
+                e.res = Some(Res {
+                    verdict: deny(reason, format!("airlock: request denied ({reason})\n")),
+                    outcome: reason,
+                });
             }
         }
         self.cv.notify_all();
@@ -325,10 +403,16 @@ impl Inner {
                 if st.stop {
                     return;
                 }
-                if !st.suspended && (st.notice == Some(false) || (st.current.is_none() && !st.queue.is_empty())) {
+                if !st.suspended
+                    && (st.notice == Some(false) || (st.current.is_none() && !st.queue.is_empty()))
+                {
                     break;
                 }
-                st = self.cv.wait_timeout(st, Duration::from_millis(200)).unwrap_or_else(|e| e.into_inner()).0;
+                st = self
+                    .cv
+                    .wait_timeout(st, Duration::from_millis(200))
+                    .unwrap_or_else(|e| e.into_inner())
+                    .0;
             }
             if st.notice == Some(false) {
                 st.notice = Some(true);
@@ -338,7 +422,9 @@ impl Inner {
                 continue;
             }
             let id = st.queue.pop_front().expect("queued");
-            let Some(e) = st.entries.get_mut(&id) else { continue };
+            let Some(e) = st.entries.get_mut(&id) else {
+                continue;
+            };
             e.shown = true;
             let (view, net, key) = (e.view.clone(), e.net, e.key.clone());
             st.current = Some(id);
@@ -361,7 +447,9 @@ impl Inner {
                         Verdict::Allow(Some(Grant::Session | Grant::Allowlist)) => {
                             st.session.insert(grant_key.unwrap_or(key));
                         }
-                        Verdict::Deny { reason, .. } if reason == "denied" => *st.denials.entry(key).or_default() += 1,
+                        Verdict::Deny { reason, .. } if reason == "denied" => {
+                            *st.denials.entry(key).or_default() += 1
+                        }
                         _ => {}
                     }
                     if let Some(e) = st.entries.get_mut(&id) {
@@ -378,10 +466,25 @@ impl Inner {
     fn interrupt(&self) -> Option<Shown> {
         let st = self.lock();
         if st.degraded {
-            return Some(Shown::Done(Res { verdict: deny("audit_degraded", self.degraded_body("request")), outcome: "audit_degraded" }, None));
+            return Some(Shown::Done(
+                Res {
+                    verdict: deny("audit_degraded", self.degraded_body("request")),
+                    outcome: "audit_degraded",
+                },
+                None,
+            ));
         }
         if st.shutdown || st.stop {
-            return Some(Shown::Done(Res { verdict: deny("shutdown", "airlock: request denied: the session is ending (shutdown)\n".into()), outcome: "shutdown" }, None));
+            return Some(Shown::Done(
+                Res {
+                    verdict: deny(
+                        "shutdown",
+                        "airlock: request denied: the session is ending (shutdown)\n".into(),
+                    ),
+                    outcome: "shutdown",
+                },
+                None,
+            ));
         }
         if st.suspended {
             return Some(Shown::Suspended);
@@ -405,7 +508,12 @@ impl Inner {
     }
 
     /// Keys after the input guard, or the interrupting state. `None` on timeout.
-    fn keys(&self, drawn: Instant, deadline: Instant, dec: &mut KeyDecoder) -> Result<Vec<Key>, Option<Shown>> {
+    fn keys(
+        &self,
+        drawn: Instant,
+        deadline: Instant,
+        dec: &mut KeyDecoder,
+    ) -> Result<Vec<Key>, Option<Shown>> {
         loop {
             if let Some(s) = self.interrupt() {
                 return Err(Some(s));
@@ -414,7 +522,9 @@ impl Inner {
             if now >= deadline {
                 return Err(None);
             }
-            let Some(bytes) = self.overlay.read(POLL.min(deadline - now)) else { continue };
+            let Some(bytes) = self.overlay.read(POLL.min(deadline - now)) else {
+                continue;
+            };
             // Input during the guard is discarded whole (GATE-UI-006).
             if drawn.elapsed() < self.cfg.input_guard {
                 continue;
@@ -442,12 +552,26 @@ impl Inner {
                     return Shown::Suspended;
                 }
                 Err(Some(Shown::Done(r, _))) => break 'decide r,
-                Err(None) => break 'decide Res { verdict: deny("timeout", format!("airlock: {}:{} was not approved in time (timeout)\n", view.host, view.port)), outcome: "timeout" },
+                Err(None) => {
+                    break 'decide Res {
+                        verdict: deny(
+                            "timeout",
+                            format!(
+                                "airlock: {}:{} was not approved in time (timeout)\n",
+                                view.host, view.port
+                            ),
+                        ),
+                        outcome: "timeout",
+                    };
+                }
             };
             for k in keys {
                 if confirming {
                     if k == Key::Enter {
-                        break 'decide Res { verdict: Verdict::Allow(Some(Grant::Allowlist)), outcome: "allowlist" };
+                        break 'decide Res {
+                            verdict: Verdict::Allow(Some(Grant::Allowlist)),
+                            outcome: "allowlist",
+                        };
                     }
                     confirming = false;
                     lines = ui::render(view);
@@ -455,8 +579,18 @@ impl Inner {
                     continue;
                 }
                 match k {
-                    Key::Char('o') => break 'decide Res { verdict: Verdict::Allow(Some(Grant::Once)), outcome: "approve_once" },
-                    Key::Char('s') => break 'decide Res { verdict: Verdict::Allow(Some(Grant::Session)), outcome: "allow_session" },
+                    Key::Char('o') => {
+                        break 'decide Res {
+                            verdict: Verdict::Allow(Some(Grant::Once)),
+                            outcome: "approve_once",
+                        };
+                    }
+                    Key::Char('s') => {
+                        break 'decide Res {
+                            verdict: Verdict::Allow(Some(Grant::Session)),
+                            outcome: "allow_session",
+                        };
+                    }
                     Key::Char('a') if net => {
                         confirming = true;
                         lines = ui::render_confirm(view);
@@ -464,7 +598,16 @@ impl Inner {
                         drawn = drawn.min(Instant::now());
                     }
                     Key::Char('d') | Key::Esc | Key::CtrlC | Key::CtrlZ | Key::CtrlD => {
-                        break 'decide Res { verdict: deny("denied", format!("airlock: {}:{} was denied by the developer (denied)\n", view.host, view.port)), outcome: "deny" };
+                        break 'decide Res {
+                            verdict: deny(
+                                "denied",
+                                format!(
+                                    "airlock: {}:{} was denied by the developer (denied)\n",
+                                    view.host, view.port
+                                ),
+                            ),
+                            outcome: "deny",
+                        };
                     }
                     _ => {}
                 }
@@ -475,7 +618,13 @@ impl Inner {
             && let Err(refusal) = self.hooks.persist_allow(&view.host, view.port)
         {
             self.refused(view, &refusal);
-            return Shown::Done(Res { verdict: Verdict::Allow(Some(Grant::Once)), outcome: "approve_once" }, None);
+            return Shown::Done(
+                Res {
+                    verdict: Verdict::Allow(Some(Grant::Once)),
+                    outcome: "approve_once",
+                },
+                None,
+            );
         }
         Shown::Done(res, None)
     }
@@ -483,10 +632,19 @@ impl Inner {
     /// The second overlay after POL refuses to persist (GATE-CH-004).
     fn refused(&self, view: &PromptView, r: &PersistRefusal) {
         let mut body = vec![
-            format!("could not save {} to network.allow: {}", ui::sanitize(&view.host, ui::HOST_CAP), ui::sanitize(&r.reason, ui::REASON_CAP)),
+            format!(
+                "could not save {} to network.allow: {}",
+                ui::sanitize(&view.host, ui::HOST_CAP),
+                ui::sanitize(&r.reason, ui::REASON_CAP)
+            ),
             "allowed once instead. The file changed:".to_string(),
         ];
-        body.extend(r.diff.lines().take(12).map(|l| format!("  {}", ui::sanitize(l, ui::PATH_CAP))));
+        body.extend(
+            r.diff
+                .lines()
+                .take(12)
+                .map(|l| format!("  {}", ui::sanitize(l, ui::PATH_CAP))),
+        );
         body.push(String::new());
         body.push("press any key to continue".into());
         let lines = ui::frame(&self.cfg.sigil, &body);
@@ -499,7 +657,10 @@ impl Inner {
 
     /// The flood notice, with `k` to keep prompting (GATE-Q-008/009).
     fn flood_notice(&self) {
-        let body = vec!["too many requests needing approval; auto-denying for 5 min — [k] keep prompting".to_string()];
+        let body = vec![
+            "too many requests needing approval; auto-denying for 5 min — [k] keep prompting"
+                .to_string(),
+        ];
         let lines = ui::frame(&self.cfg.sigil, &body);
         self.open_box(&lines);
         let drawn = Instant::now();
@@ -514,7 +675,14 @@ impl Inner {
                 st.flood_until = None;
                 st.shown_at.clear();
             }
-            let s = Subject { kind: "flood", host: "", port: 0, method: None, path: None, rules: &[] };
+            let s = Subject {
+                kind: "flood",
+                host: "",
+                port: 0,
+                method: None,
+                path: None,
+                rules: &[],
+            };
             self.record(&s, &Verdict::Allow(None), "flood_override", drawn);
         }
         self.close_box(lines.len(), true);
@@ -539,10 +707,25 @@ impl Drop for Gate {
 
 impl Gate {
     // @spec GATE-Q-001, GATE-Q-002, GATE-Q-003, GATE-Q-007, GATE-Q-008, GATE-Q-009, GATE-Q-010, GATE-UI-001, GATE-UI-007, GATE-UI-008
-    pub fn new(rules: Vec<GateRule>, cfg: GateConfig, overlay: Arc<dyn Overlay>, hooks: Arc<dyn GateHooks>) -> Gate {
-        let inner = Arc::new(Inner { cfg, rules, overlay, hooks, st: Mutex::new(St::default()), cv: Condvar::new() });
+    pub fn new(
+        rules: Vec<GateRule>,
+        cfg: GateConfig,
+        overlay: Arc<dyn Overlay>,
+        hooks: Arc<dyn GateHooks>,
+    ) -> Gate {
+        let inner = Arc::new(Inner {
+            cfg,
+            rules,
+            overlay,
+            hooks,
+            st: Mutex::new(St::default()),
+            cv: Condvar::new(),
+        });
         let w = inner.clone();
-        std::thread::Builder::new().name("airlock-gate-prompt".into()).spawn(move || w.worker()).expect("spawn the prompt thread");
+        std::thread::Builder::new()
+            .name("airlock-gate-prompt".into())
+            .spawn(move || w.worker())
+            .expect("spawn the prompt thread");
         Gate { inner }
     }
 
@@ -553,7 +736,14 @@ impl Gate {
         let i = &self.inner;
         let key = format!("{}:{}", d.host, d.port);
         let what = format!("connection to {key}");
-        let subject = Subject { kind: "network", host: &d.host, port: d.port, method: None, path: None, rules: &[] };
+        let subject = Subject {
+            kind: "network",
+            host: &d.host,
+            port: d.port,
+            method: None,
+            path: None,
+            rules: &[],
+        };
         let finish = |v: Verdict, outcome: &str| {
             i.record(&subject, &v, outcome, start);
             v
@@ -564,17 +754,28 @@ impl Gate {
                 .signals
                 .iter()
                 .filter_map(|s| match s {
-                    GateSignal::DestinationMismatch { host, credential } if *host == d.host => Some(credential.clone()),
+                    GateSignal::DestinationMismatch { host, credential } if *host == d.host => {
+                        Some(credential.clone())
+                    }
                     _ => None,
                 })
                 .collect();
             (st.degraded, st.session.contains(&key), sig)
         };
         if degraded {
-            return finish(deny("audit_degraded", i.degraded_body(&what)), "audit_degraded");
+            return finish(
+                deny("audit_degraded", i.degraded_body(&what)),
+                "audit_degraded",
+            );
         }
         if i.cfg.unknown_deny {
-            return finish(deny("not_allowlisted", format!("airlock: {key} is not in network.allow (not_allowlisted)\n")), "deny");
+            return finish(
+                deny(
+                    "not_allowlisted",
+                    format!("airlock: {key} is not in network.allow (not_allowlisted)\n"),
+                ),
+                "deny",
+            );
         }
         if approved {
             return finish(Verdict::Allow(None), "allow");
@@ -582,14 +783,24 @@ impl Gate {
         if !i.cfg.interactive {
             let body = format!(
                 "airlock: {key} is not in network.allow and this session is non-interactive (denied_noninteractive); add \"{}\" to network.allow in airlock.toml to allow it\n",
-                if d.port == 443 { d.host.clone() } else { key.clone() }
+                if d.port == 443 {
+                    d.host.clone()
+                } else {
+                    key.clone()
+                }
             );
             return finish(deny("denied_noninteractive", body), "denied_noninteractive");
         }
         let mut reason = "domain not in allowlist".to_string();
         if d.placeholder_seen || !signals.is_empty() {
-            let names = if signals.is_empty() { "a credential".to_string() } else { format!("credential {}", signals.join(", ")) };
-            reason.push_str(&format!("; the request carries a placeholder for {names}, which is not bound to this host"));
+            let names = if signals.is_empty() {
+                "a credential".to_string()
+            } else {
+                format!("credential {}", signals.join(", "))
+            };
+            reason.push_str(&format!(
+                "; the request carries a placeholder for {names}, which is not bound to this host"
+            ));
         }
         let view = PromptView {
             sigil: i.cfg.sigil.clone(),
@@ -612,29 +823,58 @@ impl Gate {
         let i = &self.inner;
         let matched = matching(&i.rules, req, facts);
         let path = req.path();
-        let subject = Subject { kind: "request", host: &req.host, port: req.port, method: Some(&req.method), path: Some(path), rules: &matched };
+        let subject = Subject {
+            kind: "request",
+            host: &req.host,
+            port: req.port,
+            method: Some(&req.method),
+            path: Some(path),
+            rules: &matched,
+        };
         let finish = |v: Verdict, outcome: &str| {
             i.record(&subject, &v, outcome, start);
             v
         };
         let what = format!("{} {}{}", req.method, req.host, path);
         if i.lock().degraded {
-            return finish(deny("audit_degraded", i.degraded_body(&what)), "audit_degraded");
+            return finish(
+                deny("audit_degraded", i.degraded_body(&what)),
+                "audit_degraded",
+            );
         }
         match combined(&matched) {
             Action::Allow => return finish(Verdict::Allow(None), "allow"),
             Action::Deny => {
-                let r = matched.iter().find(|r| r.action == Action::Deny).expect("a deny rule");
-                let body = format!("airlock: {what} denied by gate rule {} ({}): {}\n", r.id, layer_name(r.layer), ui::sanitize(&r.reason, ui::REASON_CAP));
+                let r = matched
+                    .iter()
+                    .find(|r| r.action == Action::Deny)
+                    .expect("a deny rule");
+                let body = format!(
+                    "airlock: {what} denied by gate rule {} ({}): {}\n",
+                    r.id,
+                    layer_name(r.layer),
+                    ui::sanitize(&r.reason, ui::REASON_CAP)
+                );
                 return finish(deny(&format!("gate_denied:{}", r.id), body), "deny");
             }
             Action::Prompt => {}
         }
-        let prompting: Vec<&GateRule> = matched.iter().copied().filter(|r| r.action == Action::Prompt).collect();
+        let prompting: Vec<&GateRule> = matched
+            .iter()
+            .copied()
+            .filter(|r| r.action == Action::Prompt)
+            .collect();
         let mut ids: Vec<&str> = prompting.iter().map(|r| r.id.as_str()).collect();
         ids.sort();
         ids.dedup();
-        let mut key = format!("{}|{}:{}|{}|{}", ids.join(","), req.host, req.port, req.method.to_ascii_uppercase(), path);
+        let mut key = format!(
+            "{}|{}:{}|{}|{}",
+            ids.join(","),
+            req.host,
+            req.port,
+            req.method.to_ascii_uppercase(),
+            path
+        );
         if !facts.push.is_empty()
             && let Some(b) = &req.body_prefix
             && let Ok(cmds) = super::push::parse_commands(&b.bytes, b.complete)
@@ -654,13 +894,25 @@ impl Gate {
             );
             return finish(deny("denied_noninteractive", body), "denied_noninteractive");
         }
-        let class = prompting.iter().map(|r| r.class).max_by_key(|c| class_rank(*c)).unwrap_or(Class::Write);
+        let class = prompting
+            .iter()
+            .map(|r| r.class)
+            .max_by_key(|c| class_rank(*c))
+            .unwrap_or(Class::Write);
         let view = PromptView {
             sigil: i.cfg.sigil.clone(),
             process: None,
             host: req.host.clone(),
             port: req.port,
-            action: Some(ActionView { class, method: req.method.clone(), path: path.to_string(), rules: prompting.iter().map(|r| (r.id.clone(), r.layer, r.reason.clone())).collect() }),
+            action: Some(ActionView {
+                class,
+                method: req.method.clone(),
+                path: path.to_string(),
+                rules: prompting
+                    .iter()
+                    .map(|r| (r.id.clone(), r.layer, r.reason.clone()))
+                    .collect(),
+            }),
             private_addr: None,
             reason: None,
             timeout_secs: i.cfg.prompt_timeout.as_secs() as u32,
@@ -671,7 +923,10 @@ impl Gate {
 
     /// Whether `host:port` has a session approval.
     pub fn approved(&self, host: &str, port: u16) -> bool {
-        self.inner.lock().session.contains(&format!("{host}:{port}"))
+        self.inner
+            .lock()
+            .session
+            .contains(&format!("{host}:{port}"))
     }
 
     /// CRED's signals (`foreign_credential`, `destination_mismatch`), surfaced in the next
@@ -700,7 +955,12 @@ impl Gate {
         // Wait (bounded) for the shown prompt to close before PROC restores the terminal.
         let t0 = Instant::now();
         while st.current.is_some() && t0.elapsed() < Duration::from_secs(1) {
-            st = self.inner.cv.wait_timeout(st, POLL).unwrap_or_else(|e| e.into_inner()).0;
+            st = self
+                .inner
+                .cv
+                .wait_timeout(st, POLL)
+                .unwrap_or_else(|e| e.into_inner())
+                .0;
         }
     }
 

@@ -10,11 +10,15 @@ use std::time::Duration;
 
 use common::World;
 use sandbox_core::gate::graphql::{classify, classify_request, operation_texts};
-use sandbox_core::gate::push::{Command, Malformed, WalkLimits, classify as classify_push, is_ancestor, parse_commands};
-use sandbox_core::gate::ui::{ActionView, Key, KeyDecoder, PromptView, preamble, provenance_tag, render, sanitize};
+use sandbox_core::gate::push::{
+    Command, Malformed, WalkLimits, classify as classify_push, is_ancestor, parse_commands,
+};
+use sandbox_core::gate::ui::{
+    ActionView, Key, KeyDecoder, PromptView, preamble, provenance_tag, render, sanitize,
+};
 use sandbox_core::gate::{
-    Action, Class, Facts, GateRule, GraphqlOp, PushKind, builtin_rules, combined, git_hosts, glob_match, inspection_hosts, matching, normalize_path,
-    protected_refs, rules,
+    Action, Class, Facts, GateRule, GraphqlOp, PushKind, builtin_rules, combined, git_hosts,
+    glob_match, inspection_hosts, matching, normalize_path, protected_refs, rules,
 };
 use sandbox_core::http::{BodyPrefix, Request};
 use sandbox_core::policy::builtin::BuiltinProvider;
@@ -25,7 +29,11 @@ use sandbox_core::policy::{LayerKind, ResolvedPolicy};
 fn resolved(user: &str) -> ResolvedPolicy {
     let w = World::new();
     w.write_user_config(user);
-    Resolver { providers: vec![Box::new(BuiltinProvider), Box::new(UserFileProvider)] }.resolve(&w.ctx(), &mut NoHooks).unwrap()
+    Resolver {
+        providers: vec![Box::new(BuiltinProvider), Box::new(UserFileProvider)],
+    }
+    .resolve(&w.ctx(), &mut NoHooks)
+    .unwrap()
 }
 
 fn req(method: &str, host: &str, target: &str) -> Request {
@@ -78,19 +86,32 @@ reason = "Tracker"
 fn rule_001_schema() {
     let r = rules(&resolved(USER_RULES)).unwrap();
     let d = r.iter().find(|r| r.id == "deploy-delete").unwrap();
-    assert_eq!((d.class, d.action, d.layer), (Class::Destructive, Action::Deny, LayerKind::User));
+    assert_eq!(
+        (d.class, d.action, d.layer),
+        (Class::Destructive, Action::Deny, LayerKind::User)
+    );
     assert_eq!(d.reason, "No deleting releases");
     assert_eq!(d.matches[0].methods, ["DELETE"]);
     assert_eq!(d.matches[0].path.as_deref(), Some("/apps/*/releases/**"));
     assert_eq!(d.matches[0].hosts[0].host, "api.deploy.example");
-    assert!(r.iter().any(|r| r.id == "github-rest-delete" && r.layer == LayerKind::Builtin), "built-ins follow");
+    assert!(
+        r.iter()
+            .any(|r| r.id == "github-rest-delete" && r.layer == LayerKind::Builtin),
+        "built-ins follow"
+    );
 
     let gq = rules(&resolved(
         "[[gate]]\nid = \"g\"\nmatch = { host = \"api.x.example\", graphql = \"mutation\" }\nclass = \"write\"\naction = \"prompt\"\nreason = \"r\"\n\n[[gate]]\nid = \"p\"\nmatch = { host = \"git.x.example\", git_push = \"non_fast_forward\" }\nclass = \"destructive\"\naction = \"prompt\"\nreason = \"r\"\n",
     ))
     .unwrap();
-    assert_eq!(gq.iter().find(|r| r.id == "g").unwrap().matches[0].graphql, Some(GraphqlOp::Mutation));
-    assert_eq!(gq.iter().find(|r| r.id == "p").unwrap().matches[0].git_push, Some(PushKind::NonFastForward));
+    assert_eq!(
+        gq.iter().find(|r| r.id == "g").unwrap().matches[0].graphql,
+        Some(GraphqlOp::Mutation)
+    );
+    assert_eq!(
+        gq.iter().find(|r| r.id == "p").unwrap().matches[0].git_push,
+        Some(PushKind::NonFastForward)
+    );
 
     for bad in [
         "[[gate]]\nid = \"b\"\nmatch = { host = \"a.example\" }\nclass = \"nuclear\"\naction = \"prompt\"\nreason = \"r\"\n",
@@ -108,13 +129,34 @@ fn rule_001_schema() {
 #[test]
 fn rule_002_inspection_hosts() {
     let r = rules(&resolved(USER_RULES)).unwrap();
-    let hosts: Vec<String> = inspection_hosts(&r).iter().map(|d| d.host.clone()).collect();
+    let hosts: Vec<String> = inspection_hosts(&r)
+        .iter()
+        .map(|d| d.host.clone())
+        .collect();
     assert!(hosts.contains(&"api.deploy.example".to_string()));
-    assert!(hosts.contains(&"api.github.com".to_string()) && hosts.contains(&"registry.npmjs.org".to_string()));
-    assert!(!hosts.contains(&"tracker.example".to_string()), "a host-only rule needs no inspection");
-    assert!(r.iter().find(|r| r.id == "hostonly").is_some_and(|r| !r.inspects()));
-    assert!(r.iter().find(|r| r.id == "github-graphql-mutation").is_some_and(|r| r.needs_body()));
-    assert!(r.iter().find(|r| r.id == "github-rest-delete").is_some_and(|r| r.inspects() && !r.needs_body()));
+    assert!(
+        hosts.contains(&"api.github.com".to_string())
+            && hosts.contains(&"registry.npmjs.org".to_string())
+    );
+    assert!(
+        !hosts.contains(&"tracker.example".to_string()),
+        "a host-only rule needs no inspection"
+    );
+    assert!(
+        r.iter()
+            .find(|r| r.id == "hostonly")
+            .is_some_and(|r| !r.inspects())
+    );
+    assert!(
+        r.iter()
+            .find(|r| r.id == "github-graphql-mutation")
+            .is_some_and(|r| r.needs_body())
+    );
+    assert!(
+        r.iter()
+            .find(|r| r.id == "github-rest-delete")
+            .is_some_and(|r| r.inspects() && !r.needs_body())
+    );
 }
 
 // @spec GATE-RULE-003
@@ -125,12 +167,39 @@ fn rule_003_path_globs() {
     assert!(glob_match("/apps/**", "/apps/web/x/releases"));
     assert!(glob_match("/gists/**", "/gists/abc/comments"));
     assert!(!glob_match("/gists/**", "/gistsx"));
-    assert_eq!(normalize_path("/a/./b/../c%41"), ("/a/cA".to_string(), false));
+    assert_eq!(
+        normalize_path("/a/./b/../c%41"),
+        ("/a/cA".to_string(), false)
+    );
     assert_eq!(normalize_path("/repos/%61cme/app").0, "/repos/acme/app");
     let r = rules(&resolved(USER_RULES)).unwrap();
-    assert_eq!(matched(&r, &req("DELETE", "api.deploy.example", "/apps/x/./releases/v1/../v2?force=1")), ["deploy-delete"]);
-    assert_eq!(matched(&r, &req("DELETE", "api.deploy.example", "/apps/x/y/releases/v1")), Vec::<String>::new(), "* is one segment");
-    assert_eq!(matched(&r, &req("DELETE", "api.deploy.example", "/apps/%78/releases/v1")), ["deploy-delete"], "matched decoded");
+    assert_eq!(
+        matched(
+            &r,
+            &req(
+                "DELETE",
+                "api.deploy.example",
+                "/apps/x/./releases/v1/../v2?force=1"
+            )
+        ),
+        ["deploy-delete"]
+    );
+    assert_eq!(
+        matched(
+            &r,
+            &req("DELETE", "api.deploy.example", "/apps/x/y/releases/v1")
+        ),
+        Vec::<String>::new(),
+        "* is one segment"
+    );
+    assert_eq!(
+        matched(
+            &r,
+            &req("DELETE", "api.deploy.example", "/apps/%78/releases/v1")
+        ),
+        ["deploy-delete"],
+        "matched decoded"
+    );
 }
 
 // @spec GATE-RULE-004
@@ -143,8 +212,15 @@ fn rule_004_ambiguous_paths() {
     // An allow rule never matches an ambiguous path; prompt and deny rules always do.
     let m = matched(&r, &req("GET", "api.deploy.example", "/x%2Fy"));
     assert!(!m.contains(&"deploy-read".to_string()), "{m:?}");
-    let m = matched(&r, &req("DELETE", "api.deploy.example", "/unrelated%2Fpath"));
-    assert_eq!(m, ["deploy-delete"], "a deny rule matches whatever its path");
+    let m = matched(
+        &r,
+        &req("DELETE", "api.deploy.example", "/unrelated%2Fpath"),
+    );
+    assert_eq!(
+        m,
+        ["deploy-delete"],
+        "a deny rule matches whatever its path"
+    );
     let m = matched(&r, &req("GET", "api.deploy.example", "/unrelated%00"));
     assert!(m.is_empty(), "methods still have to match: {m:?}");
 }
@@ -156,9 +232,18 @@ fn rule_006_most_restrictive_wins() {
     let get = |id: &str| r.iter().find(|x| x.id == id).unwrap();
     assert_eq!(combined(&[]), Action::Allow);
     assert_eq!(combined(&[get("deploy-read")]), Action::Allow);
-    assert_eq!(combined(&[get("deploy-read"), get("hostonly")]), Action::Prompt);
-    assert_eq!(combined(&[get("hostonly"), get("deploy-delete"), get("deploy-read")]), Action::Deny);
-    assert!(matched(&r, &req("POST", "api.unrelated.example", "/")).is_empty(), "unmatched: allowed");
+    assert_eq!(
+        combined(&[get("deploy-read"), get("hostonly")]),
+        Action::Prompt
+    );
+    assert_eq!(
+        combined(&[get("hostonly"), get("deploy-delete"), get("deploy-read")]),
+        Action::Deny
+    );
+    assert!(
+        matched(&r, &req("POST", "api.unrelated.example", "/")).is_empty(),
+        "unmatched: allowed"
+    );
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -169,34 +254,154 @@ fn rule_006_most_restrictive_wins() {
 fn bi_001_builtin_rules() {
     let b = builtin();
     let cases: &[(&str, &str, &str, &[&str])] = &[
-        ("DELETE", "api.github.com", "/repos/acme/app", &["github-rest-delete"]),
+        (
+            "DELETE",
+            "api.github.com",
+            "/repos/acme/app",
+            &["github-rest-delete"],
+        ),
         ("POST", "api.github.com", "/gists", &["github-gists"]),
         ("PATCH", "api.github.com", "/gists/abc", &["github-gists"]),
-        ("POST", "api.github.com", "/gists/abc/comments", &["github-gists"]),
-        ("POST", "api.github.com", "/user/repos", &["github-repo-create"]),
-        ("POST", "api.github.com", "/orgs/acme/repos", &["github-repo-create"]),
-        ("POST", "api.github.com", "/repos/acme/app/forks", &["github-repo-create"]),
-        ("POST", "api.github.com", "/repos/acme/app/generate", &["github-repo-create"]),
-        ("PATCH", "api.github.com", "/repos/acme/app", &["github-repo-settings"]),
-        ("POST", "api.github.com", "/repos/acme/app/transfer", &["github-repo-settings"]),
-        ("PUT", "api.github.com", "/repos/acme/app/collaborators/eve", &["github-access"]),
-        ("POST", "api.github.com", "/repos/acme/app/keys", &["github-access"]),
+        (
+            "POST",
+            "api.github.com",
+            "/gists/abc/comments",
+            &["github-gists"],
+        ),
+        (
+            "POST",
+            "api.github.com",
+            "/user/repos",
+            &["github-repo-create"],
+        ),
+        (
+            "POST",
+            "api.github.com",
+            "/orgs/acme/repos",
+            &["github-repo-create"],
+        ),
+        (
+            "POST",
+            "api.github.com",
+            "/repos/acme/app/forks",
+            &["github-repo-create"],
+        ),
+        (
+            "POST",
+            "api.github.com",
+            "/repos/acme/app/generate",
+            &["github-repo-create"],
+        ),
+        (
+            "PATCH",
+            "api.github.com",
+            "/repos/acme/app",
+            &["github-repo-settings"],
+        ),
+        (
+            "POST",
+            "api.github.com",
+            "/repos/acme/app/transfer",
+            &["github-repo-settings"],
+        ),
+        (
+            "PUT",
+            "api.github.com",
+            "/repos/acme/app/collaborators/eve",
+            &["github-access"],
+        ),
+        (
+            "POST",
+            "api.github.com",
+            "/repos/acme/app/keys",
+            &["github-access"],
+        ),
         ("POST", "api.github.com", "/user/keys", &["github-access"]),
-        ("POST", "api.github.com", "/user/gpg_keys", &["github-access"]),
-        ("POST", "api.github.com", "/user/ssh_signing_keys", &["github-access"]),
-        ("POST", "api.github.com", "/repos/acme/app/hooks", &["github-access"]),
-        ("POST", "api.github.com", "/orgs/acme/hooks", &["github-access"]),
-        ("PUT", "api.github.com", "/orgs/acme/memberships/eve", &["github-access"]),
-        ("PUT", "api.github.com", "/repos/acme/app/actions/secrets/TOKEN", &["github-actions-secrets"]),
-        ("PUT", "api.github.com", "/orgs/acme/actions/secrets/TOKEN", &["github-actions-secrets"]),
-        ("PUT", "api.github.com", "/repos/acme/app/environments/prod/secrets/TOKEN", &["github-actions-secrets"]),
-        ("PUT", "registry.npmjs.org", "/left-pad", &["package-publish"]),
-        ("PUT", "registry.npmjs.org", "/@scope%2fpkg", &["package-publish"]),
+        (
+            "POST",
+            "api.github.com",
+            "/user/gpg_keys",
+            &["github-access"],
+        ),
+        (
+            "POST",
+            "api.github.com",
+            "/user/ssh_signing_keys",
+            &["github-access"],
+        ),
+        (
+            "POST",
+            "api.github.com",
+            "/repos/acme/app/hooks",
+            &["github-access"],
+        ),
+        (
+            "POST",
+            "api.github.com",
+            "/orgs/acme/hooks",
+            &["github-access"],
+        ),
+        (
+            "PUT",
+            "api.github.com",
+            "/orgs/acme/memberships/eve",
+            &["github-access"],
+        ),
+        (
+            "PUT",
+            "api.github.com",
+            "/repos/acme/app/actions/secrets/TOKEN",
+            &["github-actions-secrets"],
+        ),
+        (
+            "PUT",
+            "api.github.com",
+            "/orgs/acme/actions/secrets/TOKEN",
+            &["github-actions-secrets"],
+        ),
+        (
+            "PUT",
+            "api.github.com",
+            "/repos/acme/app/environments/prod/secrets/TOKEN",
+            &["github-actions-secrets"],
+        ),
+        (
+            "PUT",
+            "registry.npmjs.org",
+            "/left-pad",
+            &["package-publish"],
+        ),
+        (
+            "PUT",
+            "registry.npmjs.org",
+            "/@scope%2fpkg",
+            &["package-publish"],
+        ),
         ("POST", "upload.pypi.org", "/legacy/", &["package-publish"]),
-        ("PUT", "crates.io", "/api/v1/crates/new", &["package-publish"]),
-        ("POST", "hooks.slack.com", "/services/T/B/x", &["chat-webhooks"]),
-        ("POST", "discord.com", "/api/webhooks/1/abc", &["chat-webhooks"]),
-        ("POST", "api.telegram.org", "/bot1:abc/sendMessage", &["chat-webhooks"]),
+        (
+            "PUT",
+            "crates.io",
+            "/api/v1/crates/new",
+            &["package-publish"],
+        ),
+        (
+            "POST",
+            "hooks.slack.com",
+            "/services/T/B/x",
+            &["chat-webhooks"],
+        ),
+        (
+            "POST",
+            "discord.com",
+            "/api/webhooks/1/abc",
+            &["chat-webhooks"],
+        ),
+        (
+            "POST",
+            "api.telegram.org",
+            "/bot1:abc/sendMessage",
+            &["chat-webhooks"],
+        ),
     ];
     for (m, h, p, want) in cases {
         assert_eq!(matched(&b, &req(m, h, p)), *want, "{m} {h}{p}");
@@ -211,7 +416,11 @@ fn bi_001_builtin_rules() {
     ] {
         assert!(matched(&b, &req(m, h, p)).is_empty(), "{m} {h}{p}");
     }
-    let get = |id: &str| b.iter().find(|r| r.id == id).unwrap_or_else(|| panic!("{id}"));
+    let get = |id: &str| {
+        b.iter()
+            .find(|r| r.id == id)
+            .unwrap_or_else(|| panic!("{id}"))
+    };
     for (id, class) in [
         ("github-rest-delete", Class::Destructive),
         ("github-graphql-mutation", Class::Write),
@@ -226,29 +435,88 @@ fn bi_001_builtin_rules() {
         ("git-push-force", Class::Destructive),
         ("chat-webhooks", Class::Write),
     ] {
-        assert_eq!((get(id).class, get(id).action, get(id).layer), (class, Action::Prompt, LayerKind::Builtin), "{id}");
+        assert_eq!(
+            (get(id).class, get(id).action, get(id).layer),
+            (class, Action::Prompt, LayerKind::Builtin),
+            "{id}"
+        );
     }
     // GraphQL and push rules match through facts.
-    let gql = Facts { graphql: Some(GraphqlOp::Mutation), push: vec![] };
-    assert_eq!(ids(&matching(&b, &req("POST", "api.github.com", "/graphql"), &gql)), ["github-graphql-mutation"]);
-    let q = Facts { graphql: Some(GraphqlOp::Query), push: vec![] };
+    let gql = Facts {
+        graphql: Some(GraphqlOp::Mutation),
+        push: vec![],
+    };
+    assert_eq!(
+        ids(&matching(
+            &b,
+            &req("POST", "api.github.com", "/graphql"),
+            &gql
+        )),
+        ["github-graphql-mutation"]
+    );
+    let q = Facts {
+        graphql: Some(GraphqlOp::Query),
+        push: vec![],
+    };
     assert!(matching(&b, &req("POST", "api.github.com", "/graphql"), &q).is_empty());
-    let push = Facts { graphql: None, push: vec![PushKind::Delete, PushKind::NonFastForward] };
-    assert_eq!(ids(&matching(&b, &req("POST", "github.com", "/acme/app.git/git-receive-pack"), &push)), ["git-push-delete", "git-push-force"]);
+    let push = Facts {
+        graphql: None,
+        push: vec![PushKind::Delete, PushKind::NonFastForward],
+    };
+    assert_eq!(
+        ids(&matching(
+            &b,
+            &req("POST", "github.com", "/acme/app.git/git-receive-pack"),
+            &push
+        )),
+        ["git-push-delete", "git-push-force"]
+    );
 }
 
 // @spec GATE-BI-002, GATE-BI-003
 #[test]
 fn bi_002_003_git_hosts_and_protected_refs() {
-    let p = resolved("[gating]\ngit_hosts = [\"git.corp.example\"]\nprotected_refs = [\"refs/heads/prod\"]\n");
+    let p = resolved(
+        "[gating]\ngit_hosts = [\"git.corp.example\"]\nprotected_refs = [\"refs/heads/prod\"]\n",
+    );
     let hosts: Vec<String> = git_hosts(&p).iter().map(|d| d.host.clone()).collect();
-    assert_eq!(hosts, ["github.com", "gitlab.com", "bitbucket.org", "git.corp.example"]);
+    assert_eq!(
+        hosts,
+        [
+            "github.com",
+            "gitlab.com",
+            "bitbucket.org",
+            "git.corp.example"
+        ]
+    );
     let b = builtin_rules(&git_hosts(&p));
-    let push = Facts { graphql: None, push: vec![PushKind::ProtectedRef] };
-    assert_eq!(ids(&matching(&b, &req("POST", "git.corp.example", "/x.git/git-receive-pack"), &push)), ["git-push-protected"]);
-    assert!(matching(&b, &req("POST", "git.other.example", "/x.git/git-receive-pack"), &push).is_empty());
+    let push = Facts {
+        graphql: None,
+        push: vec![PushKind::ProtectedRef],
+    };
+    assert_eq!(
+        ids(&matching(
+            &b,
+            &req("POST", "git.corp.example", "/x.git/git-receive-pack"),
+            &push
+        )),
+        ["git-push-protected"]
+    );
+    assert!(
+        matching(
+            &b,
+            &req("POST", "git.other.example", "/x.git/git-receive-pack"),
+            &push
+        )
+        .is_empty()
+    );
     let refs = protected_refs(&p);
-    for r in ["refs/heads/main", "refs/heads/master", "refs/heads/release/**", "refs/heads/prod"] {
+    for r in [
+        "refs/heads/main",
+        "refs/heads/master",
+        "refs/heads/release/**",
+        "refs/heads/prod",
+    ] {
         assert!(refs.contains(&r.to_string()), "{r}: {refs:?}");
     }
 }
@@ -258,22 +526,47 @@ fn bi_002_003_git_hosts_and_protected_refs() {
 
 fn body(r: Request, bytes: &[u8]) -> Request {
     let mut r = r;
-    r.body_prefix = Some(BodyPrefix { bytes: bytes.to_vec(), complete: true, undecodable: false });
+    r.body_prefix = Some(BodyPrefix {
+        bytes: bytes.to_vec(),
+        complete: true,
+        undecodable: false,
+    });
     r
 }
 
 // @spec GATE-GQL-001
 #[test]
 fn gql_001_operation_sources() {
-    let json = body(req("POST", "api.github.com", "/graphql").with_header("Content-Type", "application/json"), br#"{"query":"mutation { x }","variables":{}}"#);
+    let json = body(
+        req("POST", "api.github.com", "/graphql").with_header("Content-Type", "application/json"),
+        br#"{"query":"mutation { x }","variables":{}}"#,
+    );
     assert_eq!(operation_texts(&json).unwrap(), ["mutation { x }"]);
-    let batch = body(req("POST", "api.github.com", "/graphql").with_header("Content-Type", "application/json"), br#"[{"query":"{ a }"},{"query":"mutation { b }"}]"#);
-    assert_eq!(operation_texts(&batch).unwrap(), ["{ a }", "mutation { b }"]);
-    let raw = body(req("POST", "api.github.com", "/graphql").with_header("Content-Type", "application/graphql"), b"mutation { c }");
+    let batch = body(
+        req("POST", "api.github.com", "/graphql").with_header("Content-Type", "application/json"),
+        br#"[{"query":"{ a }"},{"query":"mutation { b }"}]"#,
+    );
+    assert_eq!(
+        operation_texts(&batch).unwrap(),
+        ["{ a }", "mutation { b }"]
+    );
+    let raw = body(
+        req("POST", "api.github.com", "/graphql")
+            .with_header("Content-Type", "application/graphql"),
+        b"mutation { c }",
+    );
     assert_eq!(operation_texts(&raw).unwrap(), ["mutation { c }"]);
-    let get = req("GET", "api.github.com", "/graphql?query=mutation%20%7B%20d%20%7D");
+    let get = req(
+        "GET",
+        "api.github.com",
+        "/graphql?query=mutation%20%7B%20d%20%7D",
+    );
     assert_eq!(operation_texts(&get).unwrap(), ["mutation { d }"]);
-    assert_eq!(classify_request(&batch), Some(GraphqlOp::Mutation), "any element");
+    assert_eq!(
+        classify_request(&batch),
+        Some(GraphqlOp::Mutation),
+        "any element"
+    );
 }
 
 // @spec GATE-GQL-002, GATE-GQL-003
@@ -307,12 +600,27 @@ fn gql_002_003_lexer_and_classification() {
 // @spec GATE-BUF-001, GATE-BUF-002
 #[test]
 fn buf_001_002_limits_and_undecodable() {
-    let mut big = body(req("POST", "api.github.com", "/graphql").with_header("Content-Type", "application/json"), br#"{"query":"{ a "#);
+    let mut big = body(
+        req("POST", "api.github.com", "/graphql").with_header("Content-Type", "application/json"),
+        br#"{"query":"{ a "#,
+    );
     big.body_prefix.as_mut().unwrap().complete = false;
-    assert_eq!(classify_request(&big), Some(GraphqlOp::Mutation), "a prefix that doesn't hold the whole body");
+    assert_eq!(
+        classify_request(&big),
+        Some(GraphqlOp::Mutation),
+        "a prefix that doesn't hold the whole body"
+    );
     let mut bad = req("POST", "api.github.com", "/graphql");
-    bad.body_prefix = Some(BodyPrefix { bytes: vec![], complete: false, undecodable: true });
-    assert_eq!(classify_request(&bad), Some(GraphqlOp::Mutation), "undecodable");
+    bad.body_prefix = Some(BodyPrefix {
+        bytes: vec![],
+        complete: false,
+        undecodable: true,
+    });
+    assert_eq!(
+        classify_request(&bad),
+        Some(GraphqlOp::Mutation),
+        "undecodable"
+    );
     // Push sections over 64 KiB match every git_push condition.
     let mut huge = Vec::new();
     while huge.len() <= 64 * 1024 {
@@ -342,14 +650,37 @@ fn section(lines: &[String]) -> Vec<u8> {
 // @spec GATE-PUSH-001, GATE-PUSH-003
 #[test]
 fn push_001_003_command_section() {
-    let mut b = section(&[format!("{O1} {O2} refs/heads/main\0report-status side-band-64k\n"), format!("{O2} {Z40} refs/heads/old\n")]);
+    let mut b = section(&[
+        format!("{O1} {O2} refs/heads/main\0report-status side-band-64k\n"),
+        format!("{O2} {Z40} refs/heads/old\n"),
+    ]);
     b.extend(pkt("push-option-ignored\n"));
     b.extend(b"0000PACK\x00\x00\x00\x02");
     let c = parse_commands(&b, false).unwrap();
-    assert_eq!(c, [Command { old: O1.into(), new: O2.into(), refname: "refs/heads/main".into() }, Command { old: O2.into(), new: Z40.into(), refname: "refs/heads/old".into() }]);
+    assert_eq!(
+        c,
+        [
+            Command {
+                old: O1.into(),
+                new: O2.into(),
+                refname: "refs/heads/main".into()
+            },
+            Command {
+                old: O2.into(),
+                new: Z40.into(),
+                refname: "refs/heads/old".into()
+            }
+        ]
+    );
     assert_eq!(parse_commands(b"0000", true).unwrap(), [], "the probe");
     let s256 = "a".repeat(64);
-    assert_eq!(parse_commands(&section(&[format!("{s256} {s256} refs/heads/x\n")]), true).unwrap().len(), 1, "SHA-256 ids");
+    assert_eq!(
+        parse_commands(&section(&[format!("{s256} {s256} refs/heads/x\n")]), true)
+            .unwrap()
+            .len(),
+        1,
+        "SHA-256 ids"
+    );
     for bad in [
         section(&[format!("{O1} {} refs/heads/x\n", "a".repeat(64))]),
         section(&[format!("{O1} {O2}refs/heads/x\n")]),
@@ -357,7 +688,12 @@ fn push_001_003_command_section() {
         b"00zz".to_vec(),
         pkt(&format!("{O1} {O2} refs/heads/x\n")),
     ] {
-        assert_eq!(parse_commands(&bad, true), Err(Malformed::Malformed), "{}", String::from_utf8_lossy(&bad));
+        assert_eq!(
+            parse_commands(&bad, true),
+            Err(Malformed::Malformed),
+            "{}",
+            String::from_utf8_lossy(&bad)
+        );
     }
 }
 
@@ -378,7 +714,14 @@ fn push_002_signed_pushes() {
         "push-cert-end\n".into(),
     ]);
     let c = parse_commands(&b, true).unwrap();
-    assert_eq!(c, [Command { old: O1.into(), new: Z40.into(), refname: "refs/heads/gone".into() }]);
+    assert_eq!(
+        c,
+        [Command {
+            old: O1.into(),
+            new: Z40.into(),
+            refname: "refs/heads/gone".into()
+        }]
+    );
 }
 
 // @spec GATE-PUSH-004
@@ -389,8 +732,22 @@ fn push_004_malformed_matches_every_push_rule() {
     let _ = d;
     // The caller turns Err into every class; the classes are what rules match on.
     let b = builtin();
-    let all = Facts { graphql: None, push: vec![PushKind::Delete, PushKind::ProtectedRef, PushKind::NonFastForward] };
-    assert_eq!(ids(&matching(&b, &req("POST", "github.com", "/a/b.git/git-receive-pack"), &all)), ["git-push-delete", "git-push-force", "git-push-protected"]);
+    let all = Facts {
+        graphql: None,
+        push: vec![
+            PushKind::Delete,
+            PushKind::ProtectedRef,
+            PushKind::NonFastForward,
+        ],
+    };
+    assert_eq!(
+        ids(&matching(
+            &b,
+            &req("POST", "github.com", "/a/b.git/git-receive-pack"),
+            &all
+        )),
+        ["git-push-delete", "git-push-force", "git-push-protected"]
+    );
 }
 
 /// A repository built with the git CLI (tests only; the implementation never runs git).
@@ -409,13 +766,24 @@ impl Repo {
     }
     fn git(&self, args: &[&str]) -> String {
         let o = Cmd::new("git")
-            .args(["-c", "user.name=t", "-c", "user.email=t@e", "-c", "commit.gpgsign=false"])
+            .args([
+                "-c",
+                "user.name=t",
+                "-c",
+                "user.email=t@e",
+                "-c",
+                "commit.gpgsign=false",
+            ])
             .args(args)
             .current_dir(&self.dir)
             .env_remove("GIT_DIR")
             .output()
             .unwrap();
-        assert!(o.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&o.stderr));
+        assert!(
+            o.status.success(),
+            "git {args:?}: {}",
+            String::from_utf8_lossy(&o.stderr)
+        );
         String::from_utf8(o.stdout).unwrap().trim().to_string()
     }
     fn commit(&self, msg: &str) -> String {
@@ -448,12 +816,25 @@ fn push_007_ancestry_from_verified_objects() {
     fs::write(r.gitdir().join("info/grafts"), format!("{c} {b}\n")).unwrap();
     r.git(&["replace", "--graft", &c, &b]);
     r.git(&["commit-graph", "write", "--reachable"]);
-    assert_eq!(is_ancestor(&r.gitdir(), &b, &c, lim()), Some(false), "grafts and replacements ignored");
+    assert_eq!(
+        is_ancestor(&r.gitdir(), &b, &c, lim()),
+        Some(false),
+        "grafts and replacements ignored"
+    );
 
     // Packed objects are read too.
     r.git(&["gc", "-q", "--prune=now"]);
-    assert!(fs::read_dir(r.gitdir().join("objects/pack")).unwrap().count() > 0);
-    assert_eq!(is_ancestor(&r.gitdir(), &a, &b, lim()), Some(true), "from packs");
+    assert!(
+        fs::read_dir(r.gitdir().join("objects/pack"))
+            .unwrap()
+            .count()
+            > 0
+    );
+    assert_eq!(
+        is_ancestor(&r.gitdir(), &a, &b, lim()),
+        Some(true),
+        "from packs"
+    );
     assert_eq!(is_ancestor(&r.gitdir(), &b, &c, lim()), Some(false));
 }
 
@@ -468,17 +849,26 @@ fn push_008_uncertain_is_none() {
     let a = r.commit("a");
     let b = r.commit("b");
     // Missing object.
-    assert_eq!(is_ancestor(&r.gitdir(), &O1.replace('1', "3"), &b, lim()), None);
+    assert_eq!(
+        is_ancestor(&r.gitdir(), &O1.replace('1', "3"), &b, lim()),
+        None
+    );
     // A forged loose object: content that doesn't hash to its name.
     let c = r.commit("c");
-    let forged = format!("tree 4b825dc642cb6eb9a060e54bf8d69288fbee4904\nparent {a}\nauthor x <x> 1 +0000\ncommitter x <x> 1 +0000\n\nforged\n");
+    let forged = format!(
+        "tree 4b825dc642cb6eb9a060e54bf8d69288fbee4904\nparent {a}\nauthor x <x> 1 +0000\ncommitter x <x> 1 +0000\n\nforged\n"
+    );
     let raw = format!("commit {}\0{forged}", forged.len());
     let mut z = flate2::write::ZlibEncoder::new(vec![], flate2::Compression::default());
     std::io::Write::write_all(&mut z, raw.as_bytes()).unwrap();
     let p = loose_path(&r.gitdir(), &c);
     fs::set_permissions(&p, std::os::unix::fs::PermissionsExt::from_mode(0o644)).unwrap();
     fs::write(&p, z.finish().unwrap()).unwrap();
-    assert_eq!(is_ancestor(&r.gitdir(), &b, &c, lim()), None, "fails verification");
+    assert_eq!(
+        is_ancestor(&r.gitdir(), &b, &c, lim()),
+        None,
+        "fails verification"
+    );
 
     // Shallow.
     let s = Repo::new();
@@ -494,8 +884,30 @@ fn push_008_uncertain_is_none() {
         l.commit(&i.to_string());
     }
     let last = l.git(&["rev-parse", "HEAD"]);
-    assert_eq!(is_ancestor(&l.gitdir(), &first, &last, WalkLimits { max_commits: 5, max_time: Duration::from_secs(5) }), None);
-    assert_eq!(is_ancestor(&l.gitdir(), &first, &last, WalkLimits { max_commits: 100, max_time: Duration::ZERO }), None);
+    assert_eq!(
+        is_ancestor(
+            &l.gitdir(),
+            &first,
+            &last,
+            WalkLimits {
+                max_commits: 5,
+                max_time: Duration::from_secs(5)
+            }
+        ),
+        None
+    );
+    assert_eq!(
+        is_ancestor(
+            &l.gitdir(),
+            &first,
+            &last,
+            WalkLimits {
+                max_commits: 100,
+                max_time: Duration::ZERO
+            }
+        ),
+        None
+    );
     assert_eq!(is_ancestor(&l.gitdir(), &first, &last, lim()), Some(true));
 }
 
@@ -507,21 +919,51 @@ fn push_005_006_command_classes() {
     let b = r.commit("b");
     r.git(&["checkout", "-q", "-b", "side", &a]);
     let c = r.commit("c");
-    let prot = vec!["refs/heads/main".to_string(), "refs/heads/release/**".to_string()];
-    let cmd = |old: &str, new: &str, r: &str| Command { old: old.into(), new: new.into(), refname: r.into() };
+    let prot = vec![
+        "refs/heads/main".to_string(),
+        "refs/heads/release/**".to_string(),
+    ];
+    let cmd = |old: &str, new: &str, r: &str| Command {
+        old: old.into(),
+        new: new.into(),
+        refname: r.into(),
+    };
     let cls = |cmds: &[Command]| {
         let mut v = classify_push(cmds, &r.gitdir(), &prot, lim());
         v.sort_by_key(|k| *k as u8);
         v.dedup();
         v
     };
-    assert_eq!(cls(&[cmd(&a, &b, "refs/heads/feature")]), [], "fast-forward to an unprotected ref");
+    assert_eq!(
+        cls(&[cmd(&a, &b, "refs/heads/feature")]),
+        [],
+        "fast-forward to an unprotected ref"
+    );
     assert_eq!(cls(&[cmd(Z40, &b, "refs/heads/new")]), [], "creating a ref");
-    assert_eq!(cls(&[cmd(&b, Z40, "refs/heads/feature")]), [PushKind::Delete]);
-    assert_eq!(cls(&[cmd(&a, &b, "refs/heads/main")]), [PushKind::ProtectedRef]);
-    assert_eq!(cls(&[cmd(&a, &b, "refs/heads/release/1.0")]), [PushKind::ProtectedRef]);
-    assert_eq!(cls(&[cmd(&b, &c, "refs/heads/feature")]), [PushKind::NonFastForward]);
-    assert_eq!(cls(&[cmd(&b, Z40, "refs/heads/main"), cmd(&b, &c, "refs/heads/x")]), [PushKind::Delete, PushKind::ProtectedRef, PushKind::NonFastForward]);
+    assert_eq!(
+        cls(&[cmd(&b, Z40, "refs/heads/feature")]),
+        [PushKind::Delete]
+    );
+    assert_eq!(
+        cls(&[cmd(&a, &b, "refs/heads/main")]),
+        [PushKind::ProtectedRef]
+    );
+    assert_eq!(
+        cls(&[cmd(&a, &b, "refs/heads/release/1.0")]),
+        [PushKind::ProtectedRef]
+    );
+    assert_eq!(
+        cls(&[cmd(&b, &c, "refs/heads/feature")]),
+        [PushKind::NonFastForward]
+    );
+    assert_eq!(
+        cls(&[cmd(&b, Z40, "refs/heads/main"), cmd(&b, &c, "refs/heads/x")]),
+        [
+            PushKind::Delete,
+            PushKind::ProtectedRef,
+            PushKind::NonFastForward
+        ]
+    );
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -538,7 +980,10 @@ fn ui_004_sanitize_and_truncate() {
     let long = "x".repeat(300);
     let s = sanitize(&long, 120);
     assert_eq!(s.chars().count(), 120);
-    assert!(s.contains('…') && s.starts_with('x') && s.ends_with('x'), "middle-truncated");
+    assert!(
+        s.contains('…') && s.starts_with('x') && s.ends_with('x'),
+        "middle-truncated"
+    );
 }
 
 // @spec GATE-UI-005
@@ -565,7 +1010,19 @@ fn ui_002_003_render() {
         timeout_secs: 60,
     };
     let text = render(&net).join("\n");
-    for want in ["K7QF", "node (pid 4121)", "api.example.com:443", "[builtin] domain not in allowlist", "private network address", "10.1.2.3", "[o]", "[s]", "[a]", "[d]", "60s"] {
+    for want in [
+        "K7QF",
+        "node (pid 4121)",
+        "api.example.com:443",
+        "[builtin] domain not in allowlist",
+        "private network address",
+        "10.1.2.3",
+        "[o]",
+        "[s]",
+        "[a]",
+        "[d]",
+        "60s",
+    ] {
         assert!(text.contains(want), "{want} missing:\n{text}");
     }
     let act = PromptView {
@@ -573,7 +1030,18 @@ fn ui_002_003_render() {
             class: Class::Destructive,
             method: "DELETE".into(),
             path: "/repos/acme/app".into(),
-            rules: vec![("github-rest-delete".into(), LayerKind::Builtin, "Deleting GitHub resources".into()), ("proj".into(), LayerKind::Project, "Use the release process\x1b[31m".into())],
+            rules: vec![
+                (
+                    "github-rest-delete".into(),
+                    LayerKind::Builtin,
+                    "Deleting GitHub resources".into(),
+                ),
+                (
+                    "proj".into(),
+                    LayerKind::Project,
+                    "Use the release process\x1b[31m".into(),
+                ),
+            ],
         }),
         private_addr: None,
         reason: None,
@@ -581,10 +1049,18 @@ fn ui_002_003_render() {
         ..net
     };
     let text = render(&act).join("\n");
-    for want in ["destructive: DELETE api.github.com/repos/acme/app", "github-rest-delete", "[builtin] Deleting GitHub resources", "[project] Use the release process\\u{1b}[31m"] {
+    for want in [
+        "destructive: DELETE api.github.com/repos/acme/app",
+        "github-rest-delete",
+        "[builtin] Deleting GitHub resources",
+        "[project] Use the release process\\u{1b}[31m",
+    ] {
         assert!(text.contains(want), "{want} missing:\n{text}");
     }
-    assert!(!text.contains("[a]"), "no permanent allowlisting for actions (GATE-CH-003)");
+    assert!(
+        !text.contains("[a]"),
+        "no permanent allowlisting for actions (GATE-CH-003)"
+    );
     assert!(!text.contains("private network"));
 }
 
@@ -592,7 +1068,14 @@ fn ui_002_003_render() {
 #[test]
 fn ui_001_preamble() {
     let p = String::from_utf8(preamble()).unwrap();
-    for (seq, what) in [("\x1b7", "save cursor"), ("\x1b[0m", "reset attributes"), ("\x1b[?25h", "show cursor"), ("\x1b[?2004l", "bracketed paste off"), ("\x1b[?1000l", "mouse off"), ("\x1b[?1006l", "SGR mouse off")] {
+    for (seq, what) in [
+        ("\x1b7", "save cursor"),
+        ("\x1b[0m", "reset attributes"),
+        ("\x1b[?25h", "show cursor"),
+        ("\x1b[?2004l", "bracketed paste off"),
+        ("\x1b[?1000l", "mouse off"),
+        ("\x1b[?1006l", "SGR mouse off"),
+    ] {
         assert!(p.contains(seq), "{what}");
     }
 }
@@ -606,12 +1089,19 @@ fn ui_006_key_decoding() {
     assert_eq!(d.feed(b"\x1bOP"), [], "SS3 discarded");
     assert_eq!(d.feed(b"\x1b]0;title\x07"), [], "OSC discarded");
     assert_eq!(d.feed(b"\x1bP1$r\x1b\\"), [], "DCS discarded");
-    assert_eq!(d.feed(b"\x1b[200~aaaa\x1b[201~"), [], "bracketed paste discarded");
+    assert_eq!(
+        d.feed(b"\x1b[200~aaaa\x1b[201~"),
+        [],
+        "bracketed paste discarded"
+    );
     // Split across reads.
     assert_eq!(d.feed(b"\x1b[200~ao"), []);
     assert_eq!(d.feed(b"s\x1b[201~d"), [Key::Char('d')]);
     assert_eq!(d.feed(b"\r"), [Key::Enter]);
-    assert_eq!(d.feed(b"\x03\x1a\x04"), [Key::CtrlC, Key::CtrlZ, Key::CtrlD]);
+    assert_eq!(
+        d.feed(b"\x03\x1a\x04"),
+        [Key::CtrlC, Key::CtrlZ, Key::CtrlD]
+    );
     // A lone Esc (no sequence follows in the same read) is a keypress.
     assert_eq!(d.feed(b"\x1b"), [Key::Esc]);
 }

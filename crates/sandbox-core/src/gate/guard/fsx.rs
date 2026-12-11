@@ -13,10 +13,15 @@ fn cstr(name: &OsStr) -> io::Result<CString> {
 }
 
 fn check(rc: libc::c_int) -> io::Result<libc::c_int> {
-    if rc < 0 { Err(io::Error::last_os_error()) } else { Ok(rc) }
+    if rc < 0 {
+        Err(io::Error::last_os_error())
+    } else {
+        Ok(rc)
+    }
 }
 
-const DIR_FLAGS: libc::c_int = libc::O_RDONLY | libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC;
+const DIR_FLAGS: libc::c_int =
+    libc::O_RDONLY | libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC;
 
 /// A pinned directory handle.
 pub struct Dir(OwnedFd);
@@ -67,7 +72,9 @@ impl Dir {
             if e.is_null() {
                 break;
             }
-            let name = unsafe { std::ffi::CStr::from_ptr((*e).d_name.as_ptr()) }.to_bytes().to_vec();
+            let name = unsafe { std::ffi::CStr::from_ptr((*e).d_name.as_ptr()) }
+                .to_bytes()
+                .to_vec();
             if name != b"." && name != b".." {
                 out.push(OsString::from_vec(name));
             }
@@ -79,12 +86,19 @@ impl Dir {
     pub fn lstat(&self, name: &OsStr) -> io::Result<Option<(Kind, u64, u64)>> {
         let n = cstr(name)?;
         let mut st: libc::stat = unsafe { std::mem::zeroed() };
-        if unsafe { libc::fstatat(self.fd(), n.as_ptr(), &mut st, libc::AT_SYMLINK_NOFOLLOW) } != 0 {
+        if unsafe { libc::fstatat(self.fd(), n.as_ptr(), &mut st, libc::AT_SYMLINK_NOFOLLOW) } != 0
+        {
             let e = io::Error::last_os_error();
-            return if e.kind() == io::ErrorKind::NotFound { Ok(None) } else { Err(e) };
+            return if e.kind() == io::ErrorKind::NotFound {
+                Ok(None)
+            } else {
+                Err(e)
+            };
         }
         let kind = match st.st_mode & libc::S_IFMT {
-            libc::S_IFREG => Kind::File { mode: (st.st_mode & 0o7777) as u32 },
+            libc::S_IFREG => Kind::File {
+                mode: (st.st_mode & 0o7777) as u32,
+            },
             libc::S_IFLNK => Kind::Link,
             libc::S_IFDIR => Kind::Dir,
             _ => Kind::Other,
@@ -94,10 +108,20 @@ impl Dir {
     /// Read a regular file (`O_NOFOLLOW`); `None` when absent.
     pub fn read(&self, name: &OsStr) -> io::Result<Option<Vec<u8>>> {
         let n = cstr(name)?;
-        let fd = unsafe { libc::openat(self.fd(), n.as_ptr(), libc::O_RDONLY | libc::O_NOFOLLOW | libc::O_CLOEXEC | libc::O_NONBLOCK) };
+        let fd = unsafe {
+            libc::openat(
+                self.fd(),
+                n.as_ptr(),
+                libc::O_RDONLY | libc::O_NOFOLLOW | libc::O_CLOEXEC | libc::O_NONBLOCK,
+            )
+        };
         if fd < 0 {
             let e = io::Error::last_os_error();
-            return if e.kind() == io::ErrorKind::NotFound { Ok(None) } else { Err(e) };
+            return if e.kind() == io::ErrorKind::NotFound {
+                Ok(None)
+            } else {
+                Err(e)
+            };
         }
         let mut f = unsafe { File::from_raw_fd(fd) };
         let mut out = Vec::new();
@@ -107,7 +131,8 @@ impl Dir {
     pub fn readlink(&self, name: &OsStr) -> io::Result<Vec<u8>> {
         let n = cstr(name)?;
         let mut buf = vec![0u8; 4096];
-        let len = unsafe { libc::readlinkat(self.fd(), n.as_ptr(), buf.as_mut_ptr().cast(), buf.len()) };
+        let len =
+            unsafe { libc::readlinkat(self.fd(), n.as_ptr(), buf.as_mut_ptr().cast(), buf.len()) };
         if len < 0 {
             return Err(io::Error::last_os_error());
         }
@@ -122,7 +147,12 @@ impl Dir {
     pub fn create_excl(&self, name: &OsStr, mode: u32) -> io::Result<File> {
         let n = cstr(name)?;
         let fd = check(unsafe {
-            libc::openat(self.fd(), n.as_ptr(), libc::O_WRONLY | libc::O_CREAT | libc::O_EXCL | libc::O_NOFOLLOW | libc::O_CLOEXEC, mode as libc::c_uint)
+            libc::openat(
+                self.fd(),
+                n.as_ptr(),
+                libc::O_WRONLY | libc::O_CREAT | libc::O_EXCL | libc::O_NOFOLLOW | libc::O_CLOEXEC,
+                mode as libc::c_uint,
+            )
         })?;
         let f = unsafe { File::from_raw_fd(fd) };
         // Not subject to the umask.

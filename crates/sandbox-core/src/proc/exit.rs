@@ -30,21 +30,40 @@ pub struct ExitPlan {
 
 // @spec PROC-EXIT-001, PROC-EXIT-003, PROC-EXIT-004, PROC-EXIT-005
 pub fn plan_exit(outcome: &AgentOutcome) -> ExitPlan {
-    let plan = |code, raise, message: Option<String>, audit| ExitPlan { code, raise, message, audit_policy_denial: audit };
+    let plan = |code, raise, message: Option<String>, audit| ExitPlan {
+        code,
+        raise,
+        message,
+        audit_policy_denial: audit,
+    };
     match outcome {
         AgentOutcome::Exited(n) => plan(*n, None, None, false),
         AgentOutcome::Signaled(s) => plan(128 + s, Some(*s), None, false),
-        AgentOutcome::ExecFailed { errno, path, in_read_grant } => {
+        AgentOutcome::ExecFailed {
+            errno,
+            path,
+            in_read_grant,
+        } => {
             let p = path.display();
             if *errno == libc::ENOENT {
                 plan(127, None, Some(format!("{p}: command not found")), false)
             } else if (*errno == libc::EACCES || *errno == libc::EPERM) && !in_read_grant {
-                plan(126, None, Some(format!("denied by policy: {p} is not in any read grant")), true)
+                plan(
+                    126,
+                    None,
+                    Some(format!("denied by policy: {p} is not in any read grant")),
+                    true,
+                )
             } else {
                 let e = std::io::Error::from_raw_os_error(*errno);
                 let msg = e.to_string();
                 let msg = msg.split(" (os error").next().unwrap_or(&msg).to_string();
-                plan(126, None, Some(format!("{p}: cannot execute: {msg}")), false)
+                plan(
+                    126,
+                    None,
+                    Some(format!("{p}: cannot execute: {msg}")),
+                    false,
+                )
             }
         }
     }

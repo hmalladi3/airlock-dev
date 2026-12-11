@@ -14,12 +14,21 @@ use crate::detect::Layers;
 use crate::landlock;
 use crate::notify::{AuditFn, NotifyConfig, ProxyPortFn, Supervisor};
 use crate::seccomp::{
-    self, Arch, FilterOptions, SECCOMP_FILTER_FLAG_NEW_LISTENER, SECCOMP_FILTER_FLAG_WAIT_KILLABLE_RECV, SECCOMP_SET_MODE_FILTER,
-    SockFilter,
+    self, Arch, FilterOptions, SECCOMP_FILTER_FLAG_NEW_LISTENER,
+    SECCOMP_FILTER_FLAG_WAIT_KILLABLE_RECV, SECCOMP_SET_MODE_FILTER, SockFilter,
 };
 
 /// The Linux base read grants (LNX-FS-004).
-pub const BASE_READ: &[&str] = &["/usr", "/bin", "/sbin", "/lib", "/lib64", "/opt", "/sys/fs/cgroup", "/sys/devices/system/cpu"];
+pub const BASE_READ: &[&str] = &[
+    "/usr",
+    "/bin",
+    "/sbin",
+    "/lib",
+    "/lib64",
+    "/opt",
+    "/sys/fs/cgroup",
+    "/sys/devices/system/cpu",
+];
 /// The `/etc` entries granted for reading (LNX-FS-004).
 pub const BASE_ETC: &[&str] = &[
     "ld.so.cache",
@@ -41,7 +50,15 @@ pub const BASE_ETC: &[&str] = &[
     "mime.types",
 ];
 /// The base write grants besides `{tmp}` (LNX-FS-004).
-pub const BASE_WRITE: &[&str] = &["/dev/null", "/dev/zero", "/dev/full", "/dev/random", "/dev/urandom", "/dev/tty", "/dev/ptmx"];
+pub const BASE_WRITE: &[&str] = &[
+    "/dev/null",
+    "/dev/zero",
+    "/dev/full",
+    "/dev/random",
+    "/dev/urandom",
+    "/dev/tty",
+    "/dev/ptmx",
+];
 /// The `/proc` entries granted for reading (LNX-FS-006).
 pub const PROC_READ: &[&str] = &[
     "/proc/cpuinfo",
@@ -64,7 +81,11 @@ pub struct Hooks {
 }
 
 /// Rights Landlock accepts on a non-directory.
-const FILE_RIGHTS: u64 = landlock::EXECUTE | landlock::WRITE_FILE | landlock::READ_FILE | landlock::TRUNCATE | landlock::IOCTL_DEV;
+const FILE_RIGHTS: u64 = landlock::EXECUTE
+    | landlock::WRITE_FILE
+    | landlock::READ_FILE
+    | landlock::TRUNCATE
+    | landlock::IOCTL_DEV;
 const LANDLOCK_RULE_PATH_BENEATH: u32 = 1;
 /// Marks the handshake message that carries the listener (a child report starts with a stage
 /// byte, 1–3).
@@ -108,7 +129,11 @@ pub struct LinuxSandbox {
 impl LinuxSandbox {
     /// Prepare every artifact the child needs (paths as C strings, the BPF program).
     // @spec LNX-FS-002, LNX-FS-003, LNX-FS-004, LNX-FS-005, LNX-FS-006, LNX-FS-007, LNX-FS-009, LNX-UNSAFE-001
-    pub fn prepare(spec: &SandboxSpec, layers: &Layers, hooks: Hooks) -> Result<(LinuxSandbox, Applied), SandboxError> {
+    pub fn prepare(
+        spec: &SandboxSpec,
+        layers: &Layers,
+        hooks: Hooks,
+    ) -> Result<(LinuxSandbox, Applied), SandboxError> {
         let abi = layers.landlock_abi;
         let mut skipped = spec.skipped.clone();
         let mut grants = vec![];
@@ -149,7 +174,11 @@ impl LinuxSandbox {
             add(Path::new("/dev/shm"), write);
         }
 
-        let bpf = seccomp::build(&FilterOptions { arch: Arch::native(), landlock_abi: abi.unwrap_or(0), notify: layers.notify });
+        let bpf = seccomp::build(&FilterOptions {
+            arch: Arch::native(),
+            landlock_abi: abi.unwrap_or(0),
+            notify: layers.notify,
+        });
         let mut write_grants = spec.write.clone();
         write_grants.push(spec.tmp_dir.clone());
         let cfg = NotifyConfig {
@@ -171,7 +200,12 @@ impl LinuxSandbox {
         if layers.notify {
             mechanisms.push("seccomp user notification".to_string());
         }
-        let applied = Applied { mechanisms, skipped, warnings: layers.warnings.clone(), lost: layers.lost.clone() };
+        let applied = Applied {
+            mechanisms,
+            skipped,
+            warnings: layers.warnings.clone(),
+            lost: layers.lost.clone(),
+        };
         let sb = LinuxSandbox {
             grants,
             landlock_abi: abi,
@@ -207,9 +241,21 @@ unsafe fn add_rule(ruleset: i32, path: *const libc::c_char, rights: u64) -> Resu
         return Ok(());
     }
     let mut st: libc::stat = unsafe { std::mem::zeroed() };
-    let is_dir = unsafe { libc::fstat(fd, &mut st) } == 0 && st.st_mode & libc::S_IFMT == libc::S_IFDIR;
-    let pb = PathBeneath { allowed_access: if is_dir { rights } else { rights & FILE_RIGHTS }, parent_fd: fd };
-    let r = unsafe { libc::syscall(libc::SYS_landlock_add_rule, ruleset, LANDLOCK_RULE_PATH_BENEATH, &pb as *const PathBeneath, 0u32) };
+    let is_dir =
+        unsafe { libc::fstat(fd, &mut st) } == 0 && st.st_mode & libc::S_IFMT == libc::S_IFDIR;
+    let pb = PathBeneath {
+        allowed_access: if is_dir { rights } else { rights & FILE_RIGHTS },
+        parent_fd: fd,
+    };
+    let r = unsafe {
+        libc::syscall(
+            libc::SYS_landlock_add_rule,
+            ruleset,
+            LANDLOCK_RULE_PATH_BENEATH,
+            &pb as *const PathBeneath,
+            0u32,
+        )
+    };
     let e = errno();
     unsafe { libc::close(fd) };
     if r < 0 { Err(e) } else { Ok(()) }
@@ -218,7 +264,10 @@ unsafe fn add_rule(ruleset: i32, path: *const libc::c_char, rights: u64) -> Resu
 /// Child side: send the listener over the handshake. Async-signal-safe.
 unsafe fn send_fd(sock: RawFd, fd: i32) -> Result<(), i32> {
     let mut tag = [LISTENER_TAG];
-    let mut iov = libc::iovec { iov_base: tag.as_mut_ptr().cast(), iov_len: 1 };
+    let mut iov = libc::iovec {
+        iov_base: tag.as_mut_ptr().cast(),
+        iov_len: 1,
+    };
     let mut cbuf = [0u64; 4];
     let mut msg: libc::msghdr = unsafe { std::mem::zeroed() };
     msg.msg_iov = &mut iov;
@@ -241,7 +290,10 @@ unsafe fn send_fd(sock: RawFd, fd: i32) -> Result<(), i32> {
 /// Parent side: receive the listener, or the child's failure report.
 fn recv_listener(sock: RawFd) -> std::io::Result<OwnedFd> {
     let mut buf = [0u8; REPORT_LEN];
-    let mut iov = libc::iovec { iov_base: buf.as_mut_ptr().cast(), iov_len: 1 };
+    let mut iov = libc::iovec {
+        iov_base: buf.as_mut_ptr().cast(),
+        iov_len: 1,
+    };
     let mut cbuf = [0u64; 4];
     let mut msg: libc::msghdr = unsafe { std::mem::zeroed() };
     msg.msg_iov = &mut iov;
@@ -276,7 +328,9 @@ fn recv_listener(sock: RawFd) -> std::io::Result<OwnedFd> {
             return Err(std::io::Error::other(rep));
         }
     }
-    Err(std::io::Error::other("the child exited before handing over the seccomp listener"))
+    Err(std::io::Error::other(
+        "the child exited before handing over the seccomp listener",
+    ))
 }
 
 impl ChildSandbox for LinuxSandbox {
@@ -287,10 +341,25 @@ impl ChildSandbox for LinuxSandbox {
                 return Err(errno());
             }
             if let Some(abi) = self.landlock_abi {
-                let attr = RulesetAttr { handled_access_fs: landlock::handled_fs(abi), handled_access_net: 0, scoped: landlock::scoped(abi) };
+                let attr = RulesetAttr {
+                    handled_access_fs: landlock::handled_fs(abi),
+                    handled_access_net: 0,
+                    scoped: landlock::scoped(abi),
+                };
                 // Pass only the fields this ABI knows.
-                let size: usize = if abi >= 6 { 24 } else if abi >= 4 { 16 } else { 8 };
-                let rs = libc::syscall(libc::SYS_landlock_create_ruleset, &attr as *const RulesetAttr, size, 0u32);
+                let size: usize = if abi >= 6 {
+                    24
+                } else if abi >= 4 {
+                    16
+                } else {
+                    8
+                };
+                let rs = libc::syscall(
+                    libc::SYS_landlock_create_ruleset,
+                    &attr as *const RulesetAttr,
+                    size,
+                    0u32,
+                );
                 if rs < 0 {
                     return Err(errno());
                 }
@@ -305,7 +374,10 @@ impl ChildSandbox for LinuxSandbox {
                 }
                 libc::close(rs);
             }
-            let prog = SockFprog { len: self.bpf.len() as u16, filter: self.bpf.as_ptr() };
+            let prog = SockFprog {
+                len: self.bpf.len() as u16,
+                filter: self.bpf.as_ptr(),
+            };
             let mut flags = 0u32;
             if self.notify {
                 flags |= SECCOMP_FILTER_FLAG_NEW_LISTENER;
@@ -313,7 +385,12 @@ impl ChildSandbox for LinuxSandbox {
                     flags |= SECCOMP_FILTER_FLAG_WAIT_KILLABLE_RECV;
                 }
             }
-            let r = libc::syscall(libc::SYS_seccomp, SECCOMP_SET_MODE_FILTER, flags, &prog as *const SockFprog);
+            let r = libc::syscall(
+                libc::SYS_seccomp,
+                SECCOMP_SET_MODE_FILTER,
+                flags,
+                &prog as *const SockFprog,
+            );
             if r < 0 {
                 return Err(errno());
             }

@@ -7,14 +7,25 @@ use super::PolicyError;
 use super::paths::is_within;
 
 fn err(spec: &'static str, message: String) -> PolicyError {
-    PolicyError { spec, file: None, line: None, col: None, message }
+    PolicyError {
+        spec,
+        file: None,
+        line: None,
+        col: None,
+        message,
+    }
 }
 
 /// Walk up from `cwd` to the first directory containing `airlock.toml` or `.git`, stopping before
 /// `home` and at `/` (POL-ROOT-001 to POL-ROOT-003).
 // @spec POL-ROOT-001, POL-ROOT-002, POL-ROOT-003
 pub fn discover_project_root(cwd: &Path, home: &Path) -> Result<PathBuf, PolicyError> {
-    let cwd = fs::canonicalize(cwd).map_err(|e| err("POL-ROOT-001", format!("cannot resolve {}: {e}", cwd.display())))?;
+    let cwd = fs::canonicalize(cwd).map_err(|e| {
+        err(
+            "POL-ROOT-001",
+            format!("cannot resolve {}: {e}", cwd.display()),
+        )
+    })?;
     let home = fs::canonicalize(home).unwrap_or_else(|_| home.to_path_buf());
     let mut root = cwd.clone();
     let mut d = cwd.as_path();
@@ -35,7 +46,10 @@ pub fn discover_project_root(cwd: &Path, home: &Path) -> Result<PathBuf, PolicyE
     if root.parent().is_none() || is_within(&home, &root, false) {
         return Err(err(
             "POL-ROOT-003",
-            format!("project root {} is the home directory, `/`, or an ancestor of home; run airlock inside a project", root.display()),
+            format!(
+                "project root {} is the home directory, `/`, or an ancestor of home; run airlock inside a project",
+                root.display()
+            ),
         ));
     }
     Ok(root)

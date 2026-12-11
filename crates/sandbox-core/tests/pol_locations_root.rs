@@ -8,7 +8,9 @@ use std::os::unix::fs::{PermissionsExt, symlink};
 use std::path::{Path, PathBuf};
 
 use common::World;
-use sandbox_core::policy::locations::{ExpectedType, IntegrityItem, check_integrity, integrity_items};
+use sandbox_core::policy::locations::{
+    ExpectedType, IntegrityItem, check_integrity, integrity_items,
+};
 use sandbox_core::policy::root::discover_project_root;
 use sandbox_core::policy::{EnvSnapshot, Locations};
 
@@ -83,16 +85,33 @@ fn airlock_dirs_inside_project_tmp_or_write_grant_abort() {
 
     let mut inside_project = w.loc.clone();
     inside_project.state_dir = w.project.join(".state/airlock");
-    let e = inside_project.check_placement(&w.project, &w.tmp, &[]).unwrap_err();
+    let e = inside_project
+        .check_placement(&w.project, &w.tmp, &[])
+        .unwrap_err();
     assert_eq!(e.spec, "POL-LOC-004");
-    assert!(e.message.contains(".state/airlock"), "error should name the dir: {e}");
+    assert!(
+        e.message.contains(".state/airlock"),
+        "error should name the dir: {e}"
+    );
 
     let mut inside_tmp = w.loc.clone();
     inside_tmp.config_dir = w.tmp.join("cfg");
-    assert_eq!(inside_tmp.check_placement(&w.project, &w.tmp, &[]).unwrap_err().spec, "POL-LOC-004");
+    assert_eq!(
+        inside_tmp
+            .check_placement(&w.project, &w.tmp, &[])
+            .unwrap_err()
+            .spec,
+        "POL-LOC-004"
+    );
 
     let grant = w.home.join(".cache");
-    assert_eq!(w.loc.check_placement(&w.project, &w.tmp, &[grant]).unwrap_err().spec, "POL-LOC-004");
+    assert_eq!(
+        w.loc
+            .check_placement(&w.project, &w.tmp, &[grant])
+            .unwrap_err()
+            .spec,
+        "POL-LOC-004"
+    );
 }
 
 // @spec POL-LOC-004
@@ -103,11 +122,20 @@ fn placement_check_uses_canonical_paths() {
     symlink(&w.project, &link).unwrap();
     let mut loc = w.loc.clone();
     loc.config_dir = link.join("airlock");
-    assert_eq!(loc.check_placement(&w.project, &w.tmp, &[]).unwrap_err().spec, "POL-LOC-004");
+    assert_eq!(
+        loc.check_placement(&w.project, &w.tmp, &[])
+            .unwrap_err()
+            .spec,
+        "POL-LOC-004"
+    );
 }
 
 fn item(path: PathBuf, expected: ExpectedType) -> IntegrityItem {
-    IntegrityItem { path, expected, optional: false }
+    IntegrityItem {
+        path,
+        expected,
+        optional: false,
+    }
 }
 
 // @spec POL-LOC-005
@@ -116,7 +144,11 @@ fn integrity_accepts_private_owned_files() {
     let w = World::new();
     let cfg = w.loc.config_dir.join("config.toml");
     w.write_user_config("");
-    check_integrity(&[item(w.loc.config_dir.clone(), ExpectedType::Dir), item(cfg, ExpectedType::File)]).unwrap();
+    check_integrity(&[
+        item(w.loc.config_dir.clone(), ExpectedType::Dir),
+        item(cfg, ExpectedType::File),
+    ])
+    .unwrap();
 }
 
 // @spec POL-LOC-005
@@ -136,11 +168,21 @@ fn integrity_rejects_symlinks_and_wrong_types() {
     let w = World::new();
     let link = w.home.join("cfg-link");
     symlink(&w.loc.config_dir, &link).unwrap();
-    assert_eq!(check_integrity(&[item(link, ExpectedType::Dir)]).unwrap_err().spec, "POL-LOC-005");
+    assert_eq!(
+        check_integrity(&[item(link, ExpectedType::Dir)])
+            .unwrap_err()
+            .spec,
+        "POL-LOC-005"
+    );
 
     w.write_user_config("");
     let cfg = w.loc.config_dir.join("config.toml");
-    assert_eq!(check_integrity(&[item(cfg, ExpectedType::Dir)]).unwrap_err().spec, "POL-LOC-005");
+    assert_eq!(
+        check_integrity(&[item(cfg, ExpectedType::Dir)])
+            .unwrap_err()
+            .spec,
+        "POL-LOC-005"
+    );
 }
 
 // @spec POL-LOC-005
@@ -148,7 +190,12 @@ fn integrity_rejects_symlinks_and_wrong_types() {
 fn integrity_optional_items_may_be_absent_required_may_not() {
     let w = World::new();
     let missing = w.loc.config_dir.join("config.toml");
-    check_integrity(&[IntegrityItem { path: missing.clone(), expected: ExpectedType::File, optional: true }]).unwrap();
+    check_integrity(&[IntegrityItem {
+        path: missing.clone(),
+        expected: ExpectedType::File,
+        optional: true,
+    }])
+    .unwrap();
     assert!(check_integrity(&[item(missing, ExpectedType::File)]).is_err());
 }
 
@@ -169,13 +216,20 @@ fn integrity_items_cover_the_listed_files() {
         bundle.clone(),
         PathBuf::from("/etc/airlock/bundle.toml.minisig"),
     ] {
-        assert!(paths.contains(&expected), "missing {expected:?} in {paths:?}");
+        assert!(
+            paths.contains(&expected),
+            "missing {expected:?} in {paths:?}"
+        );
     }
     let opt = |p: &Path| items.iter().find(|i| i.path == p).unwrap().optional;
     assert!(opt(&w.loc.config_dir.join("config.toml")));
     assert!(opt(&w.loc.cache_dir.join("trust")));
     assert!(!opt(&bundle), "a configured bundle is required");
-    assert!(!integrity_items(&w.loc, None).iter().any(|i| i.path == bundle));
+    assert!(
+        !integrity_items(&w.loc, None)
+            .iter()
+            .any(|i| i.path == bundle)
+    );
 }
 
 // @spec POL-LOC-006
@@ -238,10 +292,21 @@ fn walk_stops_at_filesystem_root_outside_home() {
 #[test]
 fn root_equal_to_or_above_home_aborts() {
     let w = World::new();
-    assert_eq!(discover_project_root(&w.home, &w.home).unwrap_err().spec, "POL-ROOT-003");
-    assert_eq!(discover_project_root(Path::new("/"), &w.home).unwrap_err().spec, "POL-ROOT-003");
+    assert_eq!(
+        discover_project_root(&w.home, &w.home).unwrap_err().spec,
+        "POL-ROOT-003"
+    );
+    assert_eq!(
+        discover_project_root(Path::new("/"), &w.home)
+            .unwrap_err()
+            .spec,
+        "POL-ROOT-003"
+    );
     let parent = w.home.parent().unwrap().to_path_buf();
-    assert_eq!(discover_project_root(&parent, &w.home).unwrap_err().spec, "POL-ROOT-003");
+    assert_eq!(
+        discover_project_root(&parent, &w.home).unwrap_err().spec,
+        "POL-ROOT-003"
+    );
 }
 
 // ================================================================== edge cases
@@ -249,10 +314,17 @@ fn root_equal_to_or_above_home_aborts() {
 // @spec POL-LOC-002, POL-LOC-003, POL-LOC-007
 #[test]
 fn xdg_trailing_slash_and_mixed_settings() {
-    let env = EnvSnapshot::from_pairs([("XDG_CONFIG_HOME", "/x/cfg/"), ("XDG_STATE_HOME", "relative")]);
+    let env = EnvSnapshot::from_pairs([
+        ("XDG_CONFIG_HOME", "/x/cfg/"),
+        ("XDG_STATE_HOME", "relative"),
+    ]);
     let loc = Locations::resolve(Path::new("/home/u"), &env);
     assert_eq!(loc.config_dir, PathBuf::from("/x/cfg/airlock"));
-    assert_eq!(loc.state_dir, PathBuf::from("/home/u/.local/state/airlock"), "only the invalid one falls back");
+    assert_eq!(
+        loc.state_dir,
+        PathBuf::from("/home/u/.local/state/airlock"),
+        "only the invalid one falls back"
+    );
     assert_eq!(loc.cache_dir, PathBuf::from("/home/u/.cache/airlock"));
 }
 
@@ -262,21 +334,37 @@ fn placement_equal_to_project_or_grant_and_each_dir_checked() {
     let w = World::new();
     let mut eq_project = w.loc.clone();
     eq_project.cache_dir = w.project.clone();
-    assert_eq!(eq_project.check_placement(&w.project, &w.tmp, &[]).unwrap_err().spec, "POL-LOC-004");
+    assert_eq!(
+        eq_project
+            .check_placement(&w.project, &w.tmp, &[])
+            .unwrap_err()
+            .spec,
+        "POL-LOC-004"
+    );
 
     let grant = w.loc.state_dir.clone();
-    let e = w.loc.check_placement(&w.project, &w.tmp, &[grant]).unwrap_err();
-    assert!(e.message.contains("state"), "error must name the state dir: {e}");
+    let e = w
+        .loc
+        .check_placement(&w.project, &w.tmp, &[grant])
+        .unwrap_err();
+    assert!(
+        e.message.contains("state"),
+        "error must name the state dir: {e}"
+    );
 
     let mut cache_in_tmp = w.loc.clone();
     cache_in_tmp.cache_dir = w.tmp.join("c");
-    let e = cache_in_tmp.check_placement(&w.project, &w.tmp, &[]).unwrap_err();
+    let e = cache_in_tmp
+        .check_placement(&w.project, &w.tmp, &[])
+        .unwrap_err();
     assert!(e.message.contains(w.tmp.join("c").to_str().unwrap()), "{e}");
 
     // A grant that merely shares a string prefix is not "inside".
     let sibling = w.home.join(".config/airlock-other");
     std::fs::create_dir_all(&sibling).unwrap();
-    w.loc.check_placement(&w.project, &w.tmp, &[sibling]).unwrap();
+    w.loc
+        .check_placement(&w.project, &w.tmp, &[sibling])
+        .unwrap();
 }
 
 // @spec POL-LOC-005
@@ -296,9 +384,22 @@ fn integrity_mode_bits_exactly() {
     let w = World::new();
     w.write_user_config("");
     let cfg = w.loc.config_dir.join("config.toml");
-    for (m, ok) in [(0o600, true), (0o644, true), (0o640, true), (0o400, true), (0o620, false), (0o602, false), (0o666, false), (0o660, false)] {
+    for (m, ok) in [
+        (0o600, true),
+        (0o644, true),
+        (0o640, true),
+        (0o400, true),
+        (0o620, false),
+        (0o602, false),
+        (0o666, false),
+        (0o660, false),
+    ] {
         fs::set_permissions(&cfg, fs::Permissions::from_mode(m)).unwrap();
-        assert_eq!(check_integrity(&[item(cfg.clone(), ExpectedType::File)]).is_ok(), ok, "mode {m:o}");
+        assert_eq!(
+            check_integrity(&[item(cfg.clone(), ExpectedType::File)]).is_ok(),
+            ok,
+            "mode {m:o}"
+        );
     }
 }
 
@@ -309,7 +410,12 @@ fn integrity_rejects_fifo_where_file_expected() {
     let fifo = w.loc.config_dir.join("config.toml");
     let c = std::ffi::CString::new(fifo.to_str().unwrap()).unwrap();
     assert_eq!(unsafe { libc::mkfifo(c.as_ptr(), 0o600) }, 0);
-    assert_eq!(check_integrity(&[item(fifo, ExpectedType::File)]).unwrap_err().spec, "POL-LOC-005");
+    assert_eq!(
+        check_integrity(&[item(fifo, ExpectedType::File)])
+            .unwrap_err()
+            .spec,
+        "POL-LOC-005"
+    );
 }
 
 // @spec POL-LOC-005
@@ -317,8 +423,15 @@ fn integrity_rejects_fifo_where_file_expected() {
 fn integrity_checks_every_item_not_just_the_first() {
     let w = World::new();
     fs::set_permissions(&w.loc.cache_dir, fs::Permissions::from_mode(0o777)).unwrap();
-    let e = check_integrity(&[item(w.loc.config_dir.clone(), ExpectedType::Dir), item(w.loc.cache_dir.clone(), ExpectedType::Dir)]).unwrap_err();
-    assert!(e.to_string().contains(w.loc.cache_dir.to_str().unwrap()), "{e}");
+    let e = check_integrity(&[
+        item(w.loc.config_dir.clone(), ExpectedType::Dir),
+        item(w.loc.cache_dir.clone(), ExpectedType::Dir),
+    ])
+    .unwrap_err();
+    assert!(
+        e.to_string().contains(w.loc.cache_dir.to_str().unwrap()),
+        "{e}"
+    );
 }
 
 // @spec POL-LOC-006
@@ -327,8 +440,13 @@ fn integrity_error_for_symlink_names_type() {
     let w = World::new();
     let link = w.home.join("state-link");
     symlink(&w.loc.state_dir, &link).unwrap();
-    let msg = check_integrity(&[item(link.clone(), ExpectedType::Dir)]).unwrap_err().to_string();
-    assert!(msg.contains(link.to_str().unwrap()) && msg.contains("symlink"), "{msg}");
+    let msg = check_integrity(&[item(link.clone(), ExpectedType::Dir)])
+        .unwrap_err()
+        .to_string();
+    assert!(
+        msg.contains(link.to_str().unwrap()) && msg.contains("symlink"),
+        "{msg}"
+    );
 }
 
 // @spec POL-ROOT-001
@@ -337,7 +455,10 @@ fn nested_repo_inside_a_dir_with_airlock_toml_uses_the_repo() {
     let w = World::new();
     // ~/work/airlock.toml above ~/work/repo/.git must not capture the repo.
     fs::write(w.home.join("work/airlock.toml"), "").unwrap();
-    assert_eq!(discover_project_root(&w.project, &w.home).unwrap(), w.project);
+    assert_eq!(
+        discover_project_root(&w.project, &w.home).unwrap(),
+        w.project
+    );
     let sibling = w.home.join("work/other");
     fs::create_dir_all(sibling.join(".git")).unwrap();
     assert_eq!(discover_project_root(&sibling, &w.home).unwrap(), sibling);
@@ -348,7 +469,10 @@ fn nested_repo_inside_a_dir_with_airlock_toml_uses_the_repo() {
 fn both_markers_in_one_dir_and_cwd_is_the_root() {
     let w = World::new();
     fs::write(w.project.join("airlock.toml"), "").unwrap();
-    assert_eq!(discover_project_root(&w.project, &w.home).unwrap(), w.project);
+    assert_eq!(
+        discover_project_root(&w.project, &w.home).unwrap(),
+        w.project
+    );
 }
 
 // @spec POL-ROOT-001
@@ -359,7 +483,10 @@ fn walk_starts_from_canonical_cwd() {
     symlink(w.project.join("src"), &link).ok();
     fs::create_dir_all(w.project.join("src")).unwrap();
     let root = discover_project_root(&link, &w.home).unwrap();
-    assert_eq!(root, w.project, "symlinked cwd must resolve via its canonical path");
+    assert_eq!(
+        root, w.project,
+        "symlinked cwd must resolve via its canonical path"
+    );
 }
 
 // @spec POL-ROOT-002
@@ -369,7 +496,10 @@ fn marker_directly_under_home_is_found() {
     let repo = w.home.join("dotrepo");
     fs::create_dir_all(repo.join(".git")).unwrap();
     fs::create_dir_all(repo.join("a")).unwrap();
-    assert_eq!(discover_project_root(&repo.join("a"), &w.home).unwrap(), repo);
+    assert_eq!(
+        discover_project_root(&repo.join("a"), &w.home).unwrap(),
+        repo
+    );
 }
 
 // @spec POL-ROOT-003
@@ -379,7 +509,11 @@ fn git_in_home_itself_does_not_make_home_the_root() {
     fs::create_dir(w.home.join(".git")).unwrap();
     let d = w.home.join("notes");
     fs::create_dir_all(&d).unwrap();
-    assert_eq!(discover_project_root(&d, &w.home).unwrap(), d, "walk stops before home");
+    assert_eq!(
+        discover_project_root(&d, &w.home).unwrap(),
+        d,
+        "walk stops before home"
+    );
 }
 
 // ================================================================== review round 2
@@ -392,5 +526,10 @@ fn placement_inside_project_detected_case_insensitively_on_macos() {
     let upper = PathBuf::from(w.project.to_str().unwrap().to_uppercase()).join("cache");
     let mut loc = w.loc.clone();
     loc.cache_dir = upper;
-    assert_eq!(loc.check_placement(&w.project, &w.tmp, &[]).unwrap_err().spec, "POL-LOC-004");
+    assert_eq!(
+        loc.check_placement(&w.project, &w.tmp, &[])
+            .unwrap_err()
+            .spec,
+        "POL-LOC-004"
+    );
 }

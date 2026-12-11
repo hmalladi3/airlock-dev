@@ -28,8 +28,14 @@ fn main() {
         let Ok(ascii) = idna_like(name) else { continue };
         // Look up the rule itself (through a probe label for a wildcard rule) and keep it only if
         // the lookup lands on it, so the section is the rule's own.
-        let probe = if wildcard { format!("probe.{ascii}") } else { ascii.clone() };
-        let Some(found) = psl::suffix(probe.as_bytes()) else { continue };
+        let probe = if wildcard {
+            format!("probe.{ascii}")
+        } else {
+            ascii.clone()
+        };
+        let Some(found) = psl::suffix(probe.as_bytes()) else {
+            continue;
+        };
         if found.as_bytes() != probe.as_bytes() {
             continue;
         }
@@ -51,8 +57,16 @@ fn main() {
     }
     let out = PathBuf::from(std::env::var("OUT_DIR").unwrap()).join("psl_parents.rs");
     let mut f = std::fs::File::create(out).unwrap();
-    writeln!(f, "/// Sorted (domain, has ICANN descendant, has private descendant).").unwrap();
-    writeln!(f, "pub(crate) static PSL_PARENTS: &[(&str, bool, bool)] = &[").unwrap();
+    writeln!(
+        f,
+        "/// Sorted (domain, has ICANN descendant, has private descendant)."
+    )
+    .unwrap();
+    writeln!(
+        f,
+        "pub(crate) static PSL_PARENTS: &[(&str, bool, bool)] = &["
+    )
+    .unwrap();
     for (k, (i, p)) in &parents {
         writeln!(f, "    ({k:?}, {i}, {p}),").unwrap();
     }
@@ -62,15 +76,24 @@ fn main() {
 /// The list's non-ASCII rules are in Unicode; `psl` matches punycode. Skip those (their parents
 /// are TLDs that are suffixes themselves).
 fn idna_like(name: &str) -> Result<String, ()> {
-    if name.is_ascii() { Ok(name.to_ascii_lowercase()) } else { Err(()) }
+    if name.is_ascii() {
+        Ok(name.to_ascii_lowercase())
+    } else {
+        Err(())
+    }
 }
 
 /// The vendored rules must come from the `psl` version the build links (see `data/README.md`).
 fn check_psl_version() {
-    let vendored = std::fs::read_to_string("data/psl-version").expect("data/psl-version").trim().to_string();
+    let vendored = std::fs::read_to_string("data/psl-version")
+        .expect("data/psl-version")
+        .trim()
+        .to_string();
     // Inside the workspace, Cargo.lock says which psl is linked. (A packaged crate has no
     // workspace lock; the exact `=` pin in Cargo.toml covers that case.)
-    let Ok(lock) = std::fs::read_to_string("../../Cargo.lock") else { return };
+    let Ok(lock) = std::fs::read_to_string("../../Cargo.lock") else {
+        return;
+    };
     let locked = lock
         .split("[[package]]")
         .find(|p| p.contains("\nname = \"psl\"\n"))

@@ -11,9 +11,16 @@ pub struct Line {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum LineKind {
     /// A section header, with the entry that follows it on the same line, if any.
-    Header { section: String, entry: Option<(String, String, String)> },
+    Header {
+        section: String,
+        entry: Option<(String, String, String)>,
+    },
     /// `key` is the full canonical key; `name` the name as written; `value` the raw value.
-    Entry { key: String, name: String, value: String },
+    Entry {
+        key: String,
+        name: String,
+        value: String,
+    },
     Other,
 }
 
@@ -47,7 +54,9 @@ fn value_text(s: &str) -> String {
 /// `name [= value]`; `None` if it isn't an entry.
 fn entry(s: &str) -> Option<(String, String)> {
     let t = s.trim_start();
-    let end = t.find(|c: char| !(c.is_ascii_alphanumeric() || c == '-')).unwrap_or(t.len());
+    let end = t
+        .find(|c: char| !(c.is_ascii_alphanumeric() || c == '-'))
+        .unwrap_or(t.len());
     if end == 0 || !t.as_bytes()[0].is_ascii_alphabetic() {
         return None;
     }
@@ -79,7 +88,9 @@ fn header(s: &str) -> Option<(String, &str)> {
     let section = match inside.find('"') {
         Some(q) => {
             let sec = inside[..q].trim().to_ascii_lowercase();
-            let sub = inside[q + 1..inside.len() - 1].replace("\\\"", "\"").replace("\\\\", "\\");
+            let sub = inside[q + 1..inside.len() - 1]
+                .replace("\\\"", "\"")
+                .replace("\\\\", "\\");
             format!("{sec}.{sub}")
         }
         None => match inside.trim().split_once('.') {
@@ -111,10 +122,18 @@ pub fn parse(bytes: &[u8]) -> Vec<Line> {
         let logical = t.replace("\\\r\n", "").replace("\\\n", "");
         let kind = if let Some((sec, rest)) = header(&logical) {
             section = sec.clone();
-            let entry = entry(rest).map(|(n, v)| (format!("{sec}.{}", n.to_ascii_lowercase()), n, v));
-            LineKind::Header { section: sec, entry }
+            let entry =
+                entry(rest).map(|(n, v)| (format!("{sec}.{}", n.to_ascii_lowercase()), n, v));
+            LineKind::Header {
+                section: sec,
+                entry,
+            }
         } else if let Some((n, v)) = entry(&logical).filter(|_| !section.is_empty()) {
-            LineKind::Entry { key: format!("{section}.{}", n.to_ascii_lowercase()), name: n, value: v }
+            LineKind::Entry {
+                key: format!("{section}.{}", n.to_ascii_lowercase()),
+                name: n,
+                value: v,
+            }
         } else {
             LineKind::Other
         };
@@ -129,7 +148,10 @@ pub fn entries(lines: &[Line]) -> Vec<(String, String)> {
         .iter()
         .filter_map(|l| match &l.kind {
             LineKind::Entry { key, value, .. } => Some((key.clone(), value.clone())),
-            LineKind::Header { entry: Some((key, _, value)), .. } => Some((key.clone(), value.clone())),
+            LineKind::Header {
+                entry: Some((key, _, value)),
+                ..
+            } => Some((key.clone(), value.clone())),
             _ => None,
         })
         .collect()
@@ -164,23 +186,41 @@ fn section_of(key: &str) -> &str {
 /// Header text for a canonical section.
 fn header_text(section: &str) -> String {
     match section.split_once('.') {
-        Some((s, sub)) => format!("[{s} \"{}\"]\n", sub.replace('\\', "\\\\").replace('"', "\\\"")),
+        Some((s, sub)) => format!(
+            "[{s} \"{}\"]\n",
+            sub.replace('\\', "\\\\").replace('"', "\\\"")
+        ),
         None => format!("[{section}]\n"),
     }
 }
 
 /// Rewrite `current` with every key for which `dangerous` holds restored to its values in
 /// `snapshot`. `None` when none differs.
-pub fn revert(snapshot: &[u8], current: &[u8], dangerous: impl Fn(&str) -> bool) -> Option<(Vec<u8>, Vec<String>)> {
+pub fn revert(
+    snapshot: &[u8],
+    current: &[u8],
+    dangerous: impl Fn(&str) -> bool,
+) -> Option<(Vec<u8>, Vec<String>)> {
     let snap = parse(snapshot);
     let cur = parse(current);
-    let vals = |lines: &[Line], k: &str| -> Vec<String> { entries(lines).into_iter().filter(|(key, _)| key == k).map(|(_, v)| v).collect() };
+    let vals = |lines: &[Line], k: &str| -> Vec<String> {
+        entries(lines)
+            .into_iter()
+            .filter(|(key, _)| key == k)
+            .map(|(_, v)| v)
+            .collect()
+    };
     // Snapshot entries by key, with the names as written.
     let mut snap_lines: Vec<(String, String, String)> = Vec::new();
     for l in &snap {
         match &l.kind {
-            LineKind::Entry { key, name, value } => snap_lines.push((key.clone(), name.clone(), value.clone())),
-            LineKind::Header { entry: Some((key, name, value)), .. } => snap_lines.push((key.clone(), name.clone(), value.clone())),
+            LineKind::Entry { key, name, value } => {
+                snap_lines.push((key.clone(), name.clone(), value.clone()))
+            }
+            LineKind::Header {
+                entry: Some((key, name, value)),
+                ..
+            } => snap_lines.push((key.clone(), name.clone(), value.clone())),
             _ => {}
         }
     }
@@ -195,7 +235,17 @@ pub fn revert(snapshot: &[u8], current: &[u8], dangerous: impl Fn(&str) -> bool)
         return None;
     }
     let restore = |k: &str| -> String {
-        snap_lines.iter().filter(|(key, _, _)| key == k).map(|(_, n, v)| if v.is_empty() { format!("\t{n}\n") } else { format!("\t{n} = {v}\n") }).collect()
+        snap_lines
+            .iter()
+            .filter(|(key, _, _)| key == k)
+            .map(|(_, n, v)| {
+                if v.is_empty() {
+                    format!("\t{n}\n")
+                } else {
+                    format!("\t{n} = {v}\n")
+                }
+            })
+            .collect()
     };
     let mut placed: Vec<&str> = Vec::new();
     let mut out: Vec<String> = Vec::new();
@@ -275,5 +325,8 @@ pub fn revert(snapshot: &[u8], current: &[u8], dangerous: impl Fn(&str) -> bool)
             }
         }
     }
-    Some((out.concat().into_bytes(), keys.iter().map(|k| k.to_ascii_lowercase()).collect()))
+    Some((
+        out.concat().into_bytes(),
+        keys.iter().map(|k| k.to_ascii_lowercase()).collect(),
+    ))
 }

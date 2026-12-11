@@ -1,0 +1,43 @@
+# REL-DEP-001: advisories, registries and licenses checked by `cargo deny check`.
+
+[graph]
+all-features = false
+# The shipped targets only (wasm32/Windows-only dependencies are out of scope).
+targets = [
+    "x86_64-unknown-linux-gnu",
+    "aarch64-unknown-linux-gnu",
+    "x86_64-unknown-linux-musl",
+    "aarch64-unknown-linux-musl",
+    "x86_64-apple-darwin",
+    "aarch64-apple-darwin",
+]
+
+[advisories]
+version = 2
+yanked = "deny"
+ignore = [
+    # time < 0.3.47: stack exhaustion parsing RFC 2822 input. airlock uses `time` only for X.509
+    # validity dates (rcgen, x509-parser) and never parses RFC 2822; the fixed release needs a
+    # newer Rust than the workspace MSRV (1.85). Remove when the MSRV moves.
+    { id = "RUSTSEC-2026-0009", reason = "RFC 2822 parsing is never used; fix needs MSRV > 1.85" },
+]
+
+[licenses]
+version = 2
+allow = ["Apache-2.0", "MIT", "BSD-2-Clause", "BSD-3-Clause", "ISC", "Zlib", "Unicode-3.0", "MPL-2.0"]
+confidence-threshold = 0.9
+
+# ring declares "Apache-2.0 AND ISC", so it needs no clarification here; its BoringSSL-derived
+# files also carry OpenSSL-style notices (LICENSE), which THIRD_PARTY_LICENSES reproduces
+# (REL-DEP-002).
+
+[bans]
+multiple-versions = "warn"
+wildcards = "deny"
+# Workspace path dependencies.
+allow-wildcard-paths = true
+
+[sources]
+unknown-registry = "deny"
+unknown-git = "deny"
+allow-registry = ["https://github.com/rust-lang/crates.io-index"]

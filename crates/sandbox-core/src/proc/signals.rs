@@ -5,8 +5,16 @@ use std::os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd};
 use std::time::Duration;
 
 /// Signals the supervisor blocks before creating any thread and receives synchronously.
-pub const SUPERVISOR_SIGNALS: [libc::c_int; 8] =
-    [libc::SIGCHLD, libc::SIGTERM, libc::SIGINT, libc::SIGHUP, libc::SIGQUIT, libc::SIGTSTP, libc::SIGCONT, libc::SIGWINCH];
+pub const SUPERVISOR_SIGNALS: [libc::c_int; 8] = [
+    libc::SIGCHLD,
+    libc::SIGTERM,
+    libc::SIGINT,
+    libc::SIGHUP,
+    libc::SIGQUIT,
+    libc::SIGTSTP,
+    libc::SIGCONT,
+    libc::SIGWINCH,
+];
 
 fn sigset() -> libc::sigset_t {
     unsafe {
@@ -49,7 +57,9 @@ impl SignalWaiter {
             if fd < 0 {
                 return Err(io::Error::last_os_error());
             }
-            Ok(SignalWaiter { fd: unsafe { OwnedFd::from_raw_fd(fd) } })
+            Ok(SignalWaiter {
+                fd: unsafe { OwnedFd::from_raw_fd(fd) },
+            })
         }
         #[cfg(target_os = "macos")]
         {
@@ -70,7 +80,16 @@ impl SignalWaiter {
                     udata: std::ptr::null_mut(),
                 })
                 .collect();
-            let r = unsafe { libc::kevent(kq, changes.as_ptr(), changes.len() as i32, std::ptr::null_mut(), 0, std::ptr::null()) };
+            let r = unsafe {
+                libc::kevent(
+                    kq,
+                    changes.as_ptr(),
+                    changes.len() as i32,
+                    std::ptr::null_mut(),
+                    0,
+                    std::ptr::null(),
+                )
+            };
             if r < 0 {
                 return Err(io::Error::last_os_error());
             }
@@ -85,31 +104,57 @@ impl SignalWaiter {
     pub fn next(&mut self, timeout: Duration) -> io::Result<Option<libc::c_int>> {
         #[cfg(target_os = "linux")]
         {
-            let mut p = libc::pollfd { fd: self.fd(), events: libc::POLLIN, revents: 0 };
-            let r = unsafe { libc::poll(&mut p, 1, timeout.as_millis().min(i32::MAX as u128) as i32) };
+            let mut p = libc::pollfd {
+                fd: self.fd(),
+                events: libc::POLLIN,
+                revents: 0,
+            };
+            let r =
+                unsafe { libc::poll(&mut p, 1, timeout.as_millis().min(i32::MAX as u128) as i32) };
             if r < 0 {
                 let e = io::Error::last_os_error();
-                return if e.kind() == io::ErrorKind::Interrupted { Ok(None) } else { Err(e) };
+                return if e.kind() == io::ErrorKind::Interrupted {
+                    Ok(None)
+                } else {
+                    Err(e)
+                };
             }
             if r == 0 {
                 return Ok(None);
             }
             let mut info: libc::signalfd_siginfo = unsafe { std::mem::zeroed() };
-            let n = unsafe { libc::read(self.fd(), (&mut info as *mut libc::signalfd_siginfo).cast(), std::mem::size_of_val(&info)) };
+            let n = unsafe {
+                libc::read(
+                    self.fd(),
+                    (&mut info as *mut libc::signalfd_siginfo).cast(),
+                    std::mem::size_of_val(&info),
+                )
+            };
             if n < 0 {
                 let e = io::Error::last_os_error();
-                return if e.kind() == io::ErrorKind::WouldBlock { Ok(None) } else { Err(e) };
+                return if e.kind() == io::ErrorKind::WouldBlock {
+                    Ok(None)
+                } else {
+                    Err(e)
+                };
             }
             Ok(Some(info.ssi_signo as libc::c_int))
         }
         #[cfg(target_os = "macos")]
         {
-            let ts = libc::timespec { tv_sec: timeout.as_secs() as libc::time_t, tv_nsec: timeout.subsec_nanos() as libc::c_long };
+            let ts = libc::timespec {
+                tv_sec: timeout.as_secs() as libc::time_t,
+                tv_nsec: timeout.subsec_nanos() as libc::c_long,
+            };
             let mut ev: libc::kevent = unsafe { std::mem::zeroed() };
             let r = unsafe { libc::kevent(self.fd(), std::ptr::null(), 0, &mut ev, 1, &ts) };
             if r < 0 {
                 let e = io::Error::last_os_error();
-                return if e.kind() == io::ErrorKind::Interrupted { Ok(None) } else { Err(e) };
+                return if e.kind() == io::ErrorKind::Interrupted {
+                    Ok(None)
+                } else {
+                    Err(e)
+                };
             }
             if r == 0 {
                 return Ok(None);

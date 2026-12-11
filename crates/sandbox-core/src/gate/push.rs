@@ -23,7 +23,9 @@ pub enum Malformed {
 }
 
 fn is_oid(s: &str) -> bool {
-    (s.len() == 40 || s.len() == 64) && s.bytes().all(|c| c.is_ascii_digit() || (b'a'..=b'f').contains(&c))
+    (s.len() == 40 || s.len() == 64)
+        && s.bytes()
+            .all(|c| c.is_ascii_digit() || (b'a'..=b'f').contains(&c))
 }
 
 fn zero(oid: &str) -> bool {
@@ -40,14 +42,25 @@ fn command(line: &[u8], first: bool, width: &mut Option<usize>) -> Result<Comman
     };
     let text = std::str::from_utf8(line).map_err(|_| Malformed::Malformed)?;
     let mut it = text.splitn(3, ' ');
-    let (Some(old), Some(new), Some(refname)) = (it.next(), it.next(), it.next()) else { return Err(Malformed::Malformed) };
-    if !is_oid(old) || !is_oid(new) || old.len() != new.len() || refname.is_empty() || refname.contains(' ') {
+    let (Some(old), Some(new), Some(refname)) = (it.next(), it.next(), it.next()) else {
+        return Err(Malformed::Malformed);
+    };
+    if !is_oid(old)
+        || !is_oid(new)
+        || old.len() != new.len()
+        || refname.is_empty()
+        || refname.contains(' ')
+    {
         return Err(Malformed::Malformed);
     }
     if *width.get_or_insert(old.len()) != old.len() {
         return Err(Malformed::Malformed);
     }
-    Ok(Command { old: old.into(), new: new.into(), refname: refname.into() })
+    Ok(Command {
+        old: old.into(),
+        new: new.into(),
+        refname: refname.into(),
+    })
 }
 
 /// Parse the decoded body's command section (GATE-PUSH-001 to -004). `complete` says whether
@@ -62,10 +75,19 @@ pub fn parse_commands(body: &[u8], complete: bool) -> Result<Vec<Command>, Malfo
             return Err(Malformed::TooLarge);
         }
         let Some(h) = body.get(i..i + 4) else {
-            return Err(if complete && body.len() <= SECTION_LIMIT { Malformed::Malformed } else { Malformed::TooLarge });
+            return Err(if complete && body.len() <= SECTION_LIMIT {
+                Malformed::Malformed
+            } else {
+                Malformed::TooLarge
+            });
         };
-        let len = std::str::from_utf8(h).ok().filter(|h| h.bytes().all(|c| c.is_ascii_hexdigit())).and_then(|h| usize::from_str_radix(h, 16).ok());
-        let Some(len) = len else { return Err(Malformed::Malformed) };
+        let len = std::str::from_utf8(h)
+            .ok()
+            .filter(|h| h.bytes().all(|c| c.is_ascii_hexdigit()))
+            .and_then(|h| usize::from_str_radix(h, 16).ok());
+        let Some(len) = len else {
+            return Err(Malformed::Malformed);
+        };
         if len == 0 {
             break;
         }
@@ -76,14 +98,20 @@ pub fn parse_commands(body: &[u8], complete: bool) -> Result<Vec<Command>, Malfo
             return Err(Malformed::TooLarge);
         }
         let Some(data) = body.get(i + 4..i + len) else {
-            return Err(if complete { Malformed::Malformed } else { Malformed::TooLarge });
+            return Err(if complete {
+                Malformed::Malformed
+            } else {
+                Malformed::TooLarge
+            });
         };
         lines.push(data);
         i += len;
     }
     let mut width = None;
     let mut out = Vec::new();
-    let cert = lines.first().is_some_and(|l| l.starts_with(b"push-cert\0") || *l == b"push-cert\n");
+    let cert = lines
+        .first()
+        .is_some_and(|l| l.starts_with(b"push-cert\0") || *l == b"push-cert\n");
     if !cert {
         for (n, l) in lines.iter().enumerate() {
             out.push(command(l, n == 0, &mut width)?);
@@ -126,7 +154,10 @@ pub struct WalkLimits {
 
 impl Default for WalkLimits {
     fn default() -> Self {
-        WalkLimits { max_commits: 100_000, max_time: Duration::from_millis(200) }
+        WalkLimits {
+            max_commits: 100_000,
+            max_time: Duration::from_millis(200),
+        }
     }
 }
 
@@ -169,7 +200,12 @@ pub fn is_ancestor(gitdir: &Path, old: &str, new: &str, limits: WalkLimits) -> O
 
 /// The push classes of `commands` (GATE-PUSH-005/006/008).
 // @spec GATE-PUSH-005, GATE-PUSH-006, GATE-PUSH-008
-pub fn classify(commands: &[Command], gitdir: &Path, protected: &[String], limits: WalkLimits) -> Vec<PushKind> {
+pub fn classify(
+    commands: &[Command],
+    gitdir: &Path,
+    protected: &[String],
+    limits: WalkLimits,
+) -> Vec<PushKind> {
     let mut out = Vec::new();
     let mut add = |k: PushKind| {
         if !out.contains(&k) {
@@ -183,7 +219,10 @@ pub fn classify(commands: &[Command], gitdir: &Path, protected: &[String], limit
         if protected.iter().any(|p| super::glob_match(p, &c.refname)) {
             add(PushKind::ProtectedRef);
         }
-        if !zero(&c.old) && !zero(&c.new) && is_ancestor(gitdir, &c.old, &c.new, limits) != Some(true) {
+        if !zero(&c.old)
+            && !zero(&c.new)
+            && is_ancestor(gitdir, &c.old, &c.new, limits) != Some(true)
+        {
             add(PushKind::NonFastForward);
         }
     }
@@ -218,7 +257,10 @@ mod odb {
 
     fn inflate(r: impl Read, limit: usize) -> Option<Vec<u8>> {
         let mut out = Vec::new();
-        flate2::read::ZlibDecoder::new(r).take(limit as u64 + 1).read_to_end(&mut out).ok()?;
+        flate2::read::ZlibDecoder::new(r)
+            .take(limit as u64 + 1)
+            .read_to_end(&mut out)
+            .ok()?;
         (out.len() <= limit).then_some(out)
     }
 
@@ -295,18 +337,26 @@ mod odb {
                 for e in rd.flatten() {
                     let p = e.path();
                     if p.extension().is_some_and(|x| x == "idx")
-                        && let (Ok(idx), Ok(pack)) = (std::fs::read(&p), File::open(p.with_extension("pack")))
+                        && let (Ok(idx), Ok(pack)) =
+                            (std::fs::read(&p), File::open(p.with_extension("pack")))
                         && idx.len() >= 8 + 1024
                         && idx.starts_with(b"\xfftOc\0\0\0\x02")
                     {
-                        let count = u32::from_be_bytes(idx[8 + 255 * 4..8 + 256 * 4].try_into().expect("4 bytes")) as usize;
+                        let count = u32::from_be_bytes(
+                            idx[8 + 255 * 4..8 + 256 * 4].try_into().expect("4 bytes"),
+                        ) as usize;
                         if idx.len() >= 8 + 1024 + count * (hash_len + 8) {
                             packs.push(Pack { idx, pack, count });
                         }
                     }
                 }
             }
-            Odb { dir: dir.to_path_buf(), hash_len, packs, cache: HashMap::new() }
+            Odb {
+                dir: dir.to_path_buf(),
+                hash_len,
+                packs,
+                cache: HashMap::new(),
+            }
         }
 
         fn hash(&self, kind: &str, data: &[u8]) -> Vec<u8> {
@@ -337,16 +387,29 @@ mod odb {
 
         fn find_in_pack(&self, id: &[u8]) -> Option<(usize, u64)> {
             for (n, p) in self.packs.iter().enumerate() {
-                let fan = |i: usize| u32::from_be_bytes(p.idx[8 + i * 4..12 + i * 4].try_into().expect("4 bytes")) as usize;
-                let (mut lo, mut hi) = (if id[0] == 0 { 0 } else { fan(id[0] as usize - 1) }, fan(id[0] as usize));
+                let fan = |i: usize| {
+                    u32::from_be_bytes(p.idx[8 + i * 4..12 + i * 4].try_into().expect("4 bytes"))
+                        as usize
+                };
+                let (mut lo, mut hi) = (
+                    if id[0] == 0 {
+                        0
+                    } else {
+                        fan(id[0] as usize - 1)
+                    },
+                    fan(id[0] as usize),
+                );
                 let names = 8 + 1024;
                 while lo < hi {
                     let mid = (lo + hi) / 2;
-                    let name = &p.idx[names + mid * self.hash_len..names + (mid + 1) * self.hash_len];
+                    let name =
+                        &p.idx[names + mid * self.hash_len..names + (mid + 1) * self.hash_len];
                     match name.cmp(id) {
                         std::cmp::Ordering::Equal => {
                             let offs = names + p.count * (self.hash_len + 4);
-                            let o = u32::from_be_bytes(p.idx[offs + mid * 4..offs + mid * 4 + 4].try_into().ok()?);
+                            let o = u32::from_be_bytes(
+                                p.idx[offs + mid * 4..offs + mid * 4 + 4].try_into().ok()?,
+                            );
                             let off = if o & 0x8000_0000 != 0 {
                                 let large = offs + p.count * 4 + (o & 0x7fff_ffff) as usize * 8;
                                 u64::from_be_bytes(p.idx.get(large..large + 8)?.try_into().ok()?)
@@ -390,7 +453,13 @@ mod odb {
             }
             match kind {
                 1..=4 => {
-                    let data = inflate(At { f, pos: off + i as u64 }, size)?;
+                    let data = inflate(
+                        At {
+                            f,
+                            pos: off + i as u64,
+                        },
+                        size,
+                    )?;
                     (data.len() == size).then_some((kind, data))
                 }
                 6 => {
@@ -404,13 +473,25 @@ mod odb {
                     }
                     let base_off = off.checked_sub(rel)?;
                     let (bk, base) = self.pack_entry(pack, base_off, depth + 1)?;
-                    let delta = inflate(At { f, pos: off + i as u64 }, size)?;
+                    let delta = inflate(
+                        At {
+                            f,
+                            pos: off + i as u64,
+                        },
+                        size,
+                    )?;
                     Some((bk, apply_delta(&base, &delta)?))
                 }
                 7 => {
                     let base_id = head.get(i..i + self.hash_len)?.to_vec();
                     let (bk, base) = self.raw(&base_id, depth + 1)?;
-                    let delta = inflate(At { f, pos: off + (i + self.hash_len) as u64 }, size)?;
+                    let delta = inflate(
+                        At {
+                            f,
+                            pos: off + (i + self.hash_len) as u64,
+                        },
+                        size,
+                    )?;
                     Some((bk, apply_delta(&base, &delta)?))
                 }
                 _ => None,

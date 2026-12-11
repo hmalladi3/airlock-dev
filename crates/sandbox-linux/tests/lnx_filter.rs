@@ -23,7 +23,10 @@ fn eval(prog: &[SockFilter], arch: u32, nr: u32, args: [u64; 6]) -> u32 {
     let mut mem = [0u32; 16];
     let mut pc = 0usize;
     for _ in 0..100_000 {
-        let i = prog.get(pc).copied().unwrap_or_else(|| panic!("fell off the program at {pc}"));
+        let i = prog
+            .get(pc)
+            .copied()
+            .unwrap_or_else(|| panic!("fell off the program at {pc}"));
         pc += 1;
         let k = i.k;
         match i.code {
@@ -33,8 +36,8 @@ fn eval(prog: &[SockFilter], arch: u32, nr: u32, args: [u64; 6]) -> u32 {
                 assert!(o % 4 == 0 && o + 4 <= 64, "bad load offset {o}");
                 a = u32::from_le_bytes(data[o..o + 4].try_into().unwrap());
             }
-            0x00 => a = k,  // ld #k
-            0x01 => x = k,  // ldx #k
+            0x00 => a = k,               // ld #k
+            0x01 => x = k,               // ldx #k
             0x60 => a = mem[k as usize], // ld M[k]
             0x61 => x = mem[k as usize], // ldx M[k]
             0x02 => mem[k as usize] = a, // st
@@ -85,12 +88,24 @@ struct F {
 
 impl F {
     fn new(arch: Arch, abi: u32) -> F {
-        F { arch, prog: build(&FilterOptions { arch, landlock_abi: abi, notify: true }) }
+        F {
+            arch,
+            prog: build(&FilterOptions {
+                arch,
+                landlock_abi: abi,
+                notify: true,
+            }),
+        }
     }
     fn call(&self, nr: Nr, args: &[u64]) -> u32 {
         let mut a = [0u64; 6];
         a[..args.len()].copy_from_slice(args);
-        eval(&self.prog, self.arch.audit(), nr.on(self.arch).expect("syscall exists"), a)
+        eval(
+            &self.prog,
+            self.arch.audit(),
+            nr.on(self.arch).expect("syscall exists"),
+            a,
+        )
     }
     fn has(&self, nr: Nr) -> bool {
         nr.on(self.arch).is_some()
@@ -126,14 +141,30 @@ const SOCK_CLOEXEC: u64 = 0x80000;
 fn sc_001_architecture_check() {
     let x = F::new(Arch::X86_64, 4);
     let nr = sys::OPENAT.x86_64.unwrap();
-    assert_eq!(eval(&x.prog, AUDIT_ARCH_I386, nr, [0; 6]), KILL, "i386 via int 0x80");
+    assert_eq!(
+        eval(&x.prog, AUDIT_ARCH_I386, nr, [0; 6]),
+        KILL,
+        "i386 via int 0x80"
+    );
     assert_eq!(eval(&x.prog, AUDIT_ARCH_AARCH64, nr, [0; 6]), KILL);
-    assert_eq!(eval(&x.prog, AUDIT_ARCH_X86_64, nr | X32_SYSCALL_BIT, [0; 6]), errno(EPERM), "x32");
-    assert_eq!(eval(&x.prog, AUDIT_ARCH_X86_64, 1 | X32_SYSCALL_BIT, [0; 6]), errno(EPERM), "x32 write");
+    assert_eq!(
+        eval(&x.prog, AUDIT_ARCH_X86_64, nr | X32_SYSCALL_BIT, [0; 6]),
+        errno(EPERM),
+        "x32"
+    );
+    assert_eq!(
+        eval(&x.prog, AUDIT_ARCH_X86_64, 1 | X32_SYSCALL_BIT, [0; 6]),
+        errno(EPERM),
+        "x32 write"
+    );
     assert_eq!(eval(&x.prog, AUDIT_ARCH_X86_64, nr, [0; 6]), ALLOW);
     let a = F::new(Arch::Aarch64, 4);
     let nr = sys::OPENAT.aarch64.unwrap();
-    assert_eq!(eval(&a.prog, AUDIT_ARCH_ARM, nr, [0; 6]), KILL, "arm compat");
+    assert_eq!(
+        eval(&a.prog, AUDIT_ARCH_ARM, nr, [0; 6]),
+        KILL,
+        "arm compat"
+    );
     assert_eq!(eval(&a.prog, AUDIT_ARCH_X86_64, nr, [0; 6]), KILL);
     assert_eq!(eval(&a.prog, AUDIT_ARCH_AARCH64, nr, [0; 6]), ALLOW);
 }
@@ -153,8 +184,17 @@ fn sc_003_socket_allowlist_low_32_bits() {
             (AF_NETLINK, SOCK_DGRAM | SOCK_CLOEXEC, 0),
         ];
         for (d, t, p) in allowed {
-            assert_eq!(f.call(sys::SOCKET, &[d, t, p]), ALLOW, "{:?} socket({d},{t:#x},{p})", f.arch);
-            assert_eq!(f.call(sys::SOCKET, &[d | HI, t | HI, p | HI]), ALLOW, "high bits ignored: socket({d},{t:#x},{p})");
+            assert_eq!(
+                f.call(sys::SOCKET, &[d, t, p]),
+                ALLOW,
+                "{:?} socket({d},{t:#x},{p})",
+                f.arch
+            );
+            assert_eq!(
+                f.call(sys::SOCKET, &[d | HI, t | HI, p | HI]),
+                ALLOW,
+                "high bits ignored: socket({d},{t:#x},{p})"
+            );
         }
         let denied = [
             (AF_UNIX, SOCK_DGRAM, 0),
@@ -171,10 +211,19 @@ fn sc_003_socket_allowlist_low_32_bits() {
             (40, SOCK_STREAM, 0),    // AF_VSOCK
         ];
         for (d, t, p) in denied {
-            assert_eq!(f.call(sys::SOCKET, &[d, t, p]), errno(EPERM), "{:?} socket({d},{t:#x},{p})", f.arch);
+            assert_eq!(
+                f.call(sys::SOCKET, &[d, t, p]),
+                errno(EPERM),
+                "{:?} socket({d},{t:#x},{p})",
+                f.arch
+            );
             // A rule comparing 64 bits could be slipped past with high bits; the kernel
             // truncates, so the low 32 bits decide.
-            assert_eq!(f.call(sys::SOCKET, &[d | HI, t | HI, p | HI]), errno(EPERM), "high bits: socket({d},{t:#x},{p})");
+            assert_eq!(
+                f.call(sys::SOCKET, &[d | HI, t | HI, p | HI]),
+                errno(EPERM),
+                "high bits: socket({d},{t:#x},{p})"
+            );
         }
     });
 }
@@ -185,7 +234,10 @@ fn sc_004_msg_fastopen_denied() {
     each(ALL_ABIS, |f| {
         let mf = MSG_FASTOPEN as u64;
         assert_eq!(f.call(sys::SENDTO, &[3, 0, 0, mf, 0, 0]), errno(EPERM));
-        assert_eq!(f.call(sys::SENDTO, &[3, 0, 0, mf | 0x40 | HI, 0, 0]), errno(EPERM));
+        assert_eq!(
+            f.call(sys::SENDTO, &[3, 0, 0, mf | 0x40 | HI, 0, 0]),
+            errno(EPERM)
+        );
         assert_eq!(f.call(sys::SENDTO, &[3, 0, 0, 0x40, 0, 0]), ALLOW);
         assert_eq!(f.call(sys::SENDMSG, &[3, 0, mf]), errno(EPERM));
         assert_eq!(f.call(sys::SENDMSG, &[3, 0, 0]), ALLOW);
@@ -200,7 +252,13 @@ fn sc_005_denied_outright() {
     each(ALL_ABIS, |f| {
         for nr in DENIED {
             if f.has(*nr) {
-                assert_eq!(f.call(*nr, &[]), errno(EPERM), "{:?} nr {:?}", f.arch, nr.on(f.arch));
+                assert_eq!(
+                    f.call(*nr, &[]),
+                    errno(EPERM),
+                    "{:?} nr {:?}",
+                    f.arch,
+                    nr.on(f.arch)
+                );
             }
         }
     });
@@ -213,9 +271,26 @@ fn sc_006_clone_namespaces_denied() {
     each(ALL_ABIS, |f| {
         let sigchld = 17u64;
         assert_eq!(f.call(sys::CLONE, &[sigchld]), ALLOW, "fork via clone");
-        assert_eq!(f.call(sys::CLONE, &[0x003d_0f00]), ALLOW, "pthread_create flags");
-        for flag in [0x20000u64, 0x0200_0000, 0x0400_0000, 0x0800_0000, 0x1000_0000, 0x2000_0000, 0x4000_0000, 0x80] {
-            assert_eq!(f.call(sys::CLONE, &[flag | sigchld]), errno(EPERM), "CLONE_NEW flag {flag:#x}");
+        assert_eq!(
+            f.call(sys::CLONE, &[0x003d_0f00]),
+            ALLOW,
+            "pthread_create flags"
+        );
+        for flag in [
+            0x20000u64,
+            0x0200_0000,
+            0x0400_0000,
+            0x0800_0000,
+            0x1000_0000,
+            0x2000_0000,
+            0x4000_0000,
+            0x80,
+        ] {
+            assert_eq!(
+                f.call(sys::CLONE, &[flag | sigchld]),
+                errno(EPERM),
+                "CLONE_NEW flag {flag:#x}"
+            );
         }
     });
 }
@@ -224,7 +299,12 @@ fn sc_006_clone_namespaces_denied() {
 #[test]
 fn sc_007_enosys_for_clone3_and_pidfd() {
     each(ALL_ABIS, |f| {
-        for nr in [sys::CLONE3, sys::PIDFD_OPEN, sys::PIDFD_SEND_SIGNAL, sys::PIDFD_GETFD] {
+        for nr in [
+            sys::CLONE3,
+            sys::PIDFD_OPEN,
+            sys::PIDFD_SEND_SIGNAL,
+            sys::PIDFD_GETFD,
+        ] {
             assert_eq!(f.call(nr, &[]), errno(ENOSYS));
         }
     });
@@ -238,17 +318,31 @@ fn sc_008_no_stacked_listener() {
         let m = SECCOMP_SET_MODE_FILTER as u64;
         assert_eq!(f.call(sys::SECCOMP, &[m, nl, 0]), errno(EPERM));
         assert_eq!(f.call(sys::SECCOMP, &[m, nl | 1, 0]), errno(EPERM));
-        assert_eq!(f.call(sys::SECCOMP, &[m | HI, nl | HI, 0]), errno(EPERM), "high bits");
-        assert_eq!(f.call(sys::SECCOMP, &[m, 0, 0]), ALLOW, "ordinary nested filters stay allowed");
+        assert_eq!(
+            f.call(sys::SECCOMP, &[m | HI, nl | HI, 0]),
+            errno(EPERM),
+            "high bits"
+        );
+        assert_eq!(
+            f.call(sys::SECCOMP, &[m, 0, 0]),
+            ALLOW,
+            "ordinary nested filters stay allowed"
+        );
         assert_eq!(f.call(sys::SECCOMP, &[m, 1, 0]), ALLOW, "TSYNC");
-        assert_eq!(f.call(sys::SECCOMP, &[0, 0, 0]), ALLOW, "SECCOMP_SET_MODE_STRICT");
+        assert_eq!(
+            f.call(sys::SECCOMP, &[0, 0, 0]),
+            ALLOW,
+            "SECCOMP_SET_MODE_STRICT"
+        );
     });
 }
 
 // @spec LNX-SC-009
 #[test]
 fn sc_009_path_truncate_denied_at_every_abi() {
-    each(ALL_ABIS, |f| assert_eq!(f.call(sys::TRUNCATE, &[0, 0]), errno(EPERM)));
+    each(ALL_ABIS, |f| {
+        assert_eq!(f.call(sys::TRUNCATE, &[0, 0]), errno(EPERM))
+    });
 }
 
 // @spec LNX-SC-002, LNX-SC-010
@@ -258,9 +352,21 @@ fn sc_010_o_trunc_read_only_below_abi_3() {
     for arch in [Arch::X86_64, Arch::Aarch64] {
         for abi in [0u32, 1, 2] {
             let f = F::new(arch, abi);
-            assert_eq!(f.call(sys::OPENAT, &[0, 0, rdonly_trunc]), errno(EPERM), "{arch:?} abi {abi}");
-            assert_eq!(f.call(sys::OPENAT, &[0, 0, rdonly_trunc | 0o2000000 | HI]), errno(EPERM), "with O_CLOEXEC and high bits");
-            assert_eq!(f.call(sys::OPENAT, &[0, 0, rdonly_trunc | 1]), ALLOW, "O_WRONLY|O_TRUNC is Landlock-checked");
+            assert_eq!(
+                f.call(sys::OPENAT, &[0, 0, rdonly_trunc]),
+                errno(EPERM),
+                "{arch:?} abi {abi}"
+            );
+            assert_eq!(
+                f.call(sys::OPENAT, &[0, 0, rdonly_trunc | 0o2000000 | HI]),
+                errno(EPERM),
+                "with O_CLOEXEC and high bits"
+            );
+            assert_eq!(
+                f.call(sys::OPENAT, &[0, 0, rdonly_trunc | 1]),
+                ALLOW,
+                "O_WRONLY|O_TRUNC is Landlock-checked"
+            );
             assert_eq!(f.call(sys::OPENAT, &[0, 0, 0]), ALLOW);
             assert_eq!(f.call(sys::OPENAT2, &[0, 0, 0, 0]), errno(ENOSYS));
             if f.has(sys::OPEN) {
@@ -270,7 +376,11 @@ fn sc_010_o_trunc_read_only_below_abi_3() {
         }
         for abi in [3u32, 4, 5, 6] {
             let f = F::new(arch, abi);
-            assert_eq!(f.call(sys::OPENAT, &[0, 0, rdonly_trunc]), ALLOW, "Landlock mediates truncation at ABI {abi}");
+            assert_eq!(
+                f.call(sys::OPENAT, &[0, 0, rdonly_trunc]),
+                ALLOW,
+                "Landlock mediates truncation at ABI {abi}"
+            );
             assert_eq!(f.call(sys::OPENAT2, &[0, 0, 0, 0]), ALLOW);
         }
     }
@@ -282,7 +392,11 @@ fn sc_011_012_ioctl_and_fcntl() {
     each(ALL_ABIS, |f| {
         for cmd in [TIOCSTI, TIOCLINUX] {
             assert_eq!(f.call(sys::IOCTL, &[0, cmd as u64]), errno(EPERM));
-            assert_eq!(f.call(sys::IOCTL, &[0, cmd as u64 | HI]), errno(EPERM), "high bits");
+            assert_eq!(
+                f.call(sys::IOCTL, &[0, cmd as u64 | HI]),
+                errno(EPERM),
+                "high bits"
+            );
         }
         assert_eq!(f.call(sys::IOCTL, &[0, 0x5413]), ALLOW, "TIOCGWINSZ");
     });
@@ -290,16 +404,28 @@ fn sc_011_012_ioctl_and_fcntl() {
         for abi in [0u32, 1, 4, 5] {
             let f = F::new(arch, abi);
             for cmd in [FIOSETOWN, SIOCSPGRP] {
-                assert_eq!(f.call(sys::IOCTL, &[0, cmd as u64 | HI]), errno(EPERM), "abi {abi}");
+                assert_eq!(
+                    f.call(sys::IOCTL, &[0, cmd as u64 | HI]),
+                    errno(EPERM),
+                    "abi {abi}"
+                );
             }
             for cmd in [F_SETOWN, F_SETOWN_EX] {
-                assert_eq!(f.call(sys::FCNTL, &[0, cmd as u64]), errno(EPERM), "abi {abi}");
+                assert_eq!(
+                    f.call(sys::FCNTL, &[0, cmd as u64]),
+                    errno(EPERM),
+                    "abi {abi}"
+                );
                 assert_eq!(f.call(sys::FCNTL, &[0, cmd as u64 | HI]), errno(EPERM));
             }
             assert_eq!(f.call(sys::FCNTL, &[0, 1]), ALLOW, "F_GETFD");
         }
         let f = F::new(arch, 6);
-        assert_eq!(f.call(sys::IOCTL, &[0, FIOSETOWN as u64]), ALLOW, "ABI 6 scoping covers SIGIO");
+        assert_eq!(
+            f.call(sys::IOCTL, &[0, FIOSETOWN as u64]),
+            ALLOW,
+            "ABI 6 scoping covers SIGIO"
+        );
         assert_eq!(f.call(sys::FCNTL, &[0, F_SETOWN as u64]), ALLOW);
     }
 }
@@ -308,9 +434,19 @@ fn sc_011_012_ioctl_and_fcntl() {
 #[test]
 fn sc_013_resource_calls_on_others() {
     each(ALL_ABIS, |f| {
-        for nr in [sys::PRLIMIT64, sys::SCHED_SETAFFINITY, sys::SCHED_SETSCHEDULER, sys::SCHED_SETPARAM, sys::SCHED_SETATTR] {
+        for nr in [
+            sys::PRLIMIT64,
+            sys::SCHED_SETAFFINITY,
+            sys::SCHED_SETSCHEDULER,
+            sys::SCHED_SETPARAM,
+            sys::SCHED_SETATTR,
+        ] {
             assert_eq!(f.call(nr, &[0]), ALLOW, "self");
-            assert_eq!(f.call(nr, &[HI]), ALLOW, "high bits of 0 are still 0 (self)");
+            assert_eq!(
+                f.call(nr, &[HI]),
+                ALLOW,
+                "high bits of 0 are still 0 (self)"
+            );
             assert_eq!(f.call(nr, &[1234]), errno(EPERM), "another pid");
             assert_eq!(f.call(nr, &[1234 | HI]), errno(EPERM));
         }
@@ -331,16 +467,33 @@ fn sc_014_trapped_calls() {
             for nr in [sys::CONNECT, sys::BIND, sys::LISTEN] {
                 assert_eq!(f.call(nr, &[3, 0, 16]), NOTIF, "{arch:?} abi {abi}");
             }
-            for nr in [sys::KILL, sys::TKILL, sys::TGKILL, sys::RT_SIGQUEUEINFO, sys::RT_TGSIGQUEUEINFO] {
+            for nr in [
+                sys::KILL,
+                sys::TKILL,
+                sys::TGKILL,
+                sys::RT_SIGQUEUEINFO,
+                sys::RT_TGSIGQUEUEINFO,
+            ] {
                 let want = if *abi < 6 { NOTIF } else { ALLOW };
                 assert_eq!(f.call(nr, &[1, 15, 0]), want, "{arch:?} abi {abi}");
             }
         }
     }
     // Without user notification the traps become allows (advisory egress, LNX-UNSAFE).
-    let f = F { arch: Arch::Aarch64, prog: build(&FilterOptions { arch: Arch::Aarch64, landlock_abi: 1, notify: false }) };
+    let f = F {
+        arch: Arch::Aarch64,
+        prog: build(&FilterOptions {
+            arch: Arch::Aarch64,
+            landlock_abi: 1,
+            notify: false,
+        }),
+    };
     assert_eq!(f.call(sys::CONNECT, &[3, 0, 16]), ALLOW);
-    assert_eq!(f.call(sys::UNSHARE, &[0]), errno(EPERM), "static denials still apply");
+    assert_eq!(
+        f.call(sys::UNSHARE, &[0]),
+        errno(EPERM),
+        "static denials still apply"
+    );
 }
 
 #[test]
@@ -350,7 +503,10 @@ fn sc_everything_else_allowed() {
             Arch::X86_64 => 1,
             Arch::Aarch64 => 64,
         };
-        assert_eq!(eval(&f.prog, f.arch.audit(), write, [1, 0, 0, 0, 0, 0]), ALLOW);
+        assert_eq!(
+            eval(&f.prog, f.arch.audit(), write, [1, 0, 0, 0, 0, 0]),
+            ALLOW
+        );
     });
 }
 
@@ -438,7 +594,11 @@ fn fs_001_handled_rights_per_abi() {
     assert_eq!(handled_fs(4), base | REFER | TRUNCATE);
     assert_eq!(handled_fs(5), base | REFER | TRUNCATE | IOCTL_DEV);
     assert_eq!(handled_fs(6), base | REFER | TRUNCATE | IOCTL_DEV);
-    assert_eq!(handled_fs(9), handled_fs(6), "rights from newer ABIs are not guessed");
+    assert_eq!(
+        handled_fs(9),
+        handled_fs(6),
+        "rights from newer ABIs are not guessed"
+    );
 }
 
 // @spec LNX-FS-002
@@ -486,7 +646,17 @@ fn addr_002_loopback_is_127_8_and_v6_1() {
     for a in ["0.0.0.0", "::"] {
         assert_eq!(classify(ip(a)), Class::Unspecified, "{a}");
     }
-    for a in ["128.0.0.1", "10.0.0.1", "192.168.1.1", "169.254.1.1", "fe80::1", "::2", "::127.0.0.1", "64:ff9b::7f00:1", "1.1.1.1"] {
+    for a in [
+        "128.0.0.1",
+        "10.0.0.1",
+        "192.168.1.1",
+        "169.254.1.1",
+        "fe80::1",
+        "::2",
+        "::127.0.0.1",
+        "64:ff9b::7f00:1",
+        "1.1.1.1",
+    ] {
         assert_eq!(classify(ip(a)), Class::Other, "{a}");
     }
 }
@@ -524,9 +694,18 @@ fn det_002_missing_required_feature_aborts() {
     assert!(check(&full(), false).is_ok());
     type Case = (Box<dyn Fn(&mut Features)>, &'static str);
     let cases: Vec<Case> = vec![
-        (Box::new(|f| f.landlock = Err(LandlockMissing::NotCompiled)), "Landlock"),
-        (Box::new(|f| f.landlock = Err(LandlockMissing::NotEnabled)), "Landlock"),
-        (Box::new(|f| f.seccomp_notify = false), "seccomp user notification"),
+        (
+            Box::new(|f| f.landlock = Err(LandlockMissing::NotCompiled)),
+            "Landlock",
+        ),
+        (
+            Box::new(|f| f.landlock = Err(LandlockMissing::NotEnabled)),
+            "Landlock",
+        ),
+        (
+            Box::new(|f| f.seccomp_notify = false),
+            "seccomp user notification",
+        ),
         (Box::new(|f| f.pidfd_open = false), "pidfd_open"),
         (Box::new(|f| f.pidfd_getfd = false), "pidfd_getfd"),
         (Box::new(|f| f.openat2 = false), "openat2"),
@@ -538,8 +717,17 @@ fn det_002_missing_required_feature_aborts() {
         mutate(&mut f);
         let e = check(&f, false).unwrap_err();
         assert_eq!(e.spec, "LNX-DET-002");
-        for want in [name, "6.8.0-147-generic", REQUIREMENT, "--unsafe-no-kernel-sandbox"] {
-            assert!(e.message.contains(want), "{want:?} missing from: {}", e.message);
+        for want in [
+            name,
+            "6.8.0-147-generic",
+            REQUIREMENT,
+            "--unsafe-no-kernel-sandbox",
+        ] {
+            assert!(
+                e.message.contains(want),
+                "{want:?} missing from: {}",
+                e.message
+            );
         }
     }
     // Every missing feature is named.
@@ -564,13 +752,20 @@ fn det_003_abi_1_exdev_warning() {
     f.kernel = "5.15.0-203-generic".into();
     let l = check(&f, false).unwrap();
     assert_eq!(l.landlock_abi, Some(1));
-    assert!(l.warnings.iter().any(|w| w.contains("EXDEV")), "{:?}", l.warnings);
+    assert!(
+        l.warnings.iter().any(|w| w.contains("EXDEV")),
+        "{:?}",
+        l.warnings
+    );
     assert_eq!(l.stderr.len(), 1);
     assert!(l.stderr[0].contains("EXDEV") && l.stderr[0].to_lowercase().contains("rename"));
     for abi in [2, 3, 4, 6] {
         f.landlock = Ok(abi);
         let l = check(&f, false).unwrap();
-        assert!(l.warnings.iter().all(|w| !w.contains("EXDEV")) && l.stderr.is_empty(), "abi {abi}");
+        assert!(
+            l.warnings.iter().all(|w| !w.contains("EXDEV")) && l.stderr.is_empty(),
+            "abi {abi}"
+        );
     }
 }
 
@@ -582,14 +777,27 @@ fn unsafe_applies_what_is_available_and_reports_losses() {
     let l = check(&f, true).unwrap();
     assert_eq!(l.landlock_abi, None);
     assert!(l.seccomp && l.notify, "the other layers still apply");
-    assert!(l.lost.iter().any(|x| x.to_lowercase().contains("filesystem")), "{:?}", l.lost);
+    assert!(
+        l.lost
+            .iter()
+            .any(|x| x.to_lowercase().contains("filesystem")),
+        "{:?}",
+        l.lost
+    );
     let mut f = full();
     f.seccomp_notify = false;
     let l = check(&f, true).unwrap();
     assert_eq!(l.landlock_abi, Some(4));
     assert!(l.seccomp && !l.notify);
-    assert!(l.lost.iter().any(|x| x.contains("egress is advisory only")), "{:?}", l.lost);
+    assert!(
+        l.lost.iter().any(|x| x.contains("egress is advisory only")),
+        "{:?}",
+        l.lost
+    );
     let l = check(&full(), true).unwrap();
-    assert!(l.lost.is_empty(), "nothing lost when everything is available");
+    assert!(
+        l.lost.is_empty(),
+        "nothing lost when everything is available"
+    );
     assert_eq!(l.landlock_abi, Some(4));
 }

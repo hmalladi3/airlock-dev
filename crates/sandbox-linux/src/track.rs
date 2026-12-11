@@ -23,8 +23,11 @@ pub(crate) fn stat(pid: Pid) -> Option<(char, Pid, Pid, Pid)> {
 }
 
 fn proc_pids() -> Vec<Pid> {
-    let Ok(rd) = std::fs::read_dir("/proc") else { return vec![] };
-    rd.filter_map(|e| e.ok()?.file_name().to_str()?.parse::<Pid>().ok()).collect()
+    let Ok(rd) = std::fs::read_dir("/proc") else {
+        return vec![];
+    };
+    rd.filter_map(|e| e.ok()?.file_name().to_str()?.parse::<Pid>().ok())
+        .collect()
 }
 
 /// Children of `pid` from `/proc/<pid>/task/<tid>/children`; `None` if unavailable.
@@ -33,7 +36,9 @@ pub fn children_via_proc_children(pid: Pid) -> Option<Vec<Pid>> {
     let mut out = vec![];
     let mut any = false;
     for t in tasks.flatten() {
-        let Ok(s) = std::fs::read_to_string(t.path().join("children")) else { continue };
+        let Ok(s) = std::fs::read_to_string(t.path().join("children")) else {
+            continue;
+        };
         any = true;
         out.extend(s.split_whitespace().filter_map(|x| x.parse::<Pid>().ok()));
     }
@@ -47,7 +52,10 @@ pub fn children_via_proc_children(pid: Pid) -> Option<Vec<Pid>> {
 
 /// Children of `pid` by scanning the parent field of every `/proc/*/stat`.
 pub fn children_via_stat_scan(pid: Pid) -> Vec<Pid> {
-    let mut out: Vec<Pid> = proc_pids().into_iter().filter(|p| stat(*p).is_some_and(|s| s.1 == pid)).collect();
+    let mut out: Vec<Pid> = proc_pids()
+        .into_iter()
+        .filter(|p| stat(*p).is_some_and(|s| s.1 == pid))
+        .collect();
     out.sort_unstable();
     out
 }
@@ -103,8 +111,20 @@ pub(crate) fn pidfd_open(pid: Pid) -> Option<OwnedFd> {
 
 pub(crate) fn pidfd_send_signal(fd: &OwnedFd, sig: i32) -> std::io::Result<()> {
     use std::os::fd::AsRawFd;
-    let r = unsafe { libc::syscall(libc::SYS_pidfd_send_signal, fd.as_raw_fd(), sig, std::ptr::null::<libc::siginfo_t>(), 0u32) };
-    if r < 0 { Err(std::io::Error::last_os_error()) } else { Ok(()) }
+    let r = unsafe {
+        libc::syscall(
+            libc::SYS_pidfd_send_signal,
+            fd.as_raw_fd(),
+            sig,
+            std::ptr::null::<libc::siginfo_t>(),
+            0u32,
+        )
+    };
+    if r < 0 {
+        Err(std::io::Error::last_os_error())
+    } else {
+        Ok(())
+    }
 }
 
 pub struct LinuxTracker {
@@ -114,7 +134,10 @@ pub struct LinuxTracker {
 
 impl LinuxTracker {
     pub fn new(agent: Pid) -> LinuxTracker {
-        LinuxTracker { agent, status: None }
+        LinuxTracker {
+            agent,
+            status: None,
+        }
     }
     /// The agent's raw wait status once reaped (PROC-TRACK-002).
     pub fn agent_status(&self) -> Option<i32> {
@@ -128,13 +151,18 @@ impl Tracker for LinuxTracker {
         let me = unsafe { libc::getpid() };
         // Everything below the supervisor: the agent's tree and adopted orphans. Zombies are
         // already dead and are reaped, not signalled.
-        descendants_of(me).into_iter().filter(|p| stat(*p).is_some_and(|s| s.0 != 'Z')).collect()
+        descendants_of(me)
+            .into_iter()
+            .filter(|p| stat(*p).is_some_and(|s| s.0 != 'Z'))
+            .collect()
     }
     // @spec PROC-STOP-005, PROC-STOP-008
     fn signal_verified(&mut self, pid: Pid, sig: i32) -> bool {
         // Pin the process first, then verify, then signal through the pin: a recycled pid can't
         // receive the signal.
-        let Some(fd) = pidfd_open(pid) else { return false };
+        let Some(fd) = pidfd_open(pid) else {
+            return false;
+        };
         is_session_member(pid, self.agent) && pidfd_send_signal(&fd, sig).is_ok()
     }
     fn signal_group(&mut self, sig: i32) -> bool {
@@ -158,6 +186,8 @@ impl Tracker for LinuxTracker {
         self.status.is_some()
     }
     fn name(&self, pid: Pid) -> String {
-        std::fs::read_to_string(format!("/proc/{pid}/comm")).map(|s| s.trim_end().to_string()).unwrap_or_default()
+        std::fs::read_to_string(format!("/proc/{pid}/comm"))
+            .map(|s| s.trim_end().to_string())
+            .unwrap_or_default()
     }
 }

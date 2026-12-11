@@ -28,7 +28,9 @@ impl Watch {
         if fd < 0 {
             return Err(io::Error::last_os_error());
         }
-        let w = Watch { fd: unsafe { std::os::fd::OwnedFd::from_raw_fd(fd) } };
+        let w = Watch {
+            fd: unsafe { std::os::fd::OwnedFd::from_raw_fd(fd) },
+        };
         let mask = libc::IN_CREATE
             | libc::IN_MODIFY
             | libc::IN_ATTRIB
@@ -50,7 +52,11 @@ impl Watch {
     /// Wait up to `timeout`; true when something changed (or the queue overflowed).
     pub fn wait(&self, timeout: Duration) -> bool {
         use std::os::fd::AsRawFd;
-        let mut p = libc::pollfd { fd: self.fd.as_raw_fd(), events: libc::POLLIN, revents: 0 };
+        let mut p = libc::pollfd {
+            fd: self.fd.as_raw_fd(),
+            events: libc::POLLIN,
+            revents: 0,
+        };
         let n = unsafe { libc::poll(&mut p, 1, timeout.as_millis() as libc::c_int) };
         if n <= 0 {
             return false;
@@ -80,7 +86,13 @@ impl Watch {
         let mut fds: Vec<RawFd> = Vec::new();
         let mut owned = Vec::new();
         for d in &t.dirs {
-            let fd = unsafe { libc::openat(*d, c".".as_ptr(), libc::O_EVTONLY | libc::O_DIRECTORY | libc::O_CLOEXEC) };
+            let fd = unsafe {
+                libc::openat(
+                    *d,
+                    c".".as_ptr(),
+                    libc::O_EVTONLY | libc::O_DIRECTORY | libc::O_CLOEXEC,
+                )
+            };
             if fd < 0 {
                 return Err(io::Error::last_os_error());
             }
@@ -88,8 +100,16 @@ impl Watch {
             fds.push(fd);
         }
         for (d, name) in &t.files {
-            let Ok(n) = std::ffi::CString::new(name.as_bytes()) else { continue };
-            let fd = unsafe { libc::openat(*d, n.as_ptr(), libc::O_EVTONLY | libc::O_NOFOLLOW | libc::O_CLOEXEC) };
+            let Ok(n) = std::ffi::CString::new(name.as_bytes()) else {
+                continue;
+            };
+            let fd = unsafe {
+                libc::openat(
+                    *d,
+                    n.as_ptr(),
+                    libc::O_EVTONLY | libc::O_NOFOLLOW | libc::O_CLOEXEC,
+                )
+            };
             if fd >= 0 {
                 owned.push(unsafe { OwnedFd::from_raw_fd(fd) });
                 fds.push(fd);
@@ -101,12 +121,27 @@ impl Watch {
                 ident: *fd as usize,
                 filter: libc::EVFILT_VNODE,
                 flags: libc::EV_ADD | libc::EV_CLEAR,
-                fflags: libc::NOTE_WRITE | libc::NOTE_DELETE | libc::NOTE_RENAME | libc::NOTE_ATTRIB | libc::NOTE_EXTEND | libc::NOTE_LINK | libc::NOTE_REVOKE,
+                fflags: libc::NOTE_WRITE
+                    | libc::NOTE_DELETE
+                    | libc::NOTE_RENAME
+                    | libc::NOTE_ATTRIB
+                    | libc::NOTE_EXTEND
+                    | libc::NOTE_LINK
+                    | libc::NOTE_REVOKE,
                 data: 0,
                 udata: std::ptr::null_mut(),
             })
             .collect();
-        let rc = unsafe { libc::kevent(kq.as_raw_fd(), changes.as_ptr(), changes.len() as i32, std::ptr::null_mut(), 0, std::ptr::null()) };
+        let rc = unsafe {
+            libc::kevent(
+                kq.as_raw_fd(),
+                changes.as_ptr(),
+                changes.len() as i32,
+                std::ptr::null_mut(),
+                0,
+                std::ptr::null(),
+            )
+        };
         if rc < 0 {
             return Err(io::Error::last_os_error());
         }
@@ -114,9 +149,21 @@ impl Watch {
     }
     pub fn wait(&self, timeout: Duration) -> bool {
         use std::os::fd::AsRawFd;
-        let ts = libc::timespec { tv_sec: timeout.as_secs() as libc::time_t, tv_nsec: timeout.subsec_nanos() as libc::c_long };
+        let ts = libc::timespec {
+            tv_sec: timeout.as_secs() as libc::time_t,
+            tv_nsec: timeout.subsec_nanos() as libc::c_long,
+        };
         let mut ev: [libc::kevent; 16] = unsafe { std::mem::zeroed() };
-        let n = unsafe { libc::kevent(self.kq.as_raw_fd(), std::ptr::null(), 0, ev.as_mut_ptr(), 16, &ts) };
+        let n = unsafe {
+            libc::kevent(
+                self.kq.as_raw_fd(),
+                std::ptr::null(),
+                0,
+                ev.as_mut_ptr(),
+                16,
+                &ts,
+            )
+        };
         // An error counts as a change: the caller rescans (GATE-GRD-007).
         n != 0
     }

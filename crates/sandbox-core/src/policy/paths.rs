@@ -17,7 +17,13 @@ pub struct Tokens {
 }
 
 fn bad(raw: &str, why: &str) -> PolicyError {
-    PolicyError { spec: "POL-PATH-002", file: None, line: None, col: None, message: format!("invalid path {raw:?}: {why}") }
+    PolicyError {
+        spec: "POL-PATH-002",
+        file: None,
+        line: None,
+        col: None,
+        message: format!("invalid path {raw:?}: {why}"),
+    }
 }
 
 /// Expand `~`, `{home}`, `{project}` and `{tmp}`, then check the result is absolute with no
@@ -30,10 +36,19 @@ pub fn expand(raw: &str, tokens: &Tokens) -> Result<PathBuf, PolicyError> {
         }
         format!("{}{rest}", tokens.home.to_string_lossy())
     } else if raw.starts_with('{') {
-        let known = [("{home}", &tokens.home), ("{project}", &tokens.project), ("{tmp}", &tokens.tmp)];
+        let known = [
+            ("{home}", &tokens.home),
+            ("{project}", &tokens.project),
+            ("{tmp}", &tokens.tmp),
+        ];
         match known.iter().find(|(t, _)| raw.starts_with(t)) {
             Some((t, v)) => format!("{}{}", v.to_string_lossy(), &raw[t.len()..]),
-            None => return Err(bad(raw, "unknown token; only {home}, {project} and {tmp} exist")),
+            None => {
+                return Err(bad(
+                    raw,
+                    "unknown token; only {home}, {project} and {tmp} exist",
+                ));
+            }
         }
     } else {
         raw.to_string()
@@ -75,7 +90,8 @@ fn resolve(path: &Path, depth: u32) -> PathBuf {
             Component::Normal(name) => {
                 let next = cur.join(name);
                 match fs::symlink_metadata(&next) {
-                    Ok(m) if m.file_type().is_symlink() && depth < 40 => match fs::read_link(&next) {
+                    Ok(m) if m.file_type().is_symlink() && depth < 40 => match fs::read_link(&next)
+                    {
                         Ok(target) => cur = resolve(&cur.join(target), depth + 1),
                         Err(_) => cur = next,
                     },
@@ -104,7 +120,10 @@ pub(crate) struct CanonCache {
 
 impl CanonCache {
     pub(crate) fn canonicalize(&mut self, path: &Path) -> PathBuf {
-        if path.components().any(|c| matches!(c, Component::ParentDir | Component::CurDir)) {
+        if path
+            .components()
+            .any(|c| matches!(c, Component::ParentDir | Component::CurDir))
+        {
             return canonicalize(path);
         }
         // Start from the nearest ancestor already resolved.
@@ -206,7 +225,9 @@ pub fn volume_is_case_insensitive(path: &Path) -> bool {
         use std::os::unix::ffi::OsStrExt;
         let mut p = path.to_path_buf();
         while fs::symlink_metadata(&p).is_err() && p.pop() {}
-        let Ok(c) = std::ffi::CString::new(p.as_os_str().as_bytes()) else { return true };
+        let Ok(c) = std::ffi::CString::new(p.as_os_str().as_bytes()) else {
+            return true;
+        };
         // SAFETY: c is a valid NUL-terminated path.
         let r = unsafe { libc::pathconf(c.as_ptr(), libc::_PC_CASE_SENSITIVE) };
         // 0 means case-insensitive; on error assume the macOS default (insensitive), which is

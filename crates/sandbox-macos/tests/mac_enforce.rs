@@ -14,8 +14,12 @@ mod mac {
 
     use airlock_testkit::{Trial, probe_argv, read_results};
     use sandbox_core::proc::Pid;
-    use sandbox_core::proc::lifecycle::{CleanupReport, Phase, ShutdownConfig, ShutdownHooks, shutdown};
-    use sandbox_core::proc::spawn::{ChildStage, Command, NoSandbox, SpawnError, SpawnOptions, spawn};
+    use sandbox_core::proc::lifecycle::{
+        CleanupReport, Phase, ShutdownConfig, ShutdownHooks, shutdown,
+    };
+    use sandbox_core::proc::spawn::{
+        ChildStage, Command, NoSandbox, SpawnError, SpawnOptions, spawn,
+    };
     use sandbox_core::spec::SandboxSpec;
     use sandbox_macos::cache::{self, Backend, Prepared};
     use sandbox_macos::platform::{check_version, os_build};
@@ -63,15 +67,28 @@ mod mac {
     fn session() -> Session {
         let state = tempfile::tempdir().unwrap();
         let state_dir = canon(state.path());
-        let claim = slots::claim(&state_dir, unsafe { libc::getuid() }, "testnonce", &|_| true).unwrap();
+        let claim = slots::claim(&state_dir, unsafe { libc::getuid() }, "testnonce", &|_| {
+            true
+        })
+        .unwrap();
         let scratch_d = tempfile::tempdir().unwrap();
         let scratch = canon(scratch_d.path());
-        Session { _state: state, state_dir, claim, _scratch: scratch_d, scratch }
+        Session {
+            _state: state,
+            state_dir,
+            claim,
+            _scratch: scratch_d,
+            scratch,
+        }
     }
 
     impl Session {
         fn slot_values(&self) -> SlotValues {
-            SlotValues { proxy_port: self.claim.proxy_port(), tmp_dir: self.claim.tmp_dir().to_path_buf(), marker: self.claim.marker().to_path_buf() }
+            SlotValues {
+                proxy_port: self.claim.proxy_port(),
+                tmp_dir: self.claim.tmp_dir().to_path_buf(),
+                marker: self.claim.marker().to_path_buf(),
+            }
         }
         /// A spec that lets the probe run: its binary dir readable, the scratch dir writable.
         fn spec(&self) -> SandboxSpec {
@@ -86,7 +103,15 @@ mod mac {
         }
         fn prepare(&self, spec: &SandboxSpec, backend: Backend) -> MacSandbox {
             let p = generate(spec, &self.slot_values(), &Host::detect());
-            let (prep, _w) = cache::prepare(backend, &self.state_dir, &HASH, self.claim.index(), &os_build(), &p.text).unwrap();
+            let (prep, _w) = cache::prepare(
+                backend,
+                &self.state_dir,
+                &HASH,
+                self.claim.index(),
+                &os_build(),
+                &p.text,
+            )
+            .unwrap();
             MacSandbox::new(prep, backend)
         }
         fn out(&self) -> PathBuf {
@@ -96,14 +121,16 @@ mod mac {
         fn run(&self, spec: &SandboxSpec, script: &str) -> (i32, Vec<String>) {
             let mut sb = self.prepare(spec, Backend::System);
             let out = self.out();
-            let s = spawn(&probe_cmd(script, &out), SpawnOptions::default(), &mut sb).expect("spawn");
+            let s =
+                spawn(&probe_cmd(script, &out), SpawnOptions::default(), &mut sb).expect("spawn");
             let st = wait(s.pid);
             (st, read_results(&out))
         }
         fn start(&self, spec: &SandboxSpec, script: &str) -> (Pid, PathBuf) {
             let mut sb = self.prepare(spec, Backend::System);
             let out = self.out();
-            let s = spawn(&probe_cmd(script, &out), SpawnOptions::default(), &mut sb).expect("spawn");
+            let s =
+                spawn(&probe_cmd(script, &out), SpawnOptions::default(), &mut sb).expect("spawn");
             (s.pid, out)
         }
     }
@@ -119,7 +146,10 @@ mod mac {
         Command {
             program: argv[0].clone(),
             argv,
-            env: vec![c("AIRLOCK_PROBE=1"), c(format!("AIRLOCK_PROBE_OUT={}", out.display()))],
+            env: vec![
+                c("AIRLOCK_PROBE=1"),
+                c(format!("AIRLOCK_PROBE_OUT={}", out.display())),
+            ],
             cwd: None,
         }
     }
@@ -154,7 +184,11 @@ mod mac {
     pub fn plat_001_minimum_version() {
         let e = check_version((12, 7)).unwrap_err();
         assert_eq!(e.spec, "MAC-PLAT-001");
-        assert!(e.message.contains("13"), "names the minimum version: {}", e.message);
+        assert!(
+            e.message.contains("13"),
+            "names the minimum version: {}",
+            e.message
+        );
         assert!(check_version((13, 0)).is_ok());
         assert!(check_version((15, 6)).is_ok());
         assert!(check_version(sandbox_macos::platform::os_version()).is_ok());
@@ -179,7 +213,11 @@ mod mac {
             p
         };
         let d = slots::claim(&dir, 501, "n", &|port| port != p2).unwrap();
-        assert_eq!(d.index(), Some(3), "slot 2's port is taken by another program");
+        assert_eq!(
+            d.index(),
+            Some(3),
+            "slot 2's port is taken by another program"
+        );
     }
 
     // @spec MAC-SLOT-002
@@ -213,31 +251,69 @@ mod mac {
         std::os::unix::fs::symlink(outside.path(), tmp.join("link")).unwrap();
         drop(a);
         let b = slots::claim(&dir, 501, "n", &|_| true).unwrap();
-        assert_eq!(std::fs::read_dir(b.tmp_dir()).unwrap().count(), 0, "emptied");
-        assert!(outside.path().join("keep").exists(), "the symlink's target was not followed");
-        assert_eq!(b.env(), vec![("TMPDIR".to_string(), b.tmp_dir().display().to_string())]);
+        assert_eq!(
+            std::fs::read_dir(b.tmp_dir()).unwrap().count(),
+            0,
+            "emptied"
+        );
+        assert!(
+            outside.path().join("keep").exists(),
+            "the symlink's target was not followed"
+        );
+        assert_eq!(
+            b.env(),
+            vec![("TMPDIR".to_string(), b.tmp_dir().display().to_string())]
+        );
     }
 
     // @spec MAC-SLOT-004
     pub fn slot_004_fallback_when_no_slot() {
         let state = tempfile::tempdir().unwrap();
         let dir = canon(state.path());
-        let held: Vec<_> = (0..16).map(|_| slots::claim(&dir, 501, "n", &|_| true).unwrap()).collect();
+        let held: Vec<_> = (0..16)
+            .map(|_| slots::claim(&dir, 501, "n", &|_| true).unwrap())
+            .collect();
         assert!(held.iter().all(|c| c.index().is_some()));
         let f = slots::claim(&dir, 501, "n", &|_| true).unwrap();
         match &f {
-            Claim::Fallback { proxy_port, tmp_dir, warning, .. } => {
+            Claim::Fallback {
+                proxy_port,
+                tmp_dir,
+                warning,
+                ..
+            } => {
                 assert!(*proxy_port != 0, "an ephemeral port was bound");
-                assert!(tmp_dir.exists() && !tmp_dir.starts_with(dir.join("slots")), "per-session temp dir");
+                assert!(
+                    tmp_dir.exists() && !tmp_dir.starts_with(dir.join("slots")),
+                    "per-session temp dir"
+                );
                 assert!(warning.contains("slot"), "{warning}");
             }
             Claim::Slot(s) => panic!("got slot {}", s.index),
         }
         // Uncached compile: nothing is written to the cache.
-        let p = generate(&SandboxSpec::default(), &SlotValues { proxy_port: f.proxy_port(), tmp_dir: f.tmp_dir().into(), marker: f.marker().into() }, &Host::detect());
-        let (prep, _) = cache::prepare(Backend::System, &dir, &HASH, None, &os_build(), &p.text).unwrap();
-        assert!(matches!(prep, Prepared::Bytecode { from_cache: false, .. }));
-        assert!(!dir.join("sbcache").exists() || std::fs::read_dir(dir.join("sbcache")).unwrap().count() == 0);
+        let p = generate(
+            &SandboxSpec::default(),
+            &SlotValues {
+                proxy_port: f.proxy_port(),
+                tmp_dir: f.tmp_dir().into(),
+                marker: f.marker().into(),
+            },
+            &Host::detect(),
+        );
+        let (prep, _) =
+            cache::prepare(Backend::System, &dir, &HASH, None, &os_build(), &p.text).unwrap();
+        assert!(matches!(
+            prep,
+            Prepared::Bytecode {
+                from_cache: false,
+                ..
+            }
+        ));
+        assert!(
+            !dir.join("sbcache").exists()
+                || std::fs::read_dir(dir.join("sbcache")).unwrap().count() == 0
+        );
     }
 
     // @spec MAC-CACHE-001, MAC-CACHE-002
@@ -246,19 +322,53 @@ mod mac {
         let text = generate(&s.spec(), &s.slot_values(), &Host::detect()).text;
         let build = os_build();
         let path = cache::cache_path(&s.state_dir, &HASH, 0, &build);
-        assert_eq!(path, s.state_dir.join(format!("sbcache/{}-0-{build}.sb.bin", hex::encode(HASH))));
-        let (p1, _) = cache::prepare(Backend::System, &s.state_dir, &HASH, Some(0), &build, &text).unwrap();
-        assert!(matches!(p1, Prepared::Bytecode { from_cache: false, .. }), "first use compiles");
+        assert_eq!(
+            path,
+            s.state_dir
+                .join(format!("sbcache/{}-0-{build}.sb.bin", hex::encode(HASH)))
+        );
+        let (p1, _) =
+            cache::prepare(Backend::System, &s.state_dir, &HASH, Some(0), &build, &text).unwrap();
+        assert!(
+            matches!(
+                p1,
+                Prepared::Bytecode {
+                    from_cache: false,
+                    ..
+                }
+            ),
+            "first use compiles"
+        );
         assert!(path.is_file());
-        let (p2, _) = cache::prepare(Backend::System, &s.state_dir, &HASH, Some(0), &build, &text).unwrap();
-        assert!(matches!(p2, Prepared::Bytecode { from_cache: true, .. }), "second use hits the cache");
+        let (p2, _) =
+            cache::prepare(Backend::System, &s.state_dir, &HASH, Some(0), &build, &text).unwrap();
+        assert!(
+            matches!(
+                p2,
+                Prepared::Bytecode {
+                    from_cache: true,
+                    ..
+                }
+            ),
+            "second use hits the cache"
+        );
         // Tampered bytecode fails its SHA-256 check and is recompiled.
         let mut b = std::fs::read(&path).unwrap();
         let n = b.len() / 2;
         b[n] ^= 0xff;
         std::fs::write(&path, &b).unwrap();
-        let (p3, _) = cache::prepare(Backend::System, &s.state_dir, &HASH, Some(0), &build, &text).unwrap();
-        assert!(matches!(p3, Prepared::Bytecode { from_cache: false, .. }), "a hash mismatch recompiles");
+        let (p3, _) =
+            cache::prepare(Backend::System, &s.state_dir, &HASH, Some(0), &build, &text).unwrap();
+        assert!(
+            matches!(
+                p3,
+                Prepared::Bytecode {
+                    from_cache: false,
+                    ..
+                }
+            ),
+            "a hash mismatch recompiles"
+        );
         assert_ne!(std::fs::read(&path).unwrap(), b, "the entry was replaced");
     }
 
@@ -269,7 +379,8 @@ mod mac {
         let text = generate(&spec, &s.slot_values(), &Host::detect()).text;
         let build = os_build();
         let path = cache::cache_path(&s.state_dir, &HASH, 0, &build);
-        let (_p, _) = cache::prepare(Backend::System, &s.state_dir, &HASH, Some(0), &build, &text).unwrap();
+        let (_p, _) =
+            cache::prepare(Backend::System, &s.state_dir, &HASH, Some(0), &build, &text).unwrap();
         // Garbage bytecode with a matching hash: passes lookup, fails to apply.
         let garbage = vec![0x5au8; 64];
         std::fs::write(&path, &garbage).unwrap();
@@ -279,20 +390,51 @@ mod mac {
         };
         let sha_path = PathBuf::from(format!("{}.sha256", path.display()));
         std::fs::write(&sha_path, sha).unwrap();
-        let (prep, _) = cache::prepare(Backend::System, &s.state_dir, &HASH, Some(0), &build, &text).unwrap();
-        assert!(matches!(prep, Prepared::Bytecode { from_cache: true, .. }));
+        let (prep, _) =
+            cache::prepare(Backend::System, &s.state_dir, &HASH, Some(0), &build, &text).unwrap();
+        assert!(matches!(
+            prep,
+            Prepared::Bytecode {
+                from_cache: true,
+                ..
+            }
+        ));
         let mut sb = MacSandbox::new(prep, Backend::System);
         let out = s.out();
-        match spawn(&probe_cmd("print hi", &out), SpawnOptions::default(), &mut sb) {
-            Err(SpawnError::Child { stage: ChildStage::Sandbox, .. }) => {}
+        match spawn(
+            &probe_cmd("print hi", &out),
+            SpawnOptions::default(),
+            &mut sb,
+        ) {
+            Err(SpawnError::Child {
+                stage: ChildStage::Sandbox,
+                ..
+            }) => {}
             other => panic!("expected an apply failure, got {other:?}"),
         }
-        let fresh = cache::recompile_after_apply_failure(Backend::System, &s.state_dir, &HASH, 0, &build, &text).unwrap();
+        let fresh = cache::recompile_after_apply_failure(
+            Backend::System,
+            &s.state_dir,
+            &HASH,
+            0,
+            &build,
+            &text,
+        )
+        .unwrap();
         let mut sb = MacSandbox::new(fresh, Backend::System);
-        let sp = spawn(&probe_cmd("print hi", &out), SpawnOptions::default(), &mut sb).unwrap();
+        let sp = spawn(
+            &probe_cmd("print hi", &out),
+            SpawnOptions::default(),
+            &mut sb,
+        )
+        .unwrap();
         assert_eq!(exited(wait(sp.pid)), Some(0));
         assert_eq!(read_results(&out), vec!["ok hi"]);
-        assert_ne!(std::fs::read(&path).unwrap(), garbage, "the bad entry was replaced");
+        assert_ne!(
+            std::fs::read(&path).unwrap(),
+            garbage,
+            "the bad entry was replaced"
+        );
     }
 
     struct AllocCheck;
@@ -304,7 +446,10 @@ mod mac {
         let s = session();
         let spec = s.spec();
         let sb = s.prepare(&spec, Backend::System);
-        assert!(matches!(sb.prepared, Prepared::Bytecode { .. }), "bytecode is ready before fork");
+        assert!(
+            matches!(sb.prepared, Prepared::Bytecode { .. }),
+            "bytecode is ready before fork"
+        );
         let _ = AllocCheck;
         let (st, lines) = s.run(&spec, "print applied");
         assert_eq!(exited(st), Some(0));
@@ -316,12 +461,28 @@ mod mac {
         let s = session();
         let spec = s.spec();
         let text = generate(&spec, &s.slot_values(), &Host::detect()).text;
-        let (prep, warnings) = cache::prepare(Backend::PublicOnly, &s.state_dir, &HASH, Some(0), &os_build(), &text).unwrap();
+        let (prep, warnings) = cache::prepare(
+            Backend::PublicOnly,
+            &s.state_dir,
+            &HASH,
+            Some(0),
+            &os_build(),
+            &text,
+        )
+        .unwrap();
         assert!(matches!(prep, Prepared::Text(_)));
-        assert!(warnings.iter().any(|w| w.contains("sandbox_init")), "{warnings:?}");
+        assert!(
+            warnings.iter().any(|w| w.contains("sandbox_init")),
+            "{warnings:?}"
+        );
         let mut sb = MacSandbox::new(prep, Backend::PublicOnly);
         let out = s.out();
-        let sp = spawn(&probe_cmd("read /etc/master.passwd; print ran", &out), SpawnOptions::default(), &mut sb).unwrap();
+        let sp = spawn(
+            &probe_cmd("read /etc/master.passwd; print ran", &out),
+            SpawnOptions::default(),
+            &mut sb,
+        )
+        .unwrap();
         assert_eq!(exited(wait(sp.pid)), Some(0));
         let r = read_results(&out);
         assert!(denied(&r[0]), "still sandboxed: {r:?}");
@@ -330,11 +491,25 @@ mod mac {
     // @spec MAC-CACHE-005
     pub fn cache_005_abort_when_every_method_fails() {
         let s = session();
-        let r = cache::prepare(Backend::Broken, &s.state_dir, &HASH, Some(0), &os_build(), "(version 1)(deny default)");
+        let r = cache::prepare(
+            Backend::Broken,
+            &s.state_dir,
+            &HASH,
+            Some(0),
+            &os_build(),
+            "(version 1)(deny default)",
+        );
         let e = r.unwrap_err();
         assert_eq!(e.spec, "MAC-CACHE-005");
         // A profile the compiler rejects also aborts.
-        let r = cache::prepare(Backend::System, &s.state_dir, &HASH, Some(0), &os_build(), "(version 1)(not-an-operation");
+        let r = cache::prepare(
+            Backend::System,
+            &s.state_dir,
+            &HASH,
+            Some(0),
+            &os_build(),
+            "(version 1)(not-an-operation",
+        );
         assert!(r.is_err());
     }
 
@@ -350,7 +525,14 @@ mod mac {
         std::fs::copy("/usr/bin/true", ung.join("t")).unwrap();
         std::fs::copy("/usr/bin/true", s.scratch.join("t")).unwrap();
         std::fs::write(ung.join("f"), b"x").unwrap();
-        let (st, r) = s.run(&spec, &format!("read {u}/f; create {u}/new; create {w}/new; read /usr/lib/dyld; exec {u}/t", u = ung.display(), w = s.scratch.display()));
+        let (st, r) = s.run(
+            &spec,
+            &format!(
+                "read {u}/f; create {u}/new; create {w}/new; read /usr/lib/dyld; exec {u}/t",
+                u = ung.display(),
+                w = s.scratch.display()
+            ),
+        );
         assert_eq!(exited(st), Some(0));
         assert!(denied(&r[0]), "read outside grants: {r:?}");
         assert!(denied(&r[1]), "create outside grants");
@@ -358,14 +540,21 @@ mod mac {
         assert_eq!(r[3], "ok", "base read grant");
         assert!(denied(&r[4]), "exec outside grants");
         let (st, r) = s.run(&spec, &format!("exec {}/t", s.scratch.display()));
-        assert_eq!(exited(st), Some(0), "exec in a write grant runs `true`: {r:?}");
+        assert_eq!(
+            exited(st),
+            Some(0),
+            "exec in a write grant runs `true`: {r:?}"
+        );
         assert!(r.is_empty());
     }
 
     // @spec MAC-BASE-003
     pub fn base_003_setuid_exec_denied() {
         let s = session();
-        let (_st, r) = s.run(&s.spec(), "exec /usr/bin/sudo -n true; exec /usr/bin/crontab -l");
+        let (_st, r) = s.run(
+            &s.spec(),
+            "exec /usr/bin/sudo -n true; exec /usr/bin/crontab -l",
+        );
         assert!(denied(&r[0]), "sudo: {r:?}");
         assert!(denied(&r[1]), "crontab: {r:?}");
     }
@@ -373,17 +562,29 @@ mod mac {
     // @spec MAC-BASE-007
     pub fn base_007_other_terminals_cannot_be_opened() {
         let s = session();
-        let (_st, r) = s.run(&s.spec(), "read /dev/ttys000; write /dev/ttys000; write /dev/null");
-        assert!(r[0].starts_with("errno") && r[1].starts_with("errno"), "{r:?}");
+        let (_st, r) = s.run(
+            &s.spec(),
+            "read /dev/ttys000; write /dev/ttys000; write /dev/null",
+        );
+        assert!(
+            r[0].starts_with("errno") && r[1].starts_with("errno"),
+            "{r:?}"
+        );
         assert_eq!(r[2], "ok");
     }
 
     // @spec MAC-BASE-009
     pub fn base_009_sysctl_allowlist_enforced() {
         let s = session();
-        let (_st, r) = s.run(&s.spec(), "sysctl hw.ncpu; sysctl hw.optional.arm64; sysctl vm.swapusage");
+        let (_st, r) = s.run(
+            &s.spec(),
+            "sysctl hw.ncpu; sysctl hw.optional.arm64; sysctl vm.swapusage",
+        );
         assert_eq!(r[0], "ok");
-        assert!(r[1] == "ok" || errno_of(&r[1]) == Some(libc::ENOENT), "{r:?}");
+        assert!(
+            r[1] == "ok" || errno_of(&r[1]) == Some(libc::ENOENT),
+            "{r:?}"
+        );
         assert!(r[2].starts_with("errno"), "unlisted sysctl: {r:?}");
     }
 
@@ -391,7 +592,14 @@ mod mac {
     pub fn fs_004_slot_tmp_writable_and_tmpdir_set() {
         let s = session();
         let tmp = s.claim.tmp_dir().to_path_buf();
-        let (_st, r) = s.run(&s.spec(), &format!("create {}/x; create /private/tmp/airlock-test-{}", tmp.display(), rand_suffix()));
+        let (_st, r) = s.run(
+            &s.spec(),
+            &format!(
+                "create {}/x; create /private/tmp/airlock-test-{}",
+                tmp.display(),
+                rand_suffix()
+            ),
+        );
         assert_eq!(r[0], "ok", "{r:?}");
         assert!(denied(&r[1]), "shared /tmp is not granted: {r:?}");
     }
@@ -420,8 +628,14 @@ mod mac {
         assert!(denied(&r[0]), "protected path inside a write grant: {r:?}");
         assert_eq!(r[1], "ok", "persistence paths stay readable");
         assert!(denied(&r[2]), "persistence paths are not writable");
-        assert!(r[3].starts_with("errno"), "hard link to a protected path: {r:?}");
-        assert!(r[4].starts_with("errno"), "hard link to a persistence path: {r:?}");
+        assert!(
+            r[3].starts_with("errno"),
+            "hard link to a protected path: {r:?}"
+        );
+        assert!(
+            r[4].starts_with("errno"),
+            "hard link to a persistence path: {r:?}"
+        );
     }
 
     fn listener() -> (std::net::TcpListener, u16) {
@@ -446,7 +660,10 @@ mod mac {
         assert_eq!(r[1], "ok", "listed loopback port: {r:?}");
         assert!(denied(&r[3]), "unlisted loopback port: {r:?}");
         assert!(denied(&r[5]), "external IP: {r:?}");
-        assert!(r[7].starts_with("errno") || r[6].starts_with("errno"), "UDP: {r:?}");
+        assert!(
+            r[7].starts_with("errno") || r[6].starts_with("errno"),
+            "UDP: {r:?}"
+        );
     }
 
     // @spec MAC-NET-002, MAC-NET-003
@@ -465,8 +682,15 @@ mod mac {
                 o = other_sock.display()
             ),
         );
-        assert_eq!(&r[1..3], &["ok", "ok"], "bind and listen on a unix path in a write grant: {r:?}");
-        assert_eq!(r[4], "ok", "connect to a unix socket in a write grant: {r:?}");
+        assert_eq!(
+            &r[1..3],
+            &["ok", "ok"],
+            "bind and listen on a unix path in a write grant: {r:?}"
+        );
+        assert_eq!(
+            r[4], "ok",
+            "connect to a unix socket in a write grant: {r:?}"
+        );
         assert!(denied(&r[6]), "connect to an unlisted unix socket: {r:?}");
         assert_eq!(&r[8..10], &["ok", "ok"], "loopback bind/listen: {r:?}");
     }
@@ -498,7 +722,11 @@ mod mac {
         for (n, line) in names.iter().zip(&r).take(names.len() - 1) {
             assert!(line.starts_with("errno"), "{n} reachable");
         }
-        assert_eq!(r[names.len() - 1], "ok", "an allowlisted service stays reachable (sanity)");
+        assert_eq!(
+            r[names.len() - 1],
+            "ok",
+            "an allowlisted service stays reachable (sanity)"
+        );
     }
 
     // @spec MAC-ESC-002
@@ -506,10 +734,21 @@ mod mac {
         let s = session();
         let label = format!("sh.airlock.test.{}", rand_suffix());
         let flag = s.scratch.join("launchd-ran");
-        let (_st, _r) = s.run(&s.spec(), &format!("exec /bin/launchctl submit -l {label} -- /usr/bin/touch {}", flag.display()));
+        let (_st, _r) = s.run(
+            &s.spec(),
+            &format!(
+                "exec /bin/launchctl submit -l {label} -- /usr/bin/touch {}",
+                flag.display()
+            ),
+        );
         std::thread::sleep(Duration::from_millis(500));
-        let listed = std::process::Command::new("/bin/launchctl").args(["list", &label]).output().unwrap();
-        let _ = std::process::Command::new("/bin/launchctl").args(["remove", &label]).output();
+        let listed = std::process::Command::new("/bin/launchctl")
+            .args(["list", &label])
+            .output()
+            .unwrap();
+        let _ = std::process::Command::new("/bin/launchctl")
+            .args(["remove", &label])
+            .output();
         assert!(!listed.status.success(), "the job was created");
         assert!(!flag.exists(), "the job's command ran");
     }
@@ -518,9 +757,17 @@ mod mac {
     pub fn esc_004_preferences_not_writable() {
         let s = session();
         let domain = format!("sh.airlock.test.{}", rand_suffix());
-        let (_st, _r) = s.run(&s.spec(), &format!("exec /usr/bin/defaults write {domain} k v"));
-        let read = std::process::Command::new("/usr/bin/defaults").args(["read", &domain, "k"]).output().unwrap();
-        let _ = std::process::Command::new("/usr/bin/defaults").args(["delete", &domain]).output();
+        let (_st, _r) = s.run(
+            &s.spec(),
+            &format!("exec /usr/bin/defaults write {domain} k v"),
+        );
+        let read = std::process::Command::new("/usr/bin/defaults")
+            .args(["read", &domain, "k"])
+            .output()
+            .unwrap();
+        let _ = std::process::Command::new("/usr/bin/defaults")
+            .args(["delete", &domain])
+            .output();
         assert!(!read.status.success(), "the preference was written");
     }
 
@@ -569,15 +816,22 @@ mod mac {
         }
         unsafe { libc::kill(agent, libc::SIGKILL) };
         wait(agent);
-        assert!(tracked.contains(&kid), "child {kid} not tracked: {tracked:?}");
-        assert!(tracked.contains(&daemon), "double-forked daemon {daemon} not tracked: {tracked:?}");
+        assert!(
+            tracked.contains(&kid),
+            "child {kid} not tracked: {tracked:?}"
+        );
+        assert!(
+            tracked.contains(&daemon),
+            "double-forked daemon {daemon} not tracked: {tracked:?}"
+        );
     }
 
     // @spec PROC-TRACK-004
     pub fn track_004_esrch_is_exit() {
         let s = session();
         let (agent, _o) = s.start(&s.spec(), "sleep 3000");
-        let mut t = MacTracker::new(agent, s.claim.marker().to_path_buf(), SystemTime::now()).unwrap();
+        let mut t =
+            MacTracker::new(agent, s.claim.marker().to_path_buf(), SystemTime::now()).unwrap();
         let mut ch = std::process::Command::new("/usr/bin/true").spawn().unwrap();
         let dead = ch.id() as Pid;
         ch.wait().unwrap();
@@ -591,8 +845,12 @@ mod mac {
     pub fn track_005_fork_bursts_coalesced() {
         let s = session();
         let script: Vec<String> = (0..60).map(|_| "spawn_sleep 1500".to_string()).collect();
-        let (agent, _o) = s.start(&s.spec(), &format!("sleep 100; {}; sleep 500", script.join("; ")));
-        let mut t = MacTracker::new(agent, s.claim.marker().to_path_buf(), SystemTime::now()).unwrap();
+        let (agent, _o) = s.start(
+            &s.spec(),
+            &format!("sleep 100; {}; sleep 500", script.join("; ")),
+        );
+        let mut t =
+            MacTracker::new(agent, s.claim.marker().to_path_buf(), SystemTime::now()).unwrap();
         pump(&mut t, Duration::from_millis(900));
         let st = t.stats();
         let n = t.tracked().len();
@@ -602,14 +860,20 @@ mod mac {
         wait(agent);
         assert!(n >= 50, "tracked {n}");
         assert!(st.forks_seen >= 60, "{st:?}");
-        assert!(st.enumerations < st.forks_seen, "one enumeration per loop iteration, not per fork: {st:?}");
+        assert!(
+            st.enumerations < st.forks_seen,
+            "one enumeration per loop iteration, not per fork: {st:?}"
+        );
     }
 
     // @spec PROC-TRACK-006
     pub fn track_006_listener_ledger() {
         let s = session();
         let start = SystemTime::now();
-        let (agent, out) = s.start(&s.spec(), "socket 2 1 0; bind 127.0.0.1:0; listen; name; sleep 2500");
+        let (agent, out) = s.start(
+            &s.spec(),
+            "socket 2 1 0; bind 127.0.0.1:0; listen; name; sleep 2500",
+        );
         let mut t = MacTracker::new(agent, s.claim.marker().to_path_buf(), start).unwrap();
         pump(&mut t, Duration::from_millis(1300));
         let r = read_results(&out);
@@ -617,7 +881,10 @@ mod mac {
         let ledger = t.ledger();
         unsafe { libc::kill(agent, libc::SIGKILL) };
         wait(agent);
-        let e = ledger.iter().find(|l| l.port == port).unwrap_or_else(|| panic!("port {port} not in {ledger:?}"));
+        let e = ledger
+            .iter()
+            .find(|l| l.port == port)
+            .unwrap_or_else(|| panic!("port {port} not in {ledger:?}"));
         assert_eq!(e.pid, agent);
         assert_eq!(Some(e.start_us), start_time_us(agent).or(Some(e.start_us)));
     }
@@ -629,12 +896,30 @@ mod mac {
         std::thread::sleep(Duration::from_millis(50));
         let st = start_time_us(agent).unwrap();
         let elsewhere = PathBuf::from("/.airlock-slot-0-99-none");
-        assert!(verify_for_signal(agent, Some(st), &elsewhere), "matching start time");
-        assert!(!verify_for_signal(agent, Some(st + 1), &elsewhere), "a different process now holds the pid");
-        assert!(slot_marked(agent, s.claim.marker()), "the agent is slot-marked");
-        assert!(verify_for_signal(agent, Some(st + 1), s.claim.marker()), "slot-marked");
-        let mut plain = std::process::Command::new("/bin/sleep").arg("5").spawn().unwrap();
-        assert!(!slot_marked(plain.id() as Pid, s.claim.marker()), "an unsandboxed process is not marked");
+        assert!(
+            verify_for_signal(agent, Some(st), &elsewhere),
+            "matching start time"
+        );
+        assert!(
+            !verify_for_signal(agent, Some(st + 1), &elsewhere),
+            "a different process now holds the pid"
+        );
+        assert!(
+            slot_marked(agent, s.claim.marker()),
+            "the agent is slot-marked"
+        );
+        assert!(
+            verify_for_signal(agent, Some(st + 1), s.claim.marker()),
+            "slot-marked"
+        );
+        let mut plain = std::process::Command::new("/bin/sleep")
+            .arg("5")
+            .spawn()
+            .unwrap();
+        assert!(
+            !slot_marked(plain.id() as Pid, s.claim.marker()),
+            "an unsandboxed process is not marked"
+        );
         let _ = plain.kill();
         let _ = plain.wait();
         unsafe { libc::kill(agent, libc::SIGKILL) };
@@ -653,10 +938,7 @@ mod mac {
         let s = session();
         let start = SystemTime::now();
         // The agent double-forks a listener that escapes to launchd, then exits.
-        let (agent, out) = s.start(
-            &s.spec(),
-            "daemon_sleep 1; print forked",
-        );
+        let (agent, out) = s.start(&s.spec(), "daemon_sleep 1; print forked");
         let mut t = MacTracker::new(agent, s.claim.marker().to_path_buf(), start).unwrap();
         let _ = out;
         // A slot-marked escaped listener, started outside the tracker's view: spawn it as a
@@ -664,13 +946,24 @@ mod mac {
         let (helper, hout) = s.start(&s.spec(), "daemon_sleep 6000; sleep 50");
         pump(&mut t, Duration::from_millis(300));
         wait(helper);
-        let escaped: Pid = read_results(&hout)[0].strip_prefix("ok ").unwrap().parse().unwrap();
+        let escaped: Pid = read_results(&hout)[0]
+            .strip_prefix("ok ")
+            .unwrap()
+            .parse()
+            .unwrap();
         // An unmarked process of the developer's, started after the session.
-        let mut dev = std::process::Command::new("/bin/sleep").arg("6").spawn().unwrap();
+        let mut dev = std::process::Command::new("/bin/sleep")
+            .arg("6")
+            .spawn()
+            .unwrap();
         let r: CleanupReport = shutdown(
             &mut t,
             &mut NoHooks,
-            ShutdownConfig { grace: Duration::from_millis(200), max_rounds: 50, poll: Duration::from_millis(10) },
+            ShutdownConfig {
+                grace: Duration::from_millis(200),
+                max_rounds: 50,
+                poll: Duration::from_millis(10),
+            },
         );
         let escaped_alive = !wait_until(Duration::from_secs(2), || !alive(escaped));
         let dev_alive = dev.try_wait().unwrap().is_none();
@@ -679,8 +972,16 @@ mod mac {
         unsafe { libc::kill(escaped, libc::SIGKILL) };
         assert!(!escaped_alive, "the slot-marked escape survived the sweep");
         assert!(dev_alive, "an unmarked process was killed");
-        assert!(r.escaped.iter().any(|e| e.pid == escaped), "escape reported: {r:?}");
-        assert!(r.signalled.iter().any(|x| x.pid == escaped && x.phase == Phase::Sweep), "{r:?}");
+        assert!(
+            r.escaped.iter().any(|e| e.pid == escaped),
+            "escape reported: {r:?}"
+        );
+        assert!(
+            r.signalled
+                .iter()
+                .any(|x| x.pid == escaped && x.phase == Phase::Sweep),
+            "{r:?}"
+        );
         assert!(r.signalled.iter().all(|x| x.pid != dev.id() as Pid));
     }
 
@@ -695,11 +996,18 @@ mod mac {
         let mut prep_t = vec![];
         let mut spawn_sb = vec![];
         let mut spawn_plain = vec![];
-        let truec = Command { program: c("/usr/bin/true"), argv: vec![c("true")], env: vec![], cwd: None };
+        let truec = Command {
+            program: c("/usr/bin/true"),
+            argv: vec![c("true")],
+            env: vec![],
+            cwd: None,
+        };
         for _ in 0..100 {
             let t0 = Instant::now();
             let text = generate(&spec, &s.slot_values(), &host).text;
-            let (p, _) = cache::prepare(Backend::System, &s.state_dir, &HASH, Some(0), &build, &text).unwrap();
+            let (p, _) =
+                cache::prepare(Backend::System, &s.state_dir, &HASH, Some(0), &build, &text)
+                    .unwrap();
             prep_t.push(t0.elapsed());
             let mut sb = MacSandbox::new(p, Backend::System);
             let t1 = Instant::now();

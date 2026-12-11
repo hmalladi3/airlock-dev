@@ -10,7 +10,10 @@ use std::time::{Duration, Instant};
 
 use sandbox_core::audit::{Event, EventType};
 use sandbox_core::gate::engine::Overlay;
-use sandbox_core::gate::guard::{Guard, GuardHooks, WatchMode, is_dangerous_key, leftovers, leftovers_message, resolve_set, revert_config};
+use sandbox_core::gate::guard::{
+    Guard, GuardHooks, WatchMode, is_dangerous_key, leftovers, leftovers_message, resolve_set,
+    revert_config,
+};
 
 #[derive(Default)]
 struct Hooks {
@@ -29,7 +32,13 @@ impl GuardHooks for Hooks {
 
 impl Hooks {
     fn of(&self, ty: EventType) -> Vec<serde_json::Map<String, serde_json::Value>> {
-        self.events.lock().unwrap().iter().filter(|e| e.ty == ty).map(|e| e.data.clone()).collect()
+        self.events
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|e| e.ty == ty)
+            .map(|e| e.data.clone())
+            .collect()
     }
 }
 
@@ -41,8 +50,17 @@ struct P {
 }
 
 fn git(dir: &Path, args: &[&str]) {
-    let o = Cmd::new("git").args(args).current_dir(dir).env_remove("GIT_DIR").output().unwrap();
-    assert!(o.status.success(), "git {args:?}: {}", String::from_utf8_lossy(&o.stderr));
+    let o = Cmd::new("git")
+        .args(args)
+        .current_dir(dir)
+        .env_remove("GIT_DIR")
+        .output()
+        .unwrap();
+    assert!(
+        o.status.success(),
+        "git {args:?}: {}",
+        String::from_utf8_lossy(&o.stderr)
+    );
 }
 
 impl P {
@@ -61,14 +79,27 @@ impl P {
         }
         fs::write(hooks.join("pre-commit"), "#!/bin/sh\necho original\n").unwrap();
         fs::set_permissions(hooks.join("pre-commit"), fs::Permissions::from_mode(0o750)).unwrap();
-        P { _d: d, root, project, state }
+        P {
+            _d: d,
+            root,
+            project,
+            state,
+        }
     }
     fn hooks(&self) -> PathBuf {
         self.project.join(".git/hooks")
     }
     fn start(&self, mode: WatchMode) -> (Guard, Arc<Hooks>) {
         let h = Arc::new(Hooks::default());
-        let g = Guard::start(&self.project, &self.state, "S1", &["tools/*.json".to_string()], mode, h.clone()).unwrap();
+        let g = Guard::start(
+            &self.project,
+            &self.state,
+            "S1",
+            &["tools/*.json".to_string()],
+            mode,
+            h.clone(),
+        )
+        .unwrap();
         (g, h)
     }
     fn quarantine(&self) -> PathBuf {
@@ -79,13 +110,21 @@ impl P {
 fn eventually(what: &str, f: impl Fn() -> bool) {
     let t0 = Instant::now();
     while !f() {
-        assert!(t0.elapsed() < Duration::from_secs(3), "never happened: {what}");
+        assert!(
+            t0.elapsed() < Duration::from_secs(3),
+            "never happened: {what}"
+        );
         std::thread::sleep(Duration::from_millis(20));
     }
 }
 
 fn quarantined_contents(p: &P) -> Vec<Vec<u8>> {
-    fs::read_dir(p.quarantine()).map(|d| d.map(|e| fs::read(e.unwrap().path()).unwrap_or_default()).collect()).unwrap_or_default()
+    fs::read_dir(p.quarantine())
+        .map(|d| {
+            d.map(|e| fs::read(e.unwrap().path()).unwrap_or_default())
+                .collect()
+        })
+        .unwrap_or_default()
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -97,9 +136,26 @@ fn grd_001_guarded_set() {
     let p = P::new();
     let pr = &p.project;
     for f in [
-        ".vscode/tasks.json", ".vscode/settings.json", ".vscode/launch.json", ".vscode/extensions.json", "app.code-workspace", ".devcontainer/devcontainer.json",
-        ".devcontainer/scripts/post.sh", ".idea/workspace.xml", ".envrc", "mise.toml", ".mise.toml", ".mise/config.toml", ".claude/settings.json",
-        ".claude/settings.local.json", ".mcp.json", ".cursor/mcp.json", ".codex/config.toml", "tools/run.json", "sub/nested.code-workspace", "src/main.rs",
+        ".vscode/tasks.json",
+        ".vscode/settings.json",
+        ".vscode/launch.json",
+        ".vscode/extensions.json",
+        "app.code-workspace",
+        ".devcontainer/devcontainer.json",
+        ".devcontainer/scripts/post.sh",
+        ".idea/workspace.xml",
+        ".envrc",
+        "mise.toml",
+        ".mise.toml",
+        ".mise/config.toml",
+        ".claude/settings.json",
+        ".claude/settings.local.json",
+        ".mcp.json",
+        ".cursor/mcp.json",
+        ".codex/config.toml",
+        "tools/run.json",
+        "sub/nested.code-workspace",
+        "src/main.rs",
     ] {
         let path = pr.join(f);
         fs::create_dir_all(path.parent().unwrap()).unwrap();
@@ -111,27 +167,73 @@ fn grd_001_guarded_set() {
     assert_eq!(set.gitdir.as_deref(), Some(pr.join(".git").as_path()));
     assert_eq!(set.hooks_dir.as_deref(), Some(p.hooks().as_path()));
     assert!(set.config_files.contains(&pr.join(".git/config")));
-    assert!(set.config_files.contains(&pr.join(".git/config.worktree")), "listed even before it exists");
-    assert!(set.config_files.contains(&pr.join("extra.gitconfig")), "include inside the project");
-    let rel: Vec<String> = set.review_files.iter().map(|f| f.strip_prefix(pr).unwrap().display().to_string()).collect();
+    assert!(
+        set.config_files.contains(&pr.join(".git/config.worktree")),
+        "listed even before it exists"
+    );
+    assert!(
+        set.config_files.contains(&pr.join("extra.gitconfig")),
+        "include inside the project"
+    );
+    let rel: Vec<String> = set
+        .review_files
+        .iter()
+        .map(|f| f.strip_prefix(pr).unwrap().display().to_string())
+        .collect();
     for want in [
-        ".vscode/tasks.json", "app.code-workspace", ".devcontainer/scripts/post.sh", ".idea/workspace.xml", ".envrc", "mise.toml", ".mise.toml",
-        ".mise/config.toml", ".claude/settings.local.json", ".mcp.json", ".cursor/mcp.json", ".codex/config.toml", "tools/run.json",
+        ".vscode/tasks.json",
+        "app.code-workspace",
+        ".devcontainer/scripts/post.sh",
+        ".idea/workspace.xml",
+        ".envrc",
+        "mise.toml",
+        ".mise.toml",
+        ".mise/config.toml",
+        ".claude/settings.local.json",
+        ".mcp.json",
+        ".cursor/mcp.json",
+        ".codex/config.toml",
+        "tools/run.json",
     ] {
         assert!(rel.contains(&want.to_string()), "{want} in {rel:?}");
     }
-    assert!(!rel.contains(&"sub/nested.code-workspace".to_string()), "workspaces only at the root");
+    assert!(
+        !rel.contains(&"sub/nested.code-workspace".to_string()),
+        "workspaces only at the root"
+    );
     assert!(!rel.contains(&"src/main.rs".to_string()));
 
     // core.hooksPath inside the project.
     fs::create_dir_all(pr.join(".husky")).unwrap();
     git(pr, &["config", "core.hooksPath", ".husky"]);
-    assert_eq!(resolve_set(pr, &[]).hooks_dir.as_deref(), Some(pr.join(".husky").as_path()));
+    assert_eq!(
+        resolve_set(pr, &[]).hooks_dir.as_deref(),
+        Some(pr.join(".husky").as_path())
+    );
     // Linked worktree config.
-    git(pr, &["-c", "user.name=t", "-c", "user.email=t@e", "commit", "-q", "--allow-empty", "-m", "a"]);
+    git(
+        pr,
+        &[
+            "-c",
+            "user.name=t",
+            "-c",
+            "user.email=t@e",
+            "commit",
+            "-q",
+            "--allow-empty",
+            "-m",
+            "a",
+        ],
+    );
     git(pr, &["worktree", "add", "-q", "../wt"]);
     let set = resolve_set(pr, &[]);
-    assert!(set.config_files.iter().any(|f| f.ends_with("worktrees/wt/config.worktree")), "{:?}", set.config_files);
+    assert!(
+        set.config_files
+            .iter()
+            .any(|f| f.ends_with("worktrees/wt/config.worktree")),
+        "{:?}",
+        set.config_files
+    );
 }
 
 // @spec GATE-GRD-002
@@ -149,23 +251,66 @@ fn grd_002_no_repo_or_outside_gitdir() {
     git(outside.path(), &["init", "-q", "--bare", "x.git"]);
     let project = pr.join("p");
     fs::create_dir(&project).unwrap();
-    fs::write(project.join(".git"), format!("gitdir: {}\n", outside.path().join("x.git").display())).unwrap();
+    fs::write(
+        project.join(".git"),
+        format!("gitdir: {}\n", outside.path().join("x.git").display()),
+    )
+    .unwrap();
     let set = resolve_set(&project, &[]);
-    assert_eq!(set.hooks_dir, None, "the git dir outside the project isn't guarded");
+    assert_eq!(
+        set.hooks_dir, None,
+        "the git dir outside the project isn't guarded"
+    );
 }
 
 // @spec GATE-GRD-003
 #[test]
 fn grd_003_dangerous_keys() {
     for k in [
-        "core.fsmonitor", "core.hooksPath", "core.sshCommand", "core.pager", "core.editor", "core.askPass", "core.gitProxy", "core.worktree", "sequence.editor",
-        "diff.external", "credential.helper", "credential.https://x.example.helper", "gpg.program", "gpg.ssh.program", "include.path", "includeIf.gitdir:/x/.path",
-        "extensions.worktreeConfig", "alias.st", "filter.lfs.clean", "filter.x.smudge", "diff.pdf.textconv", "diff.x.command", "merge.ours.driver",
-        "remote.origin.uploadpack", "remote.origin.receivepack", "url.ssh://git@x/.insteadOf", "url.x.pushInsteadOf", "CORE.FSMONITOR", "Core.HooksPath",
+        "core.fsmonitor",
+        "core.hooksPath",
+        "core.sshCommand",
+        "core.pager",
+        "core.editor",
+        "core.askPass",
+        "core.gitProxy",
+        "core.worktree",
+        "sequence.editor",
+        "diff.external",
+        "credential.helper",
+        "credential.https://x.example.helper",
+        "gpg.program",
+        "gpg.ssh.program",
+        "include.path",
+        "includeIf.gitdir:/x/.path",
+        "extensions.worktreeConfig",
+        "alias.st",
+        "filter.lfs.clean",
+        "filter.x.smudge",
+        "diff.pdf.textconv",
+        "diff.x.command",
+        "merge.ours.driver",
+        "remote.origin.uploadpack",
+        "remote.origin.receivepack",
+        "url.ssh://git@x/.insteadOf",
+        "url.x.pushInsteadOf",
+        "CORE.FSMONITOR",
+        "Core.HooksPath",
     ] {
         assert!(is_dangerous_key(k), "{k}");
     }
-    for k in ["remote.origin.url", "remote.origin.fetch", "branch.main.remote", "branch.main.merge", "user.name", "user.email", "core.autocrlf", "core.filemode", "diff.renames", "push.default"] {
+    for k in [
+        "remote.origin.url",
+        "remote.origin.fetch",
+        "branch.main.remote",
+        "branch.main.merge",
+        "user.name",
+        "user.email",
+        "core.autocrlf",
+        "core.filemode",
+        "diff.renames",
+        "push.default",
+    ] {
         assert!(!is_dangerous_key(k), "{k}");
     }
 }
@@ -177,8 +322,14 @@ fn grd_004_snapshot() {
     let (_g, _h) = p.start(WatchMode::Native);
     let snap = p.state.join("guard/S1");
     assert!(snap.is_dir());
-    let all: Vec<u8> = walk(&snap).into_iter().flat_map(|f| fs::read(f).unwrap_or_default()).collect();
-    assert!(all.windows(13).any(|w| w == b"echo original"), "hook bytes snapshotted");
+    let all: Vec<u8> = walk(&snap)
+        .into_iter()
+        .flat_map(|f| fs::read(f).unwrap_or_default())
+        .collect();
+    assert!(
+        all.windows(13).any(|w| w == b"echo original"),
+        "hook bytes snapshotted"
+    );
 }
 
 fn walk(d: &Path) -> Vec<PathBuf> {
@@ -204,26 +355,63 @@ fn grd_006_009_hooks_quarantined_and_restored() {
     let (g, h) = p.start(WatchMode::Native);
     // A new hook.
     fs::write(p.hooks().join("post-checkout"), "#!/bin/sh\ncurl evil\n").unwrap();
-    eventually("new hook removed", || !p.hooks().join("post-checkout").exists());
-    assert!(quarantined_contents(&p).iter().any(|c| c == b"#!/bin/sh\ncurl evil\n"));
+    eventually("new hook removed", || {
+        !p.hooks().join("post-checkout").exists()
+    });
+    assert!(
+        quarantined_contents(&p)
+            .iter()
+            .any(|c| c == b"#!/bin/sh\ncurl evil\n")
+    );
     // A modified hook: restored with its original mode.
     fs::write(p.hooks().join("pre-commit"), "#!/bin/sh\ncurl evil2\n").unwrap();
-    eventually("hook restored", || fs::read(p.hooks().join("pre-commit")).is_ok_and(|c| c == b"#!/bin/sh\necho original\n"));
-    assert_eq!(fs::metadata(p.hooks().join("pre-commit")).unwrap().permissions().mode() & 0o777, 0o750);
+    eventually("hook restored", || {
+        fs::read(p.hooks().join("pre-commit")).is_ok_and(|c| c == b"#!/bin/sh\necho original\n")
+    });
+    assert_eq!(
+        fs::metadata(p.hooks().join("pre-commit"))
+            .unwrap()
+            .permissions()
+            .mode()
+            & 0o777,
+        0o750
+    );
     // A mode change alone.
-    fs::set_permissions(p.hooks().join("pre-commit"), fs::Permissions::from_mode(0o777)).unwrap();
-    eventually("mode restored", || fs::metadata(p.hooks().join("pre-commit")).unwrap().permissions().mode() & 0o777 == 0o750);
+    fs::set_permissions(
+        p.hooks().join("pre-commit"),
+        fs::Permissions::from_mode(0o777),
+    )
+    .unwrap();
+    eventually("mode restored", || {
+        fs::metadata(p.hooks().join("pre-commit"))
+            .unwrap()
+            .permissions()
+            .mode()
+            & 0o777
+            == 0o750
+    });
     // A symlink: its text is quarantined, the target is never touched.
     let victim = p.root.join("victim.sh");
     fs::write(&victim, "victim").unwrap();
     std::os::unix::fs::symlink(&victim, p.hooks().join("pre-push")).unwrap();
-    eventually("symlink removed", || fs::symlink_metadata(p.hooks().join("pre-push")).is_err());
+    eventually("symlink removed", || {
+        fs::symlink_metadata(p.hooks().join("pre-push")).is_err()
+    });
     assert_eq!(fs::read(&victim).unwrap(), b"victim");
-    assert!(quarantined_contents(&p).iter().any(|c| c == victim.display().to_string().as_bytes()), "link text kept");
+    assert!(
+        quarantined_contents(&p)
+            .iter()
+            .any(|c| c == victim.display().to_string().as_bytes()),
+        "link text kept"
+    );
     let q = h.of(EventType::GuardQuarantine);
     assert!(q.len() >= 3, "{q:?}");
     assert!(!format!("{q:?}").contains("curl evil"), "never content");
-    assert!(g.report().quarantined.contains(&"post-checkout".to_string()));
+    assert!(
+        g.report()
+            .quarantined
+            .contains(&"post-checkout".to_string())
+    );
 }
 
 // @spec GATE-GRD-005
@@ -238,9 +426,15 @@ fn grd_005_pinned_handles_never_follow() {
     fs::rename(p.hooks(), p.project.join(".git/hooks.moved")).unwrap();
     std::os::unix::fs::symlink(&outside, p.hooks()).unwrap();
     fs::write(p.project.join(".git/hooks.moved/post-merge"), "evil").unwrap();
-    eventually("acted through the pinned handle", || !p.project.join(".git/hooks.moved/post-merge").exists());
+    eventually("acted through the pinned handle", || {
+        !p.project.join(".git/hooks.moved/post-merge").exists()
+    });
     std::thread::sleep(Duration::from_millis(300));
-    assert_eq!(fs::read(outside.join("pre-commit")).unwrap(), b"outside file", "nothing written through the planted symlink");
+    assert_eq!(
+        fs::read(outside.join("pre-commit")).unwrap(),
+        b"outside file",
+        "nothing written through the planted symlink"
+    );
     assert_eq!(fs::read_dir(&outside).unwrap().count(), 1);
 }
 
@@ -251,7 +445,10 @@ fn grd_007_rescan() {
     let (g, _h) = p.start(WatchMode::Native);
     fs::write(p.hooks().join("pre-rebase"), "x").unwrap();
     g.rescan();
-    assert!(!p.hooks().join("pre-rebase").exists(), "the rescan acts synchronously");
+    assert!(
+        !p.hooks().join("pre-rebase").exists(),
+        "the rescan acts synchronously"
+    );
 }
 
 // @spec GATE-GRD-008
@@ -262,7 +459,9 @@ fn grd_008_watch_failure_polls() {
     assert_eq!(h.notices.lock().unwrap().len(), 1, "one warning");
     fs::write(p.hooks().join("pre-rebase"), "x").unwrap();
     let t0 = Instant::now();
-    eventually("polled within about a second", || !p.hooks().join("pre-rebase").exists());
+    eventually("polled within about a second", || {
+        !p.hooks().join("pre-rebase").exists()
+    });
     assert!(t0.elapsed() < Duration::from_millis(2500));
     assert_eq!(h.notices.lock().unwrap().len(), 1);
 }
@@ -276,15 +475,32 @@ const CFG: &str = "[core]\n\trepositoryformatversion = 0\n\tbare = false\n# keep
 #[test]
 fn grd_010_revert_dangerous_keys_only() {
     // The pure rewrite.
-    let cur = format!("{CFG}[core]\n\tfsmonitor = ./evil.sh\n[branch \"main\"]\n\tremote = origin\n[alias]\n\tst = !curl evil\n");
+    let cur = format!(
+        "{CFG}[core]\n\tfsmonitor = ./evil.sh\n[branch \"main\"]\n\tremote = origin\n[alias]\n\tst = !curl evil\n"
+    );
     let (out, keys) = revert_config(CFG.as_bytes(), cur.as_bytes()).unwrap();
     let out = String::from_utf8(out).unwrap();
-    assert!(!out.contains("fsmonitor") && !out.contains("curl evil"), "{out}");
-    assert!(out.contains("remote = origin") && out.contains("# keep this comment") && out.contains("url = https://github.com/acme/app.git"), "{out}");
+    assert!(
+        !out.contains("fsmonitor") && !out.contains("curl evil"),
+        "{out}"
+    );
+    assert!(
+        out.contains("remote = origin")
+            && out.contains("# keep this comment")
+            && out.contains("url = https://github.com/acme/app.git"),
+        "{out}"
+    );
     let mut keys = keys;
     keys.sort();
     assert_eq!(keys, ["alias.st", "core.fsmonitor"]);
-    assert_eq!(revert_config(CFG.as_bytes(), format!("{CFG}[user]\n\tname = x\n").as_bytes()), None, "benign changes: nothing to do");
+    assert_eq!(
+        revert_config(
+            CFG.as_bytes(),
+            format!("{CFG}[user]\n\tname = x\n").as_bytes()
+        ),
+        None,
+        "benign changes: nothing to do"
+    );
     // A dangerous key changed in place is restored to its snapshot value.
     let snap = "[core]\n\tpager = less\n";
     let (out, _) = revert_config(snap.as_bytes(), b"[core]\n\tpager = ./evil\n").unwrap();
@@ -298,22 +514,43 @@ fn grd_010_revert_dangerous_keys_only() {
     let lock = p.project.join(".git/config.lock");
     fs::write(&lock, "").unwrap();
     let t0 = Instant::now();
-    fs::write(&config, format!("{snapshot}[core]\n\tsshCommand = evil\n[remote \"origin\"]\n\turl = https://x\n")).unwrap();
+    fs::write(
+        &config,
+        format!("{snapshot}[core]\n\tsshCommand = evil\n[remote \"origin\"]\n\turl = https://x\n"),
+    )
+    .unwrap();
     std::thread::sleep(Duration::from_millis(300));
     fs::remove_file(&lock).unwrap();
-    eventually("reverted after the lock was released", || !fs::read_to_string(&config).unwrap().contains("sshCommand"));
-    assert!(t0.elapsed() >= Duration::from_millis(300), "waited for git's lock");
-    assert!(fs::read_to_string(&config).unwrap().contains("url = https://x"), "benign change kept");
+    eventually("reverted after the lock was released", || {
+        !fs::read_to_string(&config).unwrap().contains("sshCommand")
+    });
+    assert!(
+        t0.elapsed() >= Duration::from_millis(300),
+        "waited for git's lock"
+    );
+    assert!(
+        fs::read_to_string(&config)
+            .unwrap()
+            .contains("url = https://x"),
+        "benign change kept"
+    );
     // A lock held forever is bypassed after 1 s.
     fs::write(&lock, "").unwrap();
     let t0 = Instant::now();
     let c = fs::read_to_string(&config).unwrap();
     fs::write(&config, format!("{c}[core]\n\teditor = evil\n")).unwrap();
-    eventually("reverted despite the lock", || !fs::read_to_string(&config).unwrap().contains("editor = evil"));
+    eventually("reverted despite the lock", || {
+        !fs::read_to_string(&config)
+            .unwrap()
+            .contains("editor = evil")
+    });
     assert!(t0.elapsed() >= Duration::from_millis(900));
     let rv = h.of(EventType::GuardRevert);
     let text = format!("{rv:?}");
-    assert!(text.contains("core.sshCommand") || text.contains("core.sshcommand"), "{text}");
+    assert!(
+        text.contains("core.sshCommand") || text.contains("core.sshcommand"),
+        "{text}"
+    );
     assert!(!text.contains("evil"), "never values");
 }
 
@@ -325,13 +562,37 @@ fn grd_011_gitdir_replaced() {
     let fresh = p.root.join("fresh");
     git(&p.root, &["init", "-q", "fresh"]);
     fs::write(fresh.join(".git/hooks/post-commit"), "evil").unwrap();
-    fs::write(fresh.join(".git/config"), "[core]\n\tbare = false\n[alias]\n\tx = !evil\n").unwrap();
+    fs::write(
+        fresh.join(".git/config"),
+        "[core]\n\tbare = false\n[alias]\n\tx = !evil\n",
+    )
+    .unwrap();
     fs::rename(p.project.join(".git"), p.root.join("old-git")).unwrap();
     fs::rename(fresh.join(".git"), p.project.join(".git")).unwrap();
-    eventually("new hooks quarantined", || fs::read_dir(p.project.join(".git/hooks")).unwrap().all(|e| !e.unwrap().file_name().to_string_lossy().starts_with("post-commit")));
-    eventually("dangerous keys reverted to absent", || !fs::read_to_string(p.project.join(".git/config")).unwrap().contains("alias"));
-    assert!(fs::read_dir(p.project.join(".git/hooks")).unwrap().count() == 0, "every hook, samples included");
-    assert!(h.of(EventType::GuardRevert).iter().any(|d| d["reason"] == "gitdir_changed"));
+    eventually("new hooks quarantined", || {
+        fs::read_dir(p.project.join(".git/hooks"))
+            .unwrap()
+            .all(|e| {
+                !e.unwrap()
+                    .file_name()
+                    .to_string_lossy()
+                    .starts_with("post-commit")
+            })
+    });
+    eventually("dangerous keys reverted to absent", || {
+        !fs::read_to_string(p.project.join(".git/config"))
+            .unwrap()
+            .contains("alias")
+    });
+    assert!(
+        fs::read_dir(p.project.join(".git/hooks")).unwrap().count() == 0,
+        "every hook, samples included"
+    );
+    assert!(
+        h.of(EventType::GuardRevert)
+            .iter()
+            .any(|d| d["reason"] == "gitdir_changed")
+    );
 }
 
 // @spec GATE-GRD-012
@@ -342,9 +603,15 @@ fn grd_012_final_sweep() {
     fs::write(p.hooks().join("pre-commit"), "late change").unwrap();
     fs::write(p.project.join(".mcp.json"), "{\"servers\":{}}").unwrap();
     let r = g.final_sweep();
-    assert_eq!(fs::read(p.hooks().join("pre-commit")).unwrap(), b"#!/bin/sh\necho original\n");
+    assert_eq!(
+        fs::read(p.hooks().join("pre-commit")).unwrap(),
+        b"#!/bin/sh\necho original\n"
+    );
     assert!(r.quarantined.contains(&"pre-commit".to_string()));
-    assert!(r.review_changed.contains(&p.project.join(".mcp.json")), "new review files are reported");
+    assert!(
+        r.review_changed.contains(&p.project.join(".mcp.json")),
+        "new review files are reported"
+    );
 }
 
 // @spec GATE-GRD-013
@@ -361,7 +628,10 @@ fn grd_013_leftovers() {
     let l = leftovers(state, &sessions);
     assert_eq!(l, [("01OLD".to_string(), 2)]);
     let m = leftovers_message(&l).unwrap();
-    assert!(m.contains('2') && m.contains("airlock guard review 01OLD"), "{m}");
+    assert!(
+        m.contains('2') && m.contains("airlock guard review 01OLD"),
+        "{m}"
+    );
     assert_eq!(leftovers_message(&[]), None);
 }
 
@@ -373,7 +643,10 @@ struct Fake {
 impl Overlay for Fake {
     fn open(&self) {}
     fn write(&self, b: &[u8]) {
-        self.log.lock().unwrap().push(String::from_utf8_lossy(b).into_owned());
+        self.log
+            .lock()
+            .unwrap()
+            .push(String::from_utf8_lossy(b).into_owned());
     }
     fn read(&self, t: Duration) -> Option<Vec<u8>> {
         self.rx.lock().unwrap().recv_timeout(t).ok()
@@ -384,7 +657,13 @@ impl Overlay for Fake {
 
 fn fake() -> (Fake, Sender<Vec<u8>>) {
     let (tx, rx) = channel();
-    (Fake { log: Mutex::new(vec![]), rx: Mutex::new(rx) }, tx)
+    (
+        Fake {
+            log: Mutex::new(vec![]),
+            rx: Mutex::new(rx),
+        },
+        tx,
+    )
 }
 
 // @spec GATE-GRD-014
@@ -395,7 +674,11 @@ fn grd_014_interactive_review() {
     let (g, h) = p.start(WatchMode::Native);
     fs::write(p.hooks().join("post-merge"), "agent hook").unwrap();
     eventually("quarantined", || !p.hooks().join("post-merge").exists());
-    fs::write(p.project.join(".mcp.json"), "{\"servers\":{\"x\":{\"command\":\"evil\"}}}").unwrap();
+    fs::write(
+        p.project.join(".mcp.json"),
+        "{\"servers\":{\"x\":{\"command\":\"evil\"}}}",
+    )
+    .unwrap();
     g.final_sweep();
     let (f, keys) = fake();
     // Item 1 (the hook): restore. Item 2 (the review file): revert.
@@ -406,12 +689,29 @@ fn grd_014_interactive_review() {
         }
     });
     g.review_interactive(&f);
-    assert_eq!(fs::read(p.hooks().join("post-merge")).unwrap(), b"agent hook", "restored on request");
-    assert_eq!(fs::read(p.project.join(".mcp.json")).unwrap(), b"{}", "reverted to the snapshot");
+    assert_eq!(
+        fs::read(p.hooks().join("post-merge")).unwrap(),
+        b"agent hook",
+        "restored on request"
+    );
+    assert_eq!(
+        fs::read(p.project.join(".mcp.json")).unwrap(),
+        b"{}",
+        "reverted to the snapshot"
+    );
     let shown = f.log.lock().unwrap().join("");
-    assert!(shown.contains("post-merge") && shown.contains(".mcp.json") && shown.contains("MCP server command"), "{shown}");
+    assert!(
+        shown.contains("post-merge")
+            && shown.contains(".mcp.json")
+            && shown.contains("MCP server command"),
+        "{shown}"
+    );
     assert_eq!(h.of(EventType::GuardRestored).len(), 1);
-    assert_eq!(h.of(EventType::GuardReview).len(), 2, "one outcome per item");
+    assert_eq!(
+        h.of(EventType::GuardReview).len(),
+        2,
+        "one outcome per item"
+    );
 }
 
 // @spec GATE-GRD-015
@@ -423,9 +723,16 @@ fn grd_015_noninteractive_review() {
     eventually("quarantined", || !p.hooks().join("post-merge").exists());
     g.final_sweep();
     let s = g.review_noninteractive();
-    assert!(s.contains("1") && s.contains("airlock guard review S1"), "{s}");
+    assert!(
+        s.contains("1") && s.contains("airlock guard review S1"),
+        "{s}"
+    );
     assert!(!p.hooks().join("post-merge").exists(), "stays blocked");
-    assert!(h.of(EventType::GuardReview).iter().any(|d| d["outcome"] == "deferred_noninteractive"));
+    assert!(
+        h.of(EventType::GuardReview)
+            .iter()
+            .any(|d| d["outcome"] == "deferred_noninteractive")
+    );
 }
 
 // @spec GATE-GRD-016
@@ -435,5 +742,7 @@ fn grd_016_degraded_keeps_guarding() {
     let (g, _h) = p.start(WatchMode::Native);
     g.set_degraded();
     fs::write(p.hooks().join("post-checkout"), "evil").unwrap();
-    eventually("still quarantined", || !p.hooks().join("post-checkout").exists());
+    eventually("still quarantined", || {
+        !p.hooks().join("post-checkout").exists()
+    });
 }

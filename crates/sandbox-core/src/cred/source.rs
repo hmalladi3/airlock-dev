@@ -21,7 +21,8 @@ pub struct Secret {
 impl Secret {
     pub fn new(bytes: Vec<u8>) -> Secret {
         let bytes = bytes.into_boxed_slice().into_vec();
-        let locked = !bytes.is_empty() && unsafe { libc::mlock(bytes.as_ptr().cast(), bytes.len()) } == 0;
+        let locked =
+            !bytes.is_empty() && unsafe { libc::mlock(bytes.as_ptr().cast(), bytes.len()) } == 0;
         Secret { bytes, locked }
     }
     pub fn expose(&self) -> &[u8] {
@@ -88,12 +89,20 @@ pub fn validate(value: &[u8]) -> Result<(), Unavailable> {
 /// write grants. A file that doesn't exist yet passes; it fails at first use (CRED-SRC-008).
 // @spec CRED-SRC-002
 pub fn check_file_source(path: &Path, grants: &[PathBuf]) -> Result<(), CredError> {
-    let fail = |why: &str| Err(CredError { spec: "CRED-SRC-002", message: format!("credential file {}: {why}", path.display()) });
+    let fail = |why: &str| {
+        Err(CredError {
+            spec: "CRED-SRC-002",
+            message: format!("credential file {}: {why}", path.display()),
+        })
+    };
     if !path.is_absolute() {
         return fail("the path must be absolute");
     }
     if let Some(g) = grants.iter().find(|g| path.starts_with(g)) {
-        return fail(&format!("it lies inside the grant {}, so the agent could read it", g.display()));
+        return fail(&format!(
+            "it lies inside the grant {}, so the agent could read it",
+            g.display()
+        ));
     }
     let meta = match std::fs::symlink_metadata(path) {
         Ok(m) => m,
@@ -118,9 +127,16 @@ pub fn check_file_source(path: &Path, grants: &[PathBuf]) -> Result<(), CredErro
 pub fn read_file_source(path: &Path) -> Result<Vec<u8>, Unavailable> {
     use std::io::Read;
     use std::os::unix::fs::OpenOptionsExt;
-    let mut f = std::fs::OpenOptions::new().read(true).custom_flags(libc::O_NOFOLLOW).open(path).map_err(|_| Unavailable::Unavailable)?;
+    let mut f = std::fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW)
+        .open(path)
+        .map_err(|_| Unavailable::Unavailable)?;
     let mut v = Vec::new();
-    f.by_ref().take(1 << 20).read_to_end(&mut v).map_err(|_| Unavailable::Unavailable)?;
+    f.by_ref()
+        .take(1 << 20)
+        .read_to_end(&mut v)
+        .map_err(|_| Unavailable::Unavailable)?;
     if v.ends_with(b"\r\n") {
         v.truncate(v.len() - 2);
     } else if v.ends_with(b"\n") {
@@ -167,12 +183,19 @@ fn accept(v: Vec<u8>) -> Result<Secret, Unavailable> {
 
 impl Resolver {
     // @spec CRED-SRC-001, CRED-SRC-003, CRED-SRC-008, CRED-AUD-001
-    pub fn start(creds: &[Credential], launch: &EnvSnapshot, store: Arc<dyn OsStore>, hooks: Arc<dyn ResolverHooks>) -> Resolver {
+    pub fn start(
+        creds: &[Credential],
+        launch: &EnvSnapshot,
+        store: Arc<dyn OsStore>,
+        hooks: Arc<dyn ResolverHooks>,
+    ) -> Resolver {
         let mut states = HashMap::new();
         for c in creds {
             let st = match &c.source {
                 Source::Env(_) => {
-                    let v = super::env::env_value(launch, c).map(|v| std::os::unix::ffi::OsStrExt::as_bytes(v).to_vec()).unwrap_or_default();
+                    let v = super::env::env_value(launch, c)
+                        .map(|v| std::os::unix::ffi::OsStrExt::as_bytes(v).to_vec())
+                        .unwrap_or_default();
                     match accept(v) {
                         Ok(s) => {
                             hooks.register(&c.name, s.expose());
@@ -188,7 +211,10 @@ impl Resolver {
             };
             states.insert(c.name.clone(), st);
         }
-        let shared = Arc::new(Shared { states: Mutex::new(states), changed: Condvar::new() });
+        let shared = Arc::new(Shared {
+            states: Mutex::new(states),
+            changed: Condvar::new(),
+        });
         let (tx, rx) = channel::<(String, Source)>();
         let sh = shared.clone();
         std::thread::Builder::new()
@@ -197,7 +223,9 @@ impl Resolver {
                 for (name, source) in rx {
                     let raw = match &source {
                         Source::File(p) => read_file_source(p),
-                        Source::OsStore { service, account } => store.read(service, account).map_err(|_| Unavailable::Unavailable),
+                        Source::OsStore { service, account } => store
+                            .read(service, account)
+                            .map_err(|_| Unavailable::Unavailable),
                         Source::Env(_) => Err(Unavailable::Unavailable),
                     };
                     let st = match raw.and_then(accept) {
@@ -210,12 +238,19 @@ impl Resolver {
                             State::Failed(u)
                         }
                     };
-                    sh.states.lock().unwrap_or_else(|e| e.into_inner()).insert(name, st);
+                    sh.states
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .insert(name, st);
                     sh.changed.notify_all();
                 }
             })
             .expect("spawn the credential resolver thread");
-        Resolver { shared, tx: Mutex::new(tx), wait: RESOLVE_WAIT }
+        Resolver {
+            shared,
+            tx: Mutex::new(tx),
+            wait: RESOLVE_WAIT,
+        }
     }
     /// Like [`Resolver::start`] with a different wait limit (tests).
     pub fn with_wait(mut self, wait: Duration) -> Resolver {
@@ -235,14 +270,23 @@ impl Resolver {
                 Some(State::Lazy(src)) => {
                     let src = src.clone();
                     states.insert(name.to_string(), State::InProgress);
-                    let _ = self.tx.lock().unwrap_or_else(|e| e.into_inner()).send((name.to_string(), src));
+                    let _ = self
+                        .tx
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .send((name.to_string(), src));
                 }
                 Some(State::InProgress) => {
                     let now = Instant::now();
                     if now >= deadline {
                         return Err(Unavailable::Timeout);
                     }
-                    states = self.shared.changed.wait_timeout(states, deadline - now).unwrap_or_else(|e| e.into_inner()).0;
+                    states = self
+                        .shared
+                        .changed
+                        .wait_timeout(states, deadline - now)
+                        .unwrap_or_else(|e| e.into_inner())
+                        .0;
                 }
             }
         }
@@ -254,7 +298,10 @@ impl Resolver {
 pub fn harden_process() {
     #[cfg(target_os = "macos")]
     unsafe {
-        let lim = libc::rlimit { rlim_cur: 0, rlim_max: 0 };
+        let lim = libc::rlimit {
+            rlim_cur: 0,
+            rlim_max: 0,
+        };
         libc::setrlimit(libc::RLIMIT_CORE, &lim);
     }
 }

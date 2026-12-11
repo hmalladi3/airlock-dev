@@ -43,15 +43,28 @@ pub struct BodyPrefix {
 
 impl Request {
     pub fn new(method: &str, host: &str, port: u16, target: &str) -> Request {
-        Request { method: method.into(), host: host.into(), port, target: target.into(), headers: vec![], body_prefix: None }
+        Request {
+            method: method.into(),
+            host: host.into(),
+            port,
+            target: target.into(),
+            headers: vec![],
+            body_prefix: None,
+        }
     }
     pub fn with_header(mut self, name: &str, value: impl AsRef<[u8]>) -> Request {
-        self.headers.push(Header { name: name.into(), value: value.as_ref().to_vec() });
+        self.headers.push(Header {
+            name: name.into(),
+            value: value.as_ref().to_vec(),
+        });
         self
     }
     /// The first value of `name`, compared case-insensitively.
     pub fn header(&self, name: &str) -> Option<&[u8]> {
-        self.headers.iter().find(|h| h.name.eq_ignore_ascii_case(name)).map(|h| h.value.as_slice())
+        self.headers
+            .iter()
+            .find(|h| h.name.eq_ignore_ascii_case(name))
+            .map(|h| h.value.as_slice())
     }
     /// The path part of the target.
     pub fn path(&self) -> &str {
@@ -64,7 +77,12 @@ impl Request {
     /// Query parameters as raw `(name, value)` pairs (not percent-decoded).
     pub fn query_params(&self) -> Vec<(&str, &str)> {
         self.query()
-            .map(|q| q.split('&').filter(|p| !p.is_empty()).map(|p| p.split_once('=').unwrap_or((p, ""))).collect())
+            .map(|q| {
+                q.split('&')
+                    .filter(|p| !p.is_empty())
+                    .map(|p| p.split_once('=').unwrap_or((p, "")))
+                    .collect()
+            })
             .unwrap_or_default()
     }
 }

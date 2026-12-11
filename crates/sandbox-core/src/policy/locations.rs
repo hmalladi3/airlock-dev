@@ -26,7 +26,15 @@ impl Locations {
             // SAFETY: passwd is plain data; getpwuid_r fills it with pointers into buf.
             let mut pw: libc::passwd = unsafe { std::mem::zeroed() };
             let mut out: *mut libc::passwd = std::ptr::null_mut();
-            let r = unsafe { libc::getpwuid_r(libc::getuid(), &mut pw, buf.as_mut_ptr().cast(), buf.len(), &mut out) };
+            let r = unsafe {
+                libc::getpwuid_r(
+                    libc::getuid(),
+                    &mut pw,
+                    buf.as_mut_ptr().cast(),
+                    buf.len(),
+                    &mut out,
+                )
+            };
             if r == libc::ERANGE && buf.len() < 1 << 20 {
                 buf.resize(buf.len() * 2, 0);
                 continue;
@@ -35,7 +43,10 @@ impl Locations {
                 return Err(std::io::Error::from_raw_os_error(r));
             }
             if out.is_null() || pw.pw_dir.is_null() {
-                return Err(std::io::Error::new(std::io::ErrorKind::NotFound, "no password database entry for this uid"));
+                return Err(std::io::Error::new(
+                    std::io::ErrorKind::NotFound,
+                    "no password database entry for this uid",
+                ));
             }
             // SAFETY: pw_dir points into buf, NUL-terminated.
             let dir = unsafe { CStr::from_ptr(pw.pw_dir) };
@@ -65,7 +76,12 @@ impl Locations {
     /// Fail if any of the dirs, canonicalized, lies inside `project`, `tmp` or a write grant
     /// (POL-LOC-004).
     // @spec POL-LOC-004
-    pub fn check_placement(&self, project: &Path, tmp: &Path, write_grants: &[PathBuf]) -> Result<(), PolicyError> {
+    pub fn check_placement(
+        &self,
+        project: &Path,
+        tmp: &Path,
+        write_grants: &[PathBuf],
+    ) -> Result<(), PolicyError> {
         self.check_placement_with(project, tmp, write_grants, &mut CanonCache::default(), None)
     }
 
@@ -80,20 +96,42 @@ impl Locations {
         ci: Option<bool>,
     ) -> Result<(), PolicyError> {
         let mut outer: Vec<(String, PathBuf)> = vec![
-            (format!("{{project}} ({})", project.display()), cache.canonicalize(project)),
-            (format!("{{tmp}} ({})", tmp.display()), cache.canonicalize(tmp)),
+            (
+                format!("{{project}} ({})", project.display()),
+                cache.canonicalize(project),
+            ),
+            (
+                format!("{{tmp}} ({})", tmp.display()),
+                cache.canonicalize(tmp),
+            ),
         ];
-        outer.extend(write_grants.iter().map(|g| (format!("write grant {}", g.display()), cache.canonicalize(g))));
-        for (label, dir) in [("config dir", &self.config_dir), ("state dir", &self.state_dir), ("cache dir", &self.cache_dir)] {
+        outer.extend(write_grants.iter().map(|g| {
+            (
+                format!("write grant {}", g.display()),
+                cache.canonicalize(g),
+            )
+        }));
+        for (label, dir) in [
+            ("config dir", &self.config_dir),
+            ("state dir", &self.state_dir),
+            ("cache dir", &self.cache_dir),
+        ] {
             let canon = cache.canonicalize(dir);
             for (what, o) in &outer {
-                if is_within(&canon, o, ci.unwrap_or_else(|| volume_is_case_insensitive(o))) {
+                if is_within(
+                    &canon,
+                    o,
+                    ci.unwrap_or_else(|| volume_is_case_insensitive(o)),
+                ) {
                     return Err(PolicyError {
                         spec: "POL-LOC-004",
                         file: None,
                         line: None,
                         col: None,
-                        message: format!("airlock's {label} {} lies inside {what}; move it outside writable locations", dir.display()),
+                        message: format!(
+                            "airlock's {label} {} lies inside {what}; move it outside writable locations",
+                            dir.display()
+                        ),
                     });
                 }
             }
@@ -145,7 +183,9 @@ pub fn check_integrity(items: &[IntegrityItem]) -> Result<(), PolicyError> {
             ExpectedType::Dir => "directory",
             ExpectedType::File => "regular file",
         };
-        let expected = format!("expected owner uid {me}, not group- or world-writable, not a symlink, type {want}");
+        let expected = format!(
+            "expected owner uid {me}, not group- or world-writable, not a symlink, type {want}"
+        );
         let m = match fs::symlink_metadata(&it.path) {
             Ok(m) => m,
             Err(e) if e.kind() == std::io::ErrorKind::NotFound && it.optional => continue,
@@ -183,7 +223,11 @@ pub fn check_integrity(items: &[IntegrityItem]) -> Result<(), PolicyError> {
 /// and `config.toml` when present, the trust store, and the managed bundle and signature if
 /// configured.
 pub fn integrity_items(loc: &Locations, managed_bundle: Option<&Path>) -> Vec<IntegrityItem> {
-    let it = |path: PathBuf, expected, optional| IntegrityItem { path, expected, optional };
+    let it = |path: PathBuf, expected, optional| IntegrityItem {
+        path,
+        expected,
+        optional,
+    };
     let mut v = vec![
         it(loc.config_dir.clone(), ExpectedType::Dir, false),
         it(loc.state_dir.clone(), ExpectedType::Dir, false),

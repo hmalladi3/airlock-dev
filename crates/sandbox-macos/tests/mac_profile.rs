@@ -14,7 +14,11 @@ fn host() -> Host {
 }
 
 fn slot() -> SlotValues {
-    SlotValues { proxy_port: 51234, tmp_dir: "/Users/u/.local/state/airlock/slots/3/tmp".into(), marker: "/Users/u/.local/state/airlock/slots/3/marker-abcd".into() }
+    SlotValues {
+        proxy_port: 51234,
+        tmp_dir: "/Users/u/.local/state/airlock/slots/3/tmp".into(),
+        marker: "/Users/u/.local/state/airlock/slots/3/marker-abcd".into(),
+    }
 }
 
 /// A spec whose grant paths exist (POL already removed missing ones; generation re-checks).
@@ -121,11 +125,23 @@ fn base_002_fork_and_exec_only_on_grants() {
     let (_d, s, p) = generated();
     let f = forms(&p.text);
     assert!(f.contains(&"(allow process-fork)".to_string()));
-    for form in f.iter().filter(|x| x.starts_with("(allow") && x.contains("process-exec")) {
-        assert!(form.contains("(subpath") || form.contains("(literal"), "unfiltered exec allow: {form}");
-        assert!(!form.contains("(subpath \"/\")"), "exec allowed everywhere: {form}");
+    for form in f
+        .iter()
+        .filter(|x| x.starts_with("(allow") && x.contains("process-exec"))
+    {
+        assert!(
+            form.contains("(subpath") || form.contains("(literal"),
+            "unfiltered exec allow: {form}"
+        );
+        assert!(
+            !form.contains("(subpath \"/\")"),
+            "exec allowed everywhere: {form}"
+        );
     }
-    assert!(has(&f, &format!("process-exec* (subpath {})", q(&s.read[0]))) || has(&f, "process-exec*"), "exec on read grants");
+    assert!(
+        has(&f, &format!("process-exec* (subpath {})", q(&s.read[0]))) || has(&f, "process-exec*"),
+        "exec on read grants"
+    );
     // `process-exec*` covers `process-exec-interpreter` (shebang scripts).
     assert!(!has(&f, "(allow process-exec)"));
 }
@@ -135,13 +151,28 @@ fn base_002_fork_and_exec_only_on_grants() {
 fn base_003_setuid_binaries_denied() {
     let (_d, _s, p) = generated();
     let f = forms(&p.text);
-    for b in ["/usr/bin/sudo", "/usr/bin/su", "/usr/bin/login", "/usr/bin/newgrp", "/usr/bin/at", "/usr/bin/atq", "/usr/bin/atrm", "/usr/bin/batch", "/usr/bin/crontab"]
-    {
-        assert!(has(&f, &format!("(deny process-exec* (literal \"{b}\"))")), "{b}");
+    for b in [
+        "/usr/bin/sudo",
+        "/usr/bin/su",
+        "/usr/bin/login",
+        "/usr/bin/newgrp",
+        "/usr/bin/at",
+        "/usr/bin/atq",
+        "/usr/bin/atrm",
+        "/usr/bin/batch",
+        "/usr/bin/crontab",
+    ] {
+        assert!(
+            has(&f, &format!("(deny process-exec* (literal \"{b}\"))")),
+            "{b}"
+        );
     }
     let last_allow = f.iter().rposition(|x| x.starts_with("(allow")).unwrap();
     let first_setuid = f.iter().position(|x| x.contains("/usr/bin/sudo")).unwrap();
-    assert!(first_setuid > last_allow, "setuid denies must come after the allows that cover /usr");
+    assert!(
+        first_setuid > last_allow,
+        "setuid denies must come after the allows that cover /usr"
+    );
 }
 
 // @spec MAC-BASE-004, MAC-BASE-005
@@ -149,11 +180,24 @@ fn base_003_setuid_binaries_denied() {
 fn base_004_005_signal_and_process_info_targets() {
     let (_d, _s, p) = generated();
     let f = forms(&p.text);
-    let sig: Vec<_> = f.iter().filter(|x| x.starts_with("(allow signal")).collect();
+    let sig: Vec<_> = f
+        .iter()
+        .filter(|x| x.starts_with("(allow signal"))
+        .collect();
     assert_eq!(sig, vec!["(allow signal (target same-sandbox))"]);
-    let mut info: Vec<_> = f.iter().filter(|x| x.starts_with("(allow process-info")).cloned().collect();
+    let mut info: Vec<_> = f
+        .iter()
+        .filter(|x| x.starts_with("(allow process-info"))
+        .cloned()
+        .collect();
     info.sort();
-    assert_eq!(info, vec!["(allow process-info* (target same-sandbox))", "(allow process-info* (target self))"]);
+    assert_eq!(
+        info,
+        vec![
+            "(allow process-info* (target same-sandbox))",
+            "(allow process-info* (target self))"
+        ]
+    );
 }
 
 // @spec MAC-BASE-006, MAC-BASE-008
@@ -170,12 +214,23 @@ fn base_006_008_metadata_and_system_socket() {
 fn base_007_tty_ioctl_without_data_access() {
     let (_d, _s, p) = generated();
     let f = forms(&p.text);
-    let ioctl: Vec<_> = f.iter().filter(|x| x.starts_with("(allow file-ioctl")).collect();
+    let ioctl: Vec<_> = f
+        .iter()
+        .filter(|x| x.starts_with("(allow file-ioctl"))
+        .collect();
     assert_eq!(ioctl.len(), 1);
-    for n in ["(literal \"/dev/tty\")", "(literal \"/dev/ptmx\")", "(literal \"/dev/null\")", "/dev/ttys"] {
+    for n in [
+        "(literal \"/dev/tty\")",
+        "(literal \"/dev/ptmx\")",
+        "(literal \"/dev/null\")",
+        "/dev/ttys",
+    ] {
         assert!(ioctl[0].contains(n), "{n} in {}", ioctl[0]);
     }
-    for form in f.iter().filter(|x| x.starts_with("(allow file-read") || x.starts_with("(allow file-write")) {
+    for form in f
+        .iter()
+        .filter(|x| x.starts_with("(allow file-read") || x.starts_with("(allow file-write"))
+    {
         assert!(!form.contains("ttys"), "data access on ttys: {form}");
     }
     assert!(!has(&f, "(allow pseudo-tty"));
@@ -186,15 +241,25 @@ fn base_007_tty_ioctl_without_data_access() {
 fn base_009_sysctl_allowlist() {
     let (_d, _s, p) = generated();
     let f = forms(&p.text);
-    let sys: Vec<_> = f.iter().filter(|x| x.starts_with("(allow sysctl-read")).collect();
+    let sys: Vec<_> = f
+        .iter()
+        .filter(|x| x.starts_with("(allow sysctl-read"))
+        .collect();
     assert_eq!(sys.len(), 1, "one sysctl rule: {sys:?}");
     for n in SYSCTL_NAMES {
         assert!(sys[0].contains(&format!("(sysctl-name \"{n}\")")), "{n}");
     }
     for n in SYSCTL_PREFIXES {
-        assert!(sys[0].contains(&format!("(sysctl-name-prefix \"{n}\")")), "{n}");
+        assert!(
+            sys[0].contains(&format!("(sysctl-name-prefix \"{n}\")")),
+            "{n}"
+        );
     }
-    assert_eq!(sys[0].matches("(sysctl-name").count(), SYSCTL_NAMES.len() + SYSCTL_PREFIXES.len(), "nothing else");
+    assert_eq!(
+        sys[0].matches("(sysctl-name").count(),
+        SYSCTL_NAMES.len() + SYSCTL_PREFIXES.len(),
+        "nothing else"
+    );
 }
 
 // @spec MAC-BASE-010
@@ -224,10 +289,16 @@ fn base_011_posix_ipc() {
 fn base_012_mach_lookup_allowlist_exact() {
     let (_d, _s, p) = generated();
     let f = forms(&p.text);
-    let mach: Vec<_> = f.iter().filter(|x| x.starts_with("(allow mach-lookup")).collect();
+    let mach: Vec<_> = f
+        .iter()
+        .filter(|x| x.starts_with("(allow mach-lookup"))
+        .collect();
     let mut names = vec![];
     for m in &mach {
-        assert!(!m.contains("global-name-prefix") && !m.contains("global-name-regex"), "only exact names: {m}");
+        assert!(
+            !m.contains("global-name-prefix") && !m.contains("global-name-regex"),
+            "only exact names: {m}"
+        );
         for part in m.split("(global-name \"").skip(1) {
             names.push(part.split('"').next().unwrap().to_string());
         }
@@ -243,8 +314,17 @@ fn base_012_mach_lookup_allowlist_exact() {
 fn fs_001_grants_by_mode_with_escaped_literals() {
     let (_d, s, p) = generated();
     let f = forms(&p.text);
-    assert!(f.contains(&format!("(allow file-read* process-exec* (subpath {}))", q(&s.read[0]))), "{f:#?}");
-    assert!(f.contains(&format!("(allow file-read* file-write* process-exec* (subpath {}))", q(&s.write[0]))));
+    assert!(
+        f.contains(&format!(
+            "(allow file-read* process-exec* (subpath {}))",
+            q(&s.read[0])
+        )),
+        "{f:#?}"
+    );
+    assert!(f.contains(&format!(
+        "(allow file-read* file-write* process-exec* (subpath {}))",
+        q(&s.write[0])
+    )));
     // Escaping.
     assert_eq!(sbpl_string("/a/b"), "\"/a/b\"");
     assert_eq!(sbpl_string("/a \"q\"\\z"), "\"/a \\\"q\\\"\\\\z\"");
@@ -252,9 +332,15 @@ fn fs_001_grants_by_mode_with_escaped_literals() {
     let d = tempfile::tempdir().unwrap();
     let weird = d.path().canonicalize().unwrap().join("we\"ird\\dir");
     std::fs::create_dir_all(&weird).unwrap();
-    let s2 = SandboxSpec { read: vec![weird.clone()], ..Default::default() };
+    let s2 = SandboxSpec {
+        read: vec![weird.clone()],
+        ..Default::default()
+    };
     let f2 = forms(&generate(&s2, &slot(), &host()).text);
-    assert!(f2.contains(&format!("(allow file-read* process-exec* (subpath {}))", q(&weird))));
+    assert!(f2.contains(&format!(
+        "(allow file-read* process-exec* (subpath {}))",
+        q(&weird)
+    )));
 }
 
 // @spec MAC-FS-002
@@ -263,7 +349,11 @@ fn fs_002_missing_grants_omitted_and_listed() {
     let d = tempfile::tempdir().unwrap();
     let dir = d.path().canonicalize().unwrap();
     let missing = dir.join("not-yet");
-    let s = SandboxSpec { read: vec![missing.clone()], write: vec![dir.join("also-missing")], ..Default::default() };
+    let s = SandboxSpec {
+        read: vec![missing.clone()],
+        write: vec![dir.join("also-missing")],
+        ..Default::default()
+    };
     let p = generate(&s, &slot(), &host());
     assert!(!p.text.contains("not-yet") && !p.text.contains("also-missing"));
     assert_eq!(p.skipped, vec![missing, dir.join("also-missing")]);
@@ -274,17 +364,51 @@ fn fs_002_missing_grants_omitted_and_listed() {
 fn fs_003_base_read_grants() {
     let (_d, _s, p) = generated();
     let f = forms(&p.text);
-    let reads: String = f.iter().filter(|x| x.starts_with("(allow file-read*")).cloned().collect::<Vec<_>>().join(" ");
-    for path in ["/usr", "/bin", "/sbin", "/System", "/Library/Apple", "/private/var/db/timezone", "/opt/homebrew", "/Library/Developer/CommandLineTools", "/Applications/Xcode.app"] {
+    let reads: String = f
+        .iter()
+        .filter(|x| x.starts_with("(allow file-read*"))
+        .cloned()
+        .collect::<Vec<_>>()
+        .join(" ");
+    for path in [
+        "/usr",
+        "/bin",
+        "/sbin",
+        "/System",
+        "/Library/Apple",
+        "/private/var/db/timezone",
+        "/opt/homebrew",
+        "/Library/Developer/CommandLineTools",
+        "/Applications/Xcode.app",
+    ] {
         assert!(reads.contains(&format!("(subpath \"{path}\")")), "{path}");
     }
-    for e in ["hosts", "passwd", "group", "localtime", "ssl", "resolv.conf", "services", "protocols"] {
-        assert!(reads.contains(&format!("\"/private/etc/{e}\"")), "/private/etc/{e}");
+    for e in [
+        "hosts",
+        "passwd",
+        "group",
+        "localtime",
+        "ssl",
+        "resolv.conf",
+        "services",
+        "protocols",
+    ] {
+        assert!(
+            reads.contains(&format!("\"/private/etc/{e}\"")),
+            "/private/etc/{e}"
+        );
     }
     assert!(reads.contains("\"/private/var/db/xcode_select_link\""));
-    assert!(reads.contains("/System/Volumes/Preboot/Cryptexes/OS/System/Library/dyld"), "dyld shared cache");
+    assert!(
+        reads.contains("/System/Volumes/Preboot/Cryptexes/OS/System/Library/dyld"),
+        "dyld shared cache"
+    );
     // Intel hosts, no Xcode.
-    let h = Host { homebrew: "/usr/local".into(), xcode_present: false, dyld_cache_dirs: vec![] };
+    let h = Host {
+        homebrew: "/usr/local".into(),
+        xcode_present: false,
+        dyld_cache_dirs: vec![],
+    };
     let t = generate(&SandboxSpec::default(), &slot(), &h).text;
     assert!(t.contains("(subpath \"/usr/local\")") && !t.contains("Xcode.app"));
 }
@@ -294,11 +418,25 @@ fn fs_003_base_read_grants() {
 fn fs_004_base_write_grants() {
     let (_d, _s, p) = generated();
     let f = forms(&p.text);
-    let writes: String = f.iter().filter(|x| x.starts_with("(allow") && x.contains("file-write")).cloned().collect::<Vec<_>>().join(" ");
-    for dev in ["/dev/null", "/dev/zero", "/dev/random", "/dev/urandom", "/dev/tty"] {
+    let writes: String = f
+        .iter()
+        .filter(|x| x.starts_with("(allow") && x.contains("file-write"))
+        .cloned()
+        .collect::<Vec<_>>()
+        .join(" ");
+    for dev in [
+        "/dev/null",
+        "/dev/zero",
+        "/dev/random",
+        "/dev/urandom",
+        "/dev/tty",
+    ] {
         assert!(writes.contains(&format!("(literal \"{dev}\")")), "{dev}");
     }
-    assert!(writes.contains(&format!("(subpath {})", q(&slot().tmp_dir))), "slot temp dir");
+    assert!(
+        writes.contains(&format!("(subpath {})", q(&slot().tmp_dir))),
+        "slot temp dir"
+    );
 }
 
 // @spec MAC-FS-005
@@ -307,9 +445,23 @@ fn fs_005_trailing_explicit_denies() {
     let (_d, s, p) = generated();
     let f = forms(&p.text);
     let last_allow = f.iter().rposition(|x| x.starts_with("(allow")).unwrap();
-    let d1 = f.iter().position(|x| *x == format!("(deny file-read* file-write* (subpath {}))", q(&s.deny[0]))).expect("protected deny");
-    let d2 = f.iter().position(|x| *x == format!("(deny file-write* file-link (subpath {}))", q(&s.deny_write[0]))).expect("persistence deny");
-    assert!(d1 > last_allow && d2 > last_allow, "denies come after every allow");
+    let d1 = f
+        .iter()
+        .position(|x| *x == format!("(deny file-read* file-write* (subpath {}))", q(&s.deny[0])))
+        .expect("protected deny");
+    let d2 = f
+        .iter()
+        .position(|x| {
+            *x == format!(
+                "(deny file-write* file-link (subpath {}))",
+                q(&s.deny_write[0])
+            )
+        })
+        .expect("persistence deny");
+    assert!(
+        d1 > last_allow && d2 > last_allow,
+        "denies come after every allow"
+    );
 }
 
 // @spec MAC-FS-006
@@ -317,7 +469,9 @@ fn fs_005_trailing_explicit_denies() {
 fn fs_006_noisy_probes_not_logged() {
     let (_d, _s, p) = generated();
     let f = forms(&p.text);
-    assert!(f.iter().any(|x| x.starts_with("(deny") && x.contains("(with no-log)") && x.contains("/private/var/folders")));
+    assert!(f.iter().any(|x| x.starts_with("(deny")
+        && x.contains("(with no-log)")
+        && x.contains("/private/var/folders")));
 }
 
 // @spec MAC-NET-001, MAC-NET-005
@@ -325,13 +479,27 @@ fn fs_006_noisy_probes_not_logged() {
 fn net_001_005_tcp_outbound_only_to_proxy_and_loopback_ports() {
     let (_d, _s, p) = generated();
     let f = forms(&p.text);
-    let out: Vec<_> = f.iter().filter(|x| x.starts_with("(allow network-outbound")).cloned().collect();
+    let out: Vec<_> = f
+        .iter()
+        .filter(|x| x.starts_with("(allow network-outbound"))
+        .cloned()
+        .collect();
     let joined = out.join(" ");
     for port in [51234, 5432, 6379] {
-        assert!(joined.contains(&format!("(remote tcp \"localhost:{port}\")")), "{port}");
+        assert!(
+            joined.contains(&format!("(remote tcp \"localhost:{port}\")")),
+            "{port}"
+        );
     }
-    assert_eq!(joined.matches("(remote tcp").count(), 3, "no other TCP destination: {out:?}");
-    assert!(!p.text.contains("remote ip"), "never `remote ip` (it also matches UDP)");
+    assert_eq!(
+        joined.matches("(remote tcp").count(),
+        3,
+        "no other TCP destination: {out:?}"
+    );
+    assert!(
+        !p.text.contains("remote ip"),
+        "never `remote ip` (it also matches UDP)"
+    );
     assert!(!joined.contains("(remote udp"));
 }
 
@@ -340,10 +508,24 @@ fn net_001_005_tcp_outbound_only_to_proxy_and_loopback_ports() {
 fn net_002_unix_socket_outbound() {
     let (_d, s, p) = generated();
     let f = forms(&p.text);
-    let joined = f.iter().filter(|x| x.starts_with("(allow network-outbound")).cloned().collect::<Vec<_>>().join(" ");
-    assert!(joined.contains("(remote unix-socket (path-literal \"/private/var/run/docker.sock\"))"));
-    assert!(joined.contains(&format!("(remote unix-socket (subpath {}))", q(&s.write[0]))));
-    assert_eq!(joined.matches("(remote unix-socket").count(), 3, "listed sockets and write grants only (incl. the slot temp dir)");
+    let joined = f
+        .iter()
+        .filter(|x| x.starts_with("(allow network-outbound"))
+        .cloned()
+        .collect::<Vec<_>>()
+        .join(" ");
+    assert!(
+        joined.contains("(remote unix-socket (path-literal \"/private/var/run/docker.sock\"))")
+    );
+    assert!(joined.contains(&format!(
+        "(remote unix-socket (subpath {}))",
+        q(&s.write[0])
+    )));
+    assert_eq!(
+        joined.matches("(remote unix-socket").count(),
+        3,
+        "listed sockets and write grants only (incl. the slot temp dir)"
+    );
 }
 
 // @spec MAC-NET-003
@@ -351,7 +533,11 @@ fn net_002_unix_socket_outbound() {
 fn net_003_bind_and_inbound() {
     let (_d, s, p) = generated();
     let f = forms(&p.text);
-    let b: Vec<_> = f.iter().filter(|x| x.starts_with("(allow network-bind") || x.starts_with("(allow network-inbound")).cloned().collect();
+    let b: Vec<_> = f
+        .iter()
+        .filter(|x| x.starts_with("(allow network-bind") || x.starts_with("(allow network-inbound"))
+        .cloned()
+        .collect();
     let joined = b.join(" ");
     assert!(joined.contains("(local tcp \"localhost:*\")"));
     assert!(joined.contains(&format!("(local unix-socket (subpath {}))", q(&s.write[0]))));
@@ -363,10 +549,16 @@ fn net_003_bind_and_inbound() {
 fn net_004_direct_dns_denied() {
     let (_d, _s, p) = generated();
     assert!(!p.text.contains("com.apple.dnssd.service"));
-    assert!(!p.text.contains("com.apple.SystemConfiguration.DNSConfiguration"));
+    assert!(
+        !p.text
+            .contains("com.apple.SystemConfiguration.DNSConfiguration")
+    );
     let f = forms(&p.text);
     let last_allow = f.iter().rposition(|x| x.starts_with("(allow")).unwrap();
-    let i = f.iter().position(|x| x.starts_with("(deny") && x.contains("/private/var/run/mDNSResponder")).expect("mDNSResponder deny");
+    let i = f
+        .iter()
+        .position(|x| x.starts_with("(deny") && x.contains("/private/var/run/mDNSResponder"))
+        .expect("mDNSResponder deny");
     assert!(i > last_allow);
 }
 
@@ -393,8 +585,17 @@ fn gap_001_readme_documents_macos_limitations() {
     let lower = text.to_lowercase();
     let sec = lower.find("## security").expect("a Security section");
     let section = &lower[sec..];
-    let section = &section[..section[3..].find("\n## ").map(|i| i + 3).unwrap_or(section.len())];
+    let section = &section[..section[3..]
+        .find("\n## ")
+        .map(|i| i + 3)
+        .unwrap_or(section.len())];
     assert!(section.contains("macos"), "names macOS");
-    assert!(section.contains("listen on all interfaces"), "wildcard listen gap");
-    assert!(section.contains("environment of other processes"), "KERN_PROCARGS2 gap");
+    assert!(
+        section.contains("listen on all interfaces"),
+        "wildcard listen gap"
+    );
+    assert!(
+        section.contains("environment of other processes"),
+        "KERN_PROCARGS2 gap"
+    );
 }

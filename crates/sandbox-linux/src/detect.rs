@@ -35,11 +35,18 @@ pub fn detect() -> Features {
     let errno = || std::io::Error::last_os_error().raw_os_error().unwrap_or(0);
     let mut u: libc::utsname = unsafe { std::mem::zeroed() };
     unsafe { libc::uname(&mut u) };
-    let kernel = unsafe { CStr::from_ptr(u.release.as_ptr()) }.to_string_lossy().into_owned();
+    let kernel = unsafe { CStr::from_ptr(u.release.as_ptr()) }
+        .to_string_lossy()
+        .into_owned();
 
     const LANDLOCK_CREATE_RULESET_VERSION: u32 = 1;
     let v = unsafe {
-        libc::syscall(libc::SYS_landlock_create_ruleset, std::ptr::null::<u8>(), 0usize, LANDLOCK_CREATE_RULESET_VERSION)
+        libc::syscall(
+            libc::SYS_landlock_create_ruleset,
+            std::ptr::null::<u8>(),
+            0usize,
+            LANDLOCK_CREATE_RULESET_VERSION,
+        )
     };
     let landlock = if v >= 0 {
         Ok(v as u32)
@@ -51,8 +58,14 @@ pub fn detect() -> Features {
 
     const SECCOMP_GET_ACTION_AVAIL: u32 = 2;
     let action = crate::seccomp::RET_USER_NOTIF;
-    let seccomp_notify =
-        unsafe { libc::syscall(libc::SYS_seccomp, SECCOMP_GET_ACTION_AVAIL, 0u32, &action as *const u32) } == 0;
+    let seccomp_notify = unsafe {
+        libc::syscall(
+            libc::SYS_seccomp,
+            SECCOMP_GET_ACTION_AVAIL,
+            0u32,
+            &action as *const u32,
+        )
+    } == 0;
 
     let fd = unsafe { libc::syscall(libc::SYS_pidfd_open, libc::getpid(), 0u32) };
     let pidfd_open = fd >= 0;
@@ -63,11 +76,20 @@ pub fn detect() -> Features {
     let exists = |r: libc::c_long, e: i32| r >= 0 || e != libc::ENOSYS;
     let r = unsafe { libc::syscall(libc::SYS_pidfd_getfd, -1i32, -1i32, 0u32) };
     let pidfd_getfd = exists(r, errno());
-    let r = unsafe { libc::syscall(libc::SYS_openat2, -1i32, std::ptr::null::<u8>(), std::ptr::null::<u8>(), 0usize) };
+    let r = unsafe {
+        libc::syscall(
+            libc::SYS_openat2,
+            -1i32,
+            std::ptr::null::<u8>(),
+            std::ptr::null::<u8>(),
+            0usize,
+        )
+    };
     let openat2 = exists(r, errno());
 
-    let ptrace_scope =
-        std::fs::read_to_string("/proc/sys/kernel/yama/ptrace_scope").ok().and_then(|s| s.trim().parse().ok());
+    let ptrace_scope = std::fs::read_to_string("/proc/sys/kernel/yama/ptrace_scope")
+        .ok()
+        .and_then(|s| s.trim().parse().ok());
     let (maj, min) = kernel_version(&kernel);
     Features {
         kernel,
@@ -85,7 +107,9 @@ pub fn detect() -> Features {
 
 /// `(major, minor)` from a release string such as `6.8.0-147-generic`.
 pub fn kernel_version(release: &str) -> (u32, u32) {
-    let mut it = release.split(|c: char| !c.is_ascii_digit()).map(|p| p.parse().unwrap_or(0));
+    let mut it = release
+        .split(|c: char| !c.is_ascii_digit())
+        .map(|p| p.parse().unwrap_or(0));
     (it.next().unwrap_or(0), it.next().unwrap_or(0))
 }
 
@@ -117,13 +141,21 @@ pub fn check(f: &Features, unsafe_no_kernel_sandbox: bool) -> Result<Layers, San
     let mut missing: Vec<String> = vec![];
     match f.landlock {
         Ok(_) => {}
-        Err(LandlockMissing::NotCompiled) => missing.push("Landlock (not compiled into this kernel)".into()),
-        Err(LandlockMissing::NotEnabled) => missing.push("Landlock (compiled in but not in the active LSM list)".into()),
+        Err(LandlockMissing::NotCompiled) => {
+            missing.push("Landlock (not compiled into this kernel)".into())
+        }
+        Err(LandlockMissing::NotEnabled) => {
+            missing.push("Landlock (compiled in but not in the active LSM list)".into())
+        }
     }
     if !f.seccomp_notify {
         missing.push("seccomp user notification".into());
     }
-    for (ok, name) in [(f.pidfd_open, "pidfd_open"), (f.pidfd_getfd, "pidfd_getfd"), (f.openat2, "openat2")] {
+    for (ok, name) in [
+        (f.pidfd_open, "pidfd_open"),
+        (f.pidfd_getfd, "pidfd_getfd"),
+        (f.openat2, "openat2"),
+    ] {
         if !ok {
             missing.push(name.into());
         }
@@ -142,16 +174,23 @@ pub fn check(f: &Features, unsafe_no_kernel_sandbox: bool) -> Result<Layers, San
             ),
         });
     }
-    let mut l = Layers { seccomp: true, wait_killable_recv: f.wait_killable_recv, pidfd_thread: f.pidfd_thread, ..Default::default() };
+    let mut l = Layers {
+        seccomp: true,
+        wait_killable_recv: f.wait_killable_recv,
+        pidfd_thread: f.pidfd_thread,
+        ..Default::default()
+    };
     l.landlock_abi = f.landlock.ok();
     if l.landlock_abi.is_none() {
-        l.lost.push("filesystem confinement (Landlock unavailable)".into());
+        l.lost
+            .push("filesystem confinement (Landlock unavailable)".into());
     }
     // Supervision needs user notification, pidfds to reach the caller's sockets, openat2 for
     // unix paths, and ptrace access for pidfd_getfd.
     l.notify = f.seccomp_notify && f.pidfd_open && f.pidfd_getfd && f.openat2 && ptrace_ok;
     if !l.notify {
-        l.lost.push("connect/bind/listen supervision: egress is advisory only".into());
+        l.lost
+            .push("connect/bind/listen supervision: egress is advisory only".into());
         if l.landlock_abi.is_none_or(|a| a < 6) {
             l.lost.push("signal isolation".into());
         }

@@ -17,7 +17,11 @@ fn flock(f: &File, op: libc::c_int) -> io::Result<bool> {
         return Ok(true);
     }
     let e = io::Error::last_os_error();
-    if e.raw_os_error() == Some(libc::EWOULDBLOCK) { Ok(false) } else { Err(e) }
+    if e.raw_os_error() == Some(libc::EWOULDBLOCK) {
+        Ok(false)
+    } else {
+        Err(e)
+    }
 }
 
 pub fn lock_exclusive_nb(f: &File) -> io::Result<bool> {

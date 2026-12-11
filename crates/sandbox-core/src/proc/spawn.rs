@@ -59,16 +59,25 @@ pub enum SpawnError {
     NotMainThread,
     Io(io::Error),
     /// The child reported a failure over the handshake.
-    Child { stage: ChildStage, errno: i32 },
+    Child {
+        stage: ChildStage,
+        errno: i32,
+    },
 }
 
 impl std::fmt::Display for SpawnError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            SpawnError::NotMainThread => write!(f, "the agent must be spawned from the main thread"),
+            SpawnError::NotMainThread => {
+                write!(f, "the agent must be spawned from the main thread")
+            }
             SpawnError::Io(e) => write!(f, "{e}"),
             SpawnError::Child { stage, errno } => {
-                write!(f, "{stage:?} failed in the child: {}", io::Error::from_raw_os_error(*errno))
+                write!(
+                    f,
+                    "{stage:?} failed in the child: {}",
+                    io::Error::from_raw_os_error(*errno)
+                )
             }
         }
     }
@@ -93,7 +102,11 @@ pub struct ChildReport {
 
 impl std::fmt::Display for ChildReport {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "{:?} failed in the child (errno {})", self.stage, self.errno)
+        write!(
+            f,
+            "{:?} failed in the child (errno {})",
+            self.stage, self.errno
+        )
     }
 }
 
@@ -116,7 +129,10 @@ pub fn decode_report(b: &[u8]) -> Option<ChildReport> {
         STAGE_EXEC => ChildStage::Exec,
         _ => return None,
     };
-    Some(ChildReport { stage, errno: i32::from_ne_bytes([b[1], b[2], b[3], b[4]]) })
+    Some(ChildReport {
+        stage,
+        errno: i32::from_ne_bytes([b[1], b[2], b[3], b[4]]),
+    })
 }
 
 /// In the child: report and exit. Async-signal-safe.
@@ -149,14 +165,25 @@ unsafe fn close_inherited(keep: RawFd) {
         if keep > 3 {
             libc::syscall(libc::SYS_close_range, 3u32, (keep - 1) as u32, 0u32);
         }
-        libc::syscall(libc::SYS_close_range, (keep + 1).max(3) as u32, u32::MAX, 0u32);
+        libc::syscall(
+            libc::SYS_close_range,
+            (keep + 1).max(3) as u32,
+            u32::MAX,
+            0u32,
+        );
     }
     #[cfg(target_os = "macos")]
     unsafe {
         const N: usize = 4096;
         let mut fds: [libc::proc_fdinfo; N] = std::mem::zeroed();
         let sz = std::mem::size_of::<libc::proc_fdinfo>();
-        let got = libc::proc_pidinfo(libc::getpid(), libc::PROC_PIDLISTFDS, 0, fds.as_mut_ptr().cast(), (N * sz) as i32);
+        let got = libc::proc_pidinfo(
+            libc::getpid(),
+            libc::PROC_PIDLISTFDS,
+            0,
+            fds.as_mut_ptr().cast(),
+            (N * sz) as i32,
+        );
         if got > 0 && (got as usize) < N * sz {
             for f in &fds[..got as usize / sz] {
                 if f.proc_fd >= 3 && f.proc_fd != keep {
@@ -175,17 +202,26 @@ unsafe fn close_inherited(keep: RawFd) {
 }
 
 fn cvt(r: libc::c_int) -> io::Result<libc::c_int> {
-    if r < 0 { Err(io::Error::last_os_error()) } else { Ok(r) }
+    if r < 0 {
+        Err(io::Error::last_os_error())
+    } else {
+        Ok(r)
+    }
 }
 
 /// Fork and exec the agent (PROC-SPAWN-002…008, PROC-SPAWN-011).
 // @spec PROC-SPAWN-002, PROC-SPAWN-003, PROC-SPAWN-004, PROC-SPAWN-005, PROC-SPAWN-006, PROC-SPAWN-007, PROC-SPAWN-008, PROC-SPAWN-011
-pub fn spawn(cmd: &Command, opts: SpawnOptions, sandbox: &mut dyn ChildSandbox) -> Result<Spawned, SpawnError> {
+pub fn spawn(
+    cmd: &Command,
+    opts: SpawnOptions,
+    sandbox: &mut dyn ChildSandbox,
+) -> Result<Spawned, SpawnError> {
     if !on_main_thread() {
         return Err(SpawnError::NotMainThread);
     }
     #[cfg(target_os = "linux")]
-    cvt(unsafe { libc::prctl(libc::PR_SET_CHILD_SUBREAPER, 1, 0, 0, 0) }).map_err(SpawnError::Io)?;
+    cvt(unsafe { libc::prctl(libc::PR_SET_CHILD_SUBREAPER, 1, 0, 0, 0) })
+        .map_err(SpawnError::Io)?;
 
     // Everything the child touches is built here, before fork.
     let mut argv: Vec<*const libc::c_char> = cmd.argv.iter().map(|a| a.as_ptr()).collect();
@@ -203,7 +239,8 @@ pub fn spawn(cmd: &Command, opts: SpawnOptions, sandbox: &mut dyn ChildSandbox) 
     const NSIG: libc::c_int = 32;
 
     let mut sv = [0; 2];
-    cvt(unsafe { libc::socketpair(libc::AF_UNIX, libc::SOCK_STREAM, 0, sv.as_mut_ptr()) }).map_err(SpawnError::Io)?;
+    cvt(unsafe { libc::socketpair(libc::AF_UNIX, libc::SOCK_STREAM, 0, sv.as_mut_ptr()) })
+        .map_err(SpawnError::Io)?;
     let parent = unsafe { OwnedFd::from_raw_fd(sv[0]) };
     let child = unsafe { OwnedFd::from_raw_fd(sv[1]) };
     for fd in sv {
@@ -212,7 +249,13 @@ pub fn spawn(cmd: &Command, opts: SpawnOptions, sandbox: &mut dyn ChildSandbox) 
     #[cfg(target_os = "macos")]
     unsafe {
         let one: libc::c_int = 1;
-        libc::setsockopt(sv[0], libc::SOL_SOCKET, libc::SO_NOSIGPIPE, (&one as *const libc::c_int).cast(), 4);
+        libc::setsockopt(
+            sv[0],
+            libc::SOL_SOCKET,
+            libc::SO_NOSIGPIPE,
+            (&one as *const libc::c_int).cast(),
+            4,
+        );
     }
     let cfd = child.as_raw_fd();
     let sandbox_ref: &dyn ChildSandbox = sandbox;
@@ -280,11 +323,17 @@ pub fn spawn(cmd: &Command, opts: SpawnOptions, sandbox: &mut dyn ChildSandbox) 
         unsafe { libc::waitpid(pid, &mut st, 0) };
     };
     if let Err(e) = sandbox.after_fork(pfd, pid) {
-        let report = e.get_ref().and_then(|i| i.downcast_ref::<ChildReport>()).copied();
+        let report = e
+            .get_ref()
+            .and_then(|i| i.downcast_ref::<ChildReport>())
+            .copied();
         unsafe { libc::kill(pid, libc::SIGKILL) };
         reap();
         return Err(match report {
-            Some(r) => SpawnError::Child { stage: r.stage, errno: r.errno },
+            Some(r) => SpawnError::Child {
+                stage: r.stage,
+                errno: r.errno,
+            },
             None => SpawnError::Io(e),
         });
     }
@@ -316,7 +365,10 @@ pub fn spawn(cmd: &Command, opts: SpawnOptions, sandbox: &mut dyn ChildSandbox) 
     }
     reap();
     match decode_report(&b[..got]) {
-        Some(r) => Err(SpawnError::Child { stage: r.stage, errno: r.errno }),
+        Some(r) => Err(SpawnError::Child {
+            stage: r.stage,
+            errno: r.errno,
+        }),
         None => Err(SpawnError::Io(io::Error::other("malformed child report"))),
     }
 }

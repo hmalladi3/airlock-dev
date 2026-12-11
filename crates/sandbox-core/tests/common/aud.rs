@@ -31,7 +31,10 @@ impl Seen {
         self.records().iter().map(|r| r.ty.clone()).collect()
     }
     pub fn json(&self) -> Vec<Value> {
-        self.records().iter().map(|r| serde_json::from_slice(&r.line).unwrap()).collect()
+        self.records()
+            .iter()
+            .map(|r| serde_json::from_slice(&r.line).unwrap())
+            .collect()
     }
 }
 
@@ -57,7 +60,16 @@ pub struct MemSink {
 impl MemSink {
     pub fn new(id: &str, required: bool, faults: Faults) -> (Box<MemSink>, Arc<Mutex<Seen>>) {
         let seen = Arc::new(Mutex::new(Seen::default()));
-        (Box::new(MemSink { id: id.into(), required, faults, seen: seen.clone(), writes: 0 }), seen)
+        (
+            Box::new(MemSink {
+                id: id.into(),
+                required,
+                faults,
+                seen: seen.clone(),
+                writes: 0,
+            }),
+            seen,
+        )
     }
 }
 
@@ -70,7 +82,9 @@ impl AuditSink for MemSink {
     }
     fn open(&mut self, header: &SealedRecord) -> Result<(), AuditError> {
         if self.faults.fail_open {
-            return Err(AuditError { message: "open failed".into() });
+            return Err(AuditError {
+                message: "open failed".into(),
+            });
         }
         self.seen.lock().unwrap().opened = Some(header.clone());
         Ok(())
@@ -83,14 +97,18 @@ impl AuditSink for MemSink {
             std::thread::sleep(d);
         }
         if self.faults.fail_write_from.is_some_and(|k| n >= k) {
-            return Err(AuditError { message: "disk full".into() });
+            return Err(AuditError {
+                message: "disk full".into(),
+            });
         }
         self.seen.lock().unwrap().batches.push(recs.to_vec());
         Ok(())
     }
     fn close(&mut self, seal: &SealedRecord) -> Result<(), AuditError> {
         if self.faults.fail_close {
-            return Err(AuditError { message: "sync failed".into() });
+            return Err(AuditError {
+                message: "sync failed".into(),
+            });
         }
         self.seen.lock().unwrap().closed = Some(seal.clone());
         Ok(())
@@ -106,7 +124,11 @@ pub fn event(ev_ns: u64, ty: EventType, data: Value) -> Event {
 }
 
 pub fn denied_connect(ev_ns: u64, dest: &str) -> Event {
-    event(ev_ns, EventType::NetConnect, json!({"dest": dest, "decision": "deny"}))
+    event(
+        ev_ns,
+        EventType::NetConnect,
+        json!({"dest": dest, "decision": "deny"}),
+    )
 }
 
 pub fn header() -> Event {
@@ -131,7 +153,12 @@ pub fn sessions_dir() -> (tempfile::TempDir, PathBuf) {
 
 /// A config with the spec defaults except fast timers for tests.
 pub fn config(dir: &Path) -> WriterConfig {
-    let mut c = WriterConfig::new(SESSION_ID.into(), dir.to_path_buf(), SystemTime::UNIX_EPOCH + Duration::from_secs(1_700_000_000), NONCE);
+    let mut c = WriterConfig::new(
+        SESSION_ID.into(),
+        dir.to_path_buf(),
+        SystemTime::UNIX_EPOCH + Duration::from_secs(1_700_000_000),
+        NONCE,
+    );
     c.watchdog = Duration::from_millis(200);
     c.enqueue_timeout = Duration::from_millis(100);
     c
@@ -172,8 +199,14 @@ pub fn build_log_v(records: &[(&str, Value)], v: u64) -> Vec<u8> {
 pub fn sealed_log() -> Vec<u8> {
     build_log(&[
         ("session.start", json!({"session_id": SESSION_ID})),
-        ("net.request", json!({"host": "github.com", "decision": "allow"})),
-        ("net.connect", json!({"dest": "10.0.0.5:5432", "decision": "deny"})),
+        (
+            "net.request",
+            json!({"host": "github.com", "decision": "allow"}),
+        ),
+        (
+            "net.connect",
+            json!({"dest": "10.0.0.5:5432", "decision": "deny"}),
+        ),
         ("session.end", json!({"exit_code": "0"})),
     ])
 }
@@ -186,10 +219,20 @@ pub fn check_hash(prev: &[u8; 32], line: &[u8]) -> [u8; 32] {
     h.update(prev);
     h.update(jcs(&v).as_bytes());
     let got: [u8; 32] = h.finalize().into();
-    assert_eq!(hash.as_str().unwrap(), hex::encode(got), "hash mismatch in {}", String::from_utf8_lossy(line));
+    assert_eq!(
+        hash.as_str().unwrap(),
+        hex::encode(got),
+        "hash mismatch in {}",
+        String::from_utf8_lossy(line)
+    );
     got
 }
 
 pub fn lines(path: &Path) -> Vec<Vec<u8>> {
-    fs::read(path).unwrap().split(|b| *b == b'\n').filter(|l| !l.is_empty()).map(|l| l.to_vec()).collect()
+    fs::read(path)
+        .unwrap()
+        .split(|b| *b == b'\n')
+        .filter(|l| !l.is_empty())
+        .map(|l| l.to_vec())
+        .collect()
 }

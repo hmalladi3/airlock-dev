@@ -27,7 +27,12 @@ pub struct Slot {
 pub enum Claim {
     Slot(Slot),
     /// No slot could be claimed (MAC-SLOT-004).
-    Fallback { proxy_port: u16, tmp_dir: PathBuf, marker: PathBuf, warning: String },
+    Fallback {
+        proxy_port: u16,
+        tmp_dir: PathBuf,
+        marker: PathBuf,
+        warning: String,
+    },
 }
 
 impl Claim {
@@ -67,11 +72,21 @@ fn lock_nb(f: &File) -> bool {
 }
 
 fn open_lock(path: &Path) -> io::Result<File> {
-    OpenOptions::new().read(true).write(true).create(true).truncate(false).mode(0o600).custom_flags(libc::O_CLOEXEC).open(path)
+    OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .mode(0o600)
+        .custom_flags(libc::O_CLOEXEC)
+        .open(path)
 }
 
 fn mkdir_private(p: &Path) -> io::Result<()> {
-    std::fs::DirBuilder::new().recursive(true).mode(0o700).create(p)
+    std::fs::DirBuilder::new()
+        .recursive(true)
+        .mode(0o700)
+        .create(p)
 }
 
 fn random_u32() -> u32 {
@@ -86,7 +101,10 @@ fn read_ports(path: &Path) -> BTreeMap<u32, u16> {
     text.lines()
         .filter_map(|l| {
             let (k, v) = l.split_once('=')?;
-            Some((k.trim().trim_matches('"').parse().ok()?, v.trim().parse().ok()?))
+            Some((
+                k.trim().trim_matches('"').parse().ok()?,
+                v.trim().parse().ok()?,
+            ))
         })
         .collect()
 }
@@ -143,14 +161,23 @@ fn empty_dir(dir: &Path) -> io::Result<()> {
 /// may read anything and its marker check proves nothing.
 pub fn control_path(marker: &Path) -> PathBuf {
     // marker = <state>/slots/<k>/marker-<nonce> or <state>/fallback/<tag>/marker-<nonce>
-    marker.parent().and_then(Path::parent).unwrap_or(Path::new("/")).join("control")
+    marker
+        .parent()
+        .and_then(Path::parent)
+        .unwrap_or(Path::new("/"))
+        .join("control")
 }
 
 /// Create the marker (and its control file). `sandbox_check` only answers for paths that exist.
 fn make_marker(dir: &Path, nonce: &str) -> io::Result<PathBuf> {
     let m = dir.join(format!("marker-{nonce}"));
     for p in [&m, &control_path(&m)] {
-        match OpenOptions::new().write(true).create_new(true).mode(0o400).open(p) {
+        match OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o400)
+            .open(p)
+        {
             Err(e) if e.kind() != io::ErrorKind::AlreadyExists => return Err(e),
             _ => {}
         }
@@ -161,7 +188,12 @@ fn make_marker(dir: &Path, nonce: &str) -> io::Result<PathBuf> {
 /// Claim the lowest-numbered slot whose lock can be taken and whose port `can_bind` accepts.
 /// `install_nonce` is a per-install random value persisted by the caller.
 // @spec MAC-SLOT-001, MAC-SLOT-002, MAC-SLOT-003, MAC-SLOT-004
-pub fn claim(state_dir: &Path, _uid: u32, install_nonce: &str, can_bind: &dyn Fn(u16) -> bool) -> std::io::Result<Claim> {
+pub fn claim(
+    state_dir: &Path,
+    _uid: u32,
+    install_nonce: &str,
+    can_bind: &dyn Fn(u16) -> bool,
+) -> std::io::Result<Claim> {
     let dir = state_dir.join("slots");
     mkdir_private(&dir)?;
     for k in 0..SLOTS {
@@ -177,7 +209,13 @@ pub fn claim(state_dir: &Path, _uid: u32, install_nonce: &str, can_bind: &dyn Fn
         mkdir_private(&tmp_dir)?;
         empty_dir(&tmp_dir)?;
         let marker = make_marker(&dir.join(k.to_string()), install_nonce)?;
-        return Ok(Claim::Slot(Slot { index: k, proxy_port, tmp_dir, marker, _lock: lock }));
+        return Ok(Claim::Slot(Slot {
+            index: k,
+            proxy_port,
+            tmp_dir,
+            marker,
+            _lock: lock,
+        }));
     }
     // Fallback: an ephemeral port and a per-session temp dir; the profile is compiled uncached.
     let l = std::net::TcpListener::bind("127.0.0.1:0")?;
@@ -190,6 +228,8 @@ pub fn claim(state_dir: &Path, _uid: u32, install_nonce: &str, can_bind: &dyn Fn
         proxy_port,
         tmp_dir,
         marker: make_marker(&state_dir.join("fallback").join(&tag), install_nonce)?,
-        warning: format!("all {SLOTS} session slots are in use; this session's profile is compiled without the cache"),
+        warning: format!(
+            "all {SLOTS} session slots are in use; this session's profile is compiled without the cache"
+        ),
     })
 }

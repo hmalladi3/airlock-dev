@@ -22,8 +22,16 @@ pub struct MacSandbox {
 impl MacSandbox {
     pub fn new(prepared: Prepared, backend: Backend) -> MacSandbox {
         // Resolved here, before fork: the child calls through the pointer only.
-        let apply = if backend == Backend::System { private_api().map(|a| a.apply) } else { None };
-        MacSandbox { prepared, backend, apply }
+        let apply = if backend == Backend::System {
+            private_api().map(|a| a.apply)
+        } else {
+            None
+        };
+        MacSandbox {
+            prepared,
+            backend,
+            apply,
+        }
     }
 }
 
@@ -33,7 +41,12 @@ impl ChildSandbox for MacSandbox {
         match &self.prepared {
             Prepared::Bytecode { bytes, .. } => {
                 let apply = self.apply.ok_or(libc::ENOSYS)?;
-                let p = SbProfile { ty: 0, reserved: 0, bytecode: bytes.as_ptr().cast(), len: bytes.len() };
+                let p = SbProfile {
+                    ty: 0,
+                    reserved: 0,
+                    bytecode: bytes.as_ptr().cast(),
+                    len: bytes.len(),
+                };
                 if unsafe { apply(&p) } != 0 {
                     return Err(libc::EINVAL);
                 }

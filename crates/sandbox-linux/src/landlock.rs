@@ -55,5 +55,9 @@ pub fn write_rights(abi: u32) -> u64 {
 /// Scopes enabled at the ABI (signal and abstract-socket scoping from ABI 6).
 // @spec LNX-SC-016
 pub fn scoped(abi: u32) -> u64 {
-    if abi >= 6 { SCOPE_ABSTRACT_UNIX_SOCKET | SCOPE_SIGNAL } else { 0 }
+    if abi >= 6 {
+        SCOPE_ABSTRACT_UNIX_SOCKET | SCOPE_SIGNAL
+    } else {
+        0
+    }
 }

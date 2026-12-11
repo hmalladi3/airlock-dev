@@ -9,11 +9,11 @@
 pub mod addr;
 pub mod detect;
 pub mod landlock;
-pub mod seccomp;
 #[cfg(target_os = "linux")]
 pub mod notify;
 #[cfg(target_os = "linux")]
 pub mod sandbox;
+pub mod seccomp;
 #[cfg(target_os = "linux")]
 pub mod selfprot;
 #[cfg(target_os = "linux")]

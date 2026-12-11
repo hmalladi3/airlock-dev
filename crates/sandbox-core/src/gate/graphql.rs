@@ -7,12 +7,21 @@ use crate::http::Request;
 // @spec GATE-GQL-001
 pub fn operation_texts(req: &Request) -> Option<Vec<String>> {
     if req.method.eq_ignore_ascii_case("GET") {
-        let q = req.query_params().into_iter().find(|(k, _)| *k == "query")?.1;
+        let q = req
+            .query_params()
+            .into_iter()
+            .find(|(k, _)| *k == "query")?
+            .1;
         let plus = q.replace('+', " ");
-        return Some(vec![String::from_utf8_lossy(&percent_decode(&plus)).into_owned()]);
+        return Some(vec![
+            String::from_utf8_lossy(&percent_decode(&plus)).into_owned(),
+        ]);
     }
     let body = req.body_prefix.as_ref()?;
-    let ctype = req.header("content-type").map(|v| String::from_utf8_lossy(v).to_ascii_lowercase()).unwrap_or_default();
+    let ctype = req
+        .header("content-type")
+        .map(|v| String::from_utf8_lossy(v).to_ascii_lowercase())
+        .unwrap_or_default();
     if ctype.starts_with("application/graphql") {
         return Some(vec![String::from_utf8_lossy(&body.bytes).into_owned()]);
     }
@@ -83,13 +92,16 @@ fn lex(s: &str) -> Option<Vec<Tok<'_>>> {
                 out.push(Tok::Punct(b'.'));
                 i += 3;
             }
-            b'!' | b'$' | b'&' | b'(' | b')' | b':' | b'=' | b'@' | b'[' | b']' | b'{' | b'|' | b'}' => {
+            b'!' | b'$' | b'&' | b'(' | b')' | b':' | b'=' | b'@' | b'[' | b']' | b'{' | b'|'
+            | b'}' => {
                 out.push(Tok::Punct(c));
                 i += 1;
             }
             b'-' | b'0'..=b'9' => {
                 i += 1;
-                while i < b.len() && (b[i].is_ascii_alphanumeric() || matches!(b[i], b'.' | b'+' | b'-')) {
+                while i < b.len()
+                    && (b[i].is_ascii_alphanumeric() || matches!(b[i], b'.' | b'+' | b'-'))
+                {
                     i += 1;
                 }
                 out.push(Tok::Value);
@@ -162,7 +174,12 @@ fn definitions(toks: &[Tok<'_>]) -> Option<Vec<&'static str>> {
 // @spec GATE-GQL-002, GATE-GQL-003
 pub fn classify(text: &str) -> GraphqlOp {
     match lex(text).as_deref().and_then(definitions) {
-        Some(defs) if defs.iter().all(|d| matches!(*d, "query" | "fragment")) && defs.contains(&"query") => GraphqlOp::Query,
+        Some(defs)
+            if defs.iter().all(|d| matches!(*d, "query" | "fragment"))
+                && defs.contains(&"query") =>
+        {
+            GraphqlOp::Query
+        }
         _ => GraphqlOp::Mutation,
     }
 }
@@ -182,5 +199,11 @@ pub fn classify_request(req: &Request) -> Option<GraphqlOp> {
         }
     }
     let texts = operation_texts(req)?;
-    Some(if texts.iter().any(|t| classify(t) == GraphqlOp::Mutation) { GraphqlOp::Mutation } else { GraphqlOp::Query })
+    Some(
+        if texts.iter().any(|t| classify(t) == GraphqlOp::Mutation) {
+            GraphqlOp::Mutation
+        } else {
+            GraphqlOp::Query
+        },
+    )
 }

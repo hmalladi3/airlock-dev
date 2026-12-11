@@ -91,7 +91,11 @@ fn one_entry_per_project_replaced_on_approval() {
     s.set(&w.project, b"v2").unwrap();
     let e = s.get(&w.project).unwrap().unwrap();
     assert_eq!(e.sha256, sha(b"v2"));
-    assert_eq!(fs::read_dir(&s.dir).unwrap().count(), 1, "exactly one entry for the project");
+    assert_eq!(
+        fs::read_dir(&s.dir).unwrap().count(),
+        1,
+        "exactly one entry for the project"
+    );
 }
 
 // @spec POL-TRUST-002
@@ -99,12 +103,22 @@ fn one_entry_per_project_replaced_on_approval() {
 fn project_file_must_be_a_regular_file_not_a_symlink() {
     let w = World::new();
     fs::write(w.home.join("elsewhere.toml"), "").unwrap();
-    symlink(w.home.join("elsewhere.toml"), w.project.join("airlock.toml")).unwrap();
-    assert_eq!(ProjectFile::load(&w.project).unwrap_err().spec, "POL-TRUST-002");
+    symlink(
+        w.home.join("elsewhere.toml"),
+        w.project.join("airlock.toml"),
+    )
+    .unwrap();
+    assert_eq!(
+        ProjectFile::load(&w.project).unwrap_err().spec,
+        "POL-TRUST-002"
+    );
 
     fs::remove_file(w.project.join("airlock.toml")).unwrap();
     fs::create_dir(w.project.join("airlock.toml")).unwrap();
-    assert_eq!(ProjectFile::load(&w.project).unwrap_err().spec, "POL-TRUST-002");
+    assert_eq!(
+        ProjectFile::load(&w.project).unwrap_err().spec,
+        "POL-TRUST-002"
+    );
 }
 
 // @spec POL-TRUST-002
@@ -112,7 +126,10 @@ fn project_file_must_be_a_regular_file_not_a_symlink() {
 fn project_file_over_256_kib_aborts() {
     let w = World::new();
     w.write_project_file(&"#".repeat(256 * 1024 + 1));
-    assert_eq!(ProjectFile::load(&w.project).unwrap_err().spec, "POL-TRUST-002");
+    assert_eq!(
+        ProjectFile::load(&w.project).unwrap_err().spec,
+        "POL-TRUST-002"
+    );
 }
 
 // @spec POL-TRUST-002
@@ -143,24 +160,46 @@ fn trusted_file_loads_without_prompt() {
     let f = load(&w).unwrap();
     let s = store(&w);
     s.set(&w.project, &f.bytes).unwrap();
-    assert_eq!(trust_gate(&s, &w.project, Some(&f), true, &mut Silent).unwrap(), TrustOutcome::AlreadyTrusted);
-    assert_eq!(trust_gate(&s, &w.project, Some(&f), false, &mut Silent).unwrap(), TrustOutcome::AlreadyTrusted);
+    assert_eq!(
+        trust_gate(&s, &w.project, Some(&f), true, &mut Silent).unwrap(),
+        TrustOutcome::AlreadyTrusted
+    );
+    assert_eq!(
+        trust_gate(&s, &w.project, Some(&f), false, &mut Silent).unwrap(),
+        TrustOutcome::AlreadyTrusted
+    );
 }
 
 // @spec POL-TRUST-005
 #[test]
 fn new_file_shown_with_effective_grants_and_approved() {
     let w = World::new();
-    w.write_project_file("[filesystem]\nwrite = [\"{project}/out\"]\n[network]\nallow = [\"a.example\"]\n");
+    w.write_project_file(
+        "[filesystem]\nwrite = [\"{project}/out\"]\n[network]\nallow = [\"a.example\"]\n",
+    );
     let f = load(&w).unwrap();
     let s = store(&w);
-    let mut r = Script { approve: true, ..Default::default() };
-    assert_eq!(trust_gate(&s, &w.project, Some(&f), true, &mut r).unwrap(), TrustOutcome::Approved);
+    let mut r = Script {
+        approve: true,
+        ..Default::default()
+    };
+    assert_eq!(
+        trust_gate(&s, &w.project, Some(&f), true, &mut r).unwrap(),
+        TrustOutcome::Approved
+    );
     let req = &r.seen[0];
     assert!(!req.is_diff);
     assert!(req.display.contains("a.example"));
-    assert!(req.effective_grants.iter().any(|g| g.contains("a.example")), "{:?}", req.effective_grants);
-    assert!(req.effective_grants.iter().any(|g| g.contains("out")), "{:?}", req.effective_grants);
+    assert!(
+        req.effective_grants.iter().any(|g| g.contains("a.example")),
+        "{:?}",
+        req.effective_grants
+    );
+    assert!(
+        req.effective_grants.iter().any(|g| g.contains("out")),
+        "{:?}",
+        req.effective_grants
+    );
     assert_eq!(s.get(&w.project).unwrap().unwrap().sha256, f.sha256);
 }
 
@@ -169,10 +208,14 @@ fn new_file_shown_with_effective_grants_and_approved() {
 fn changed_file_shown_as_diff() {
     let w = World::new();
     let s = store(&w);
-    s.set(&w.project, b"[network]\nallow = [\"a.example\"]\n").unwrap();
+    s.set(&w.project, b"[network]\nallow = [\"a.example\"]\n")
+        .unwrap();
     w.write_project_file("[network]\nallow = [\"a.example\", \"b.example\"]\n");
     let f = load(&w).unwrap();
-    let mut r = Script { approve: true, ..Default::default() };
+    let mut r = Script {
+        approve: true,
+        ..Default::default()
+    };
     trust_gate(&s, &w.project, Some(&f), true, &mut r).unwrap();
     assert!(r.seen[0].is_diff);
     assert!(r.seen[0].display.contains("b.example"));
@@ -186,7 +229,10 @@ fn refusal_aborts_and_keeps_old_entry() {
     s.set(&w.project, b"old").unwrap();
     w.write_project_file("[network]\nallow = [\"b.example\"]\n");
     let f = load(&w).unwrap();
-    let mut r = Script { approve: false, ..Default::default() };
+    let mut r = Script {
+        approve: false,
+        ..Default::default()
+    };
     assert!(trust_gate(&s, &w.project, Some(&f), true, &mut r).is_err());
     assert_eq!(s.get(&w.project).unwrap().unwrap().sha256, sha(b"old"));
 }
@@ -198,13 +244,18 @@ fn review_escapes_and_flags_suspicious_characters() {
     assert_eq!(e.text, "allow = [\"a.example\"]\n");
     assert_eq!(e.flagged, 0);
 
-    let tricky = "allow = [\"a.example\" \u{202e}, \"b\u{200b}.example\", \"\u{1b}[2J\", \"caf\u{e9}\"]";
+    let tricky =
+        "allow = [\"a.example\" \u{202e}, \"b\u{200b}.example\", \"\u{1b}[2J\", \"caf\u{e9}\"]";
     let e = escape_for_review(tricky);
     assert_eq!(e.flagged, 4, "{}", e.text);
     for raw in ['\u{202e}', '\u{200b}', '\u{1b}', '\u{e9}'] {
         assert!(!e.text.contains(raw), "{raw:?} shown raw: {}", e.text);
     }
-    assert!(e.text.contains("U+202E") && e.text.contains("U+200B"), "{}", e.text);
+    assert!(
+        e.text.contains("U+202E") && e.text.contains("U+200B"),
+        "{}",
+        e.text
+    );
 }
 
 // @spec POL-TRUST-006
@@ -214,7 +265,10 @@ fn review_request_uses_escaped_text() {
     w.write_project_file("[network]\nallow = [\"a\u{200b}.example\"]\n");
     // The zero-width space makes the domain invalid; the file still gets shown escaped first.
     let f = load(&w).unwrap();
-    let mut r = Script { approve: false, ..Default::default() };
+    let mut r = Script {
+        approve: false,
+        ..Default::default()
+    };
     let _ = trust_gate(&store(&w), &w.project, Some(&f), true, &mut r);
     assert_eq!(r.seen.len(), 1);
     assert!(r.seen[0].flagged_chars >= 1);
@@ -227,14 +281,26 @@ fn removed_file_needs_confirmation() {
     let w = World::new();
     let s = store(&w);
     s.set(&w.project, b"x").unwrap();
-    let mut no = Script { confirm_removal: false, ..Default::default() };
+    let mut no = Script {
+        confirm_removal: false,
+        ..Default::default()
+    };
     assert!(trust_gate(&s, &w.project, None, true, &mut no).is_err());
     assert!(s.get(&w.project).unwrap().is_some());
 
-    let mut yes = Script { confirm_removal: true, ..Default::default() };
-    assert_eq!(trust_gate(&s, &w.project, None, true, &mut yes).unwrap(), TrustOutcome::RemovalConfirmed);
+    let mut yes = Script {
+        confirm_removal: true,
+        ..Default::default()
+    };
+    assert_eq!(
+        trust_gate(&s, &w.project, None, true, &mut yes).unwrap(),
+        TrustOutcome::RemovalConfirmed
+    );
     assert!(s.get(&w.project).unwrap().is_none());
-    assert_eq!(trust_gate(&s, &w.project, None, true, &mut Silent).unwrap(), TrustOutcome::NoProjectFile);
+    assert_eq!(
+        trust_gate(&s, &w.project, None, true, &mut Silent).unwrap(),
+        TrustOutcome::NoProjectFile
+    );
 }
 
 // @spec POL-TRUST-008
@@ -270,7 +336,10 @@ impl ResolveHooks for RecordingHooks {
 fn project_provider(w: &World, approve: bool) -> Box<dyn PolicyProvider> {
     Box::new(ProjectFileProvider {
         store: store(w),
-        reviewer: Mutex::new(Box::new(Script { approve, ..Default::default() })),
+        reviewer: Mutex::new(Box::new(Script {
+            approve,
+            ..Default::default()
+        })),
     })
 }
 
@@ -282,18 +351,34 @@ fn seeding_and_canonicalization_happen_after_the_trust_gate() {
     let calls = Rc::new(RefCell::new(vec![]));
 
     // Refused review: no seeding.
-    let r = Resolver { providers: vec![Box::new(BuiltinProvider), project_provider(&w, false)] };
-    let mut hooks = RecordingHooks { calls: calls.clone(), create: None };
+    let r = Resolver {
+        providers: vec![Box::new(BuiltinProvider), project_provider(&w, false)],
+    };
+    let mut hooks = RecordingHooks {
+        calls: calls.clone(),
+        create: None,
+    };
     assert!(r.resolve(&w.ctx(), &mut hooks).is_err());
-    assert!(calls.borrow().is_empty(), "seed hook ran before the trust gate passed");
+    assert!(
+        calls.borrow().is_empty(),
+        "seed hook ran before the trust gate passed"
+    );
 
     // Approved: seeding runs with the applied presets, and grants see the seeded dir.
     let npm = w.home.join(".npm");
-    let r = Resolver { providers: vec![Box::new(BuiltinProvider), project_provider(&w, true)] };
-    let mut hooks = RecordingHooks { calls: calls.clone(), create: Some(npm.clone()) };
+    let r = Resolver {
+        providers: vec![Box::new(BuiltinProvider), project_provider(&w, true)],
+    };
+    let mut hooks = RecordingHooks {
+        calls: calls.clone(),
+        create: Some(npm.clone()),
+    };
     let p = r.resolve(&w.ctx(), &mut hooks).unwrap();
     assert_eq!(calls.borrow().as_slice(), [vec!["node".to_string()]]);
-    assert!(p.filesystem.write.iter().any(|g| g.path == npm), "seeded dir must not be skipped");
+    assert!(
+        p.filesystem.write.iter().any(|g| g.path == npm),
+        "seeded dir must not be skipped"
+    );
 }
 
 // @spec POL-TRUST-010
@@ -303,11 +388,34 @@ fn rollback_to_an_earlier_approved_version_needs_review() {
     let s = store(&w);
     w.write_project_file("[network]\nallow = [\"a.example\"]\n");
     let v1 = load(&w).unwrap();
-    trust_gate(&s, &w.project, Some(&v1), true, &mut Script { approve: true, ..Default::default() }).unwrap();
+    trust_gate(
+        &s,
+        &w.project,
+        Some(&v1),
+        true,
+        &mut Script {
+            approve: true,
+            ..Default::default()
+        },
+    )
+    .unwrap();
     w.write_project_file("[network]\nallow = [\"b.example\"]\n");
     let v2 = load(&w).unwrap();
-    trust_gate(&s, &w.project, Some(&v2), true, &mut Script { approve: true, ..Default::default() }).unwrap();
-    let mut r = Script { approve: false, ..Default::default() };
+    trust_gate(
+        &s,
+        &w.project,
+        Some(&v2),
+        true,
+        &mut Script {
+            approve: true,
+            ..Default::default()
+        },
+    )
+    .unwrap();
+    let mut r = Script {
+        approve: false,
+        ..Default::default()
+    };
     assert!(trust_gate(&s, &w.project, Some(&v1), true, &mut r).is_err());
     assert_eq!(r.seen.len(), 1, "v1 must be reviewed again");
 }
@@ -328,7 +436,11 @@ impl Persist {
             w.write_project_file(t);
             store.set(&w.project, t.as_bytes()).unwrap();
         }
-        Persist { w, store, events: vec![] }
+        Persist {
+            w,
+            store,
+            events: vec![],
+        }
     }
 
     fn add(&mut self, host: &str, hint: Option<&str>) -> Result<(), PersistError> {
@@ -355,9 +467,17 @@ fn writes_when_file_matches_trust_and_updates_entry() {
     let mut p = Persist::new(Some("[network]\nallow = [\"a.example\"]\n"));
     p.add("b.example", None).unwrap();
     let text = p.file();
-    assert!(text.contains("b.example") && text.contains("a.example"), "{text}");
-    assert_eq!(p.store.get(&p.w.project).unwrap().unwrap().sha256, sha(text.as_bytes()));
-    assert!(matches!(&p.events[..], [PersistEvent::Written { new_hash, .. }] if *new_hash == sha(text.as_bytes())));
+    assert!(
+        text.contains("b.example") && text.contains("a.example"),
+        "{text}"
+    );
+    assert_eq!(
+        p.store.get(&p.w.project).unwrap().unwrap().sha256,
+        sha(text.as_bytes())
+    );
+    assert!(
+        matches!(&p.events[..], [PersistEvent::Written { new_hash, .. }] if *new_hash == sha(text.as_bytes()))
+    );
 }
 
 // @spec POL-PERSIST-001
@@ -379,7 +499,10 @@ fn refuses_when_file_changed_since_trusted() {
         other => panic!("expected refusal, got {other:?}"),
     }
     assert!(!p.file().contains("b.example"), "file must not be modified");
-    assert!(matches!(&p.events[..], [PersistEvent::RefusedUntrustedChange { .. }]));
+    assert!(matches!(
+        &p.events[..],
+        [PersistEvent::RefusedUntrustedChange { .. }]
+    ));
 }
 
 // @spec POL-PERSIST-001, POL-PERSIST-002
@@ -387,7 +510,10 @@ fn refuses_when_file_changed_since_trusted() {
 fn refuses_when_file_absent_but_entry_exists() {
     let mut p = Persist::new(Some("[network]\nallow = [\"a.example\"]\n"));
     fs::remove_file(p.w.project.join("airlock.toml")).unwrap();
-    assert!(matches!(p.add("b.example", None), Err(PersistError::Refused(_))));
+    assert!(matches!(
+        p.add("b.example", None),
+        Err(PersistError::Refused(_))
+    ));
     assert!(!p.w.project.join("airlock.toml").exists());
 }
 
@@ -401,9 +527,17 @@ fn refuses_when_project_directory_replaced() {
     fs::create_dir(&p.w.project).unwrap();
     fs::write(p.w.project.join("airlock.toml"), "[network]\nallow = []\n").unwrap();
     let mut sink = |e: PersistEvent| p.events.push(e);
-    let mut writer =
-        PolicyWriter { project_root: p.w.project.clone(), project_id: id, store: &p.store, preset_hint: None, audit: &mut sink };
-    assert!(matches!(writer.add_network_allow("b.example"), Err(PersistError::ProjectMoved)));
+    let mut writer = PolicyWriter {
+        project_root: p.w.project.clone(),
+        project_id: id,
+        store: &p.store,
+        preset_hint: None,
+        audit: &mut sink,
+    };
+    assert!(matches!(
+        writer.add_network_allow("b.example"),
+        Err(PersistError::ProjectMoved)
+    ));
 }
 
 // @spec POL-PERSIST-003
@@ -412,8 +546,15 @@ fn written_file_is_0600_and_no_temp_files_remain() {
     let mut p = Persist::new(None);
     p.add("a.example", None).unwrap();
     assert_eq!(mode(&p.w.project.join("airlock.toml")), 0o600);
-    let names: Vec<_> = fs::read_dir(&p.w.project).unwrap().map(|e| e.unwrap().file_name()).collect();
-    assert_eq!(names.len(), 2, "only .git and airlock.toml expected: {names:?}");
+    let names: Vec<_> = fs::read_dir(&p.w.project)
+        .unwrap()
+        .map(|e| e.unwrap().file_name())
+        .collect();
+    assert_eq!(
+        names.len(),
+        2,
+        "only .git and airlock.toml expected: {names:?}"
+    );
 }
 
 // @spec POL-PERSIST-003
@@ -435,11 +576,19 @@ fn edits_preserve_comments_and_order() {
     let mut p = Persist::new(Some(original));
     p.add("b.example", None).unwrap();
     let text = p.file();
-    for keep in ["# team policy", "read = [\"/opt/x\"] # tools", "# hosts we need", "unknown = \"deny\""] {
+    for keep in [
+        "# team policy",
+        "read = [\"/opt/x\"] # tools",
+        "# hosts we need",
+        "unknown = \"deny\"",
+    ] {
         assert!(text.contains(keep), "lost {keep:?}:\n{text}");
     }
     assert!(text.find("[filesystem]").unwrap() < text.find("[network]").unwrap());
-    let expected = original.replace("allow = [\"a.example\"]", "allow = [\"a.example\", \"b.example\"]");
+    let expected = original.replace(
+        "allow = [\"a.example\"]",
+        "allow = [\"a.example\", \"b.example\"]",
+    );
     assert_eq!(text, expected);
 }
 
@@ -449,7 +598,10 @@ fn creating_file_records_the_preset_hint() {
     let mut p = Persist::new(None);
     p.add("a.example", Some("claude-code")).unwrap();
     let parsed: toml::Table = p.file().parse().unwrap();
-    assert_eq!(parsed["extends"].as_array().unwrap()[0].as_str(), Some("claude-code"));
+    assert_eq!(
+        parsed["extends"].as_array().unwrap()[0].as_str(),
+        Some("claude-code")
+    );
 
     // Editing an existing file doesn't add extends.
     let mut p = Persist::new(Some("[network]\nallow = []\n"));
@@ -470,7 +622,11 @@ impl Bundle {
         let w = World::new();
         let dir = w.home.join("corp");
         fs::create_dir(&dir).unwrap();
-        Bundle { w, kp: minisign::KeyPair::generate_unencrypted_keypair().unwrap(), dir }
+        Bundle {
+            w,
+            kp: minisign::KeyPair::generate_unencrypted_keypair().unwrap(),
+            dir,
+        }
     }
 
     fn path(&self) -> PathBuf {
@@ -479,7 +635,14 @@ impl Bundle {
 
     fn write(&self, toml: &str) {
         fs::write(self.path(), toml).unwrap();
-        let sig = minisign::sign(Some(&self.kp.pk), &self.kp.sk, Cursor::new(toml.as_bytes()), Some("t"), None).unwrap();
+        let sig = minisign::sign(
+            Some(&self.kp.pk),
+            &self.kp.sk,
+            Cursor::new(toml.as_bytes()),
+            Some("t"),
+            None,
+        )
+        .unwrap();
         fs::write(self.dir.join("bundle.toml.minisig"), sig.to_string()).unwrap();
     }
 
@@ -492,7 +655,9 @@ impl Bundle {
         }
     }
 
-    fn load(&self) -> Result<Vec<sandbox_core::policy::PolicyLayer>, sandbox_core::policy::PolicyError> {
+    fn load(
+        &self,
+    ) -> Result<Vec<sandbox_core::policy::PolicyLayer>, sandbox_core::policy::PolicyError> {
         self.provider().load(&self.w.ctx())
     }
 }
@@ -523,7 +688,11 @@ fn to_legacy(sig_text: &str) -> String {
     let mut lines: Vec<String> = sig_text.lines().map(String::from).collect();
     let b64 = base64::engine::general_purpose::STANDARD;
     let mut raw = b64.decode(&lines[1]).unwrap();
-    assert_eq!(&raw[..2], b"ED", "test assumes the minisign crate signs prehashed");
+    assert_eq!(
+        &raw[..2],
+        b"ED",
+        "test assumes the minisign crate signs prehashed"
+    );
     raw[1] = b'd';
     lines[1] = b64.encode(raw);
     lines.join("\n") + "\n"
@@ -546,11 +715,19 @@ fn missing_bundle_or_signature_or_tampering_aborts() {
     let b = Bundle::new();
     assert_eq!(b.load().unwrap_err().spec, "POL-MGD-003", "missing bundle");
     b.write("bundle_version = 1\n");
-    fs::write(b.path(), "bundle_version = 1\n[network]\nallow = [\"evil.example\"]\n").unwrap();
+    fs::write(
+        b.path(),
+        "bundle_version = 1\n[network]\nallow = [\"evil.example\"]\n",
+    )
+    .unwrap();
     assert_eq!(b.load().unwrap_err().spec, "POL-MGD-003", "tampered bundle");
     b.write("bundle_version = 1\n");
     fs::remove_file(b.dir.join("bundle.toml.minisig")).unwrap();
-    assert_eq!(b.load().unwrap_err().spec, "POL-MGD-003", "missing signature");
+    assert_eq!(
+        b.load().unwrap_err().spec,
+        "POL-MGD-003",
+        "missing signature"
+    );
 }
 
 // @spec POL-MGD-004
@@ -568,7 +745,11 @@ fn bundle_version_required_and_rollback_rejected() {
     b.write("bundle_version = 6\n");
     b.load().unwrap();
     b.write("bundle_version = 5\n");
-    assert_eq!(b.load().unwrap_err().spec, "POL-MGD-004", "highest accepted is now 6");
+    assert_eq!(
+        b.load().unwrap_err().spec,
+        "POL-MGD-004",
+        "highest accepted is now 6"
+    );
 }
 
 // @spec POL-MGD-004
@@ -578,7 +759,11 @@ fn rollback_state_is_per_public_key() {
     b.write("bundle_version = 9\n");
     b.load().unwrap();
     // A different key starts from no recorded version.
-    let b2 = Bundle { w: b.w, kp: minisign::KeyPair::generate_unencrypted_keypair().unwrap(), dir: b.dir };
+    let b2 = Bundle {
+        w: b.w,
+        kp: minisign::KeyPair::generate_unencrypted_keypair().unwrap(),
+        dir: b.dir,
+    };
     b2.write("bundle_version = 1\n");
     b2.load().unwrap();
 }
@@ -592,7 +777,11 @@ fn bundle_inside_project_tmp_or_write_grant_rejected() {
         let mut p = b.provider();
         p.path = dir.join("bundle.toml");
         fs::copy(b.path(), &p.path).ok();
-        assert_eq!(p.load(&b.w.ctx()).unwrap_err().spec, "POL-MGD-005", "{dir:?}");
+        assert_eq!(
+            p.load(&b.w.ctx()).unwrap_err().spec,
+            "POL-MGD-005",
+            "{dir:?}"
+        );
     }
     b.write("bundle_version = 1\n");
     let mut p = b.provider();
@@ -615,10 +804,17 @@ fn entries_are_independent_per_project_and_keyed_canonically() {
     assert_eq!(s.get(&other).unwrap().unwrap().snapshot, b"two");
     let link = w.home.join("repo-link");
     symlink(&w.project, &link).unwrap();
-    assert_eq!(s.get(&link).unwrap().unwrap().snapshot, b"one", "a symlinked path is the same project");
+    assert_eq!(
+        s.get(&link).unwrap().unwrap().snapshot,
+        b"one",
+        "a symlinked path is the same project"
+    );
     s.remove(&other).unwrap();
     assert!(s.get(&other).unwrap().is_none());
-    assert!(s.get(&w.project).unwrap().is_some(), "removing one entry leaves the other");
+    assert!(
+        s.get(&w.project).unwrap().is_some(),
+        "removing one entry leaves the other"
+    );
 }
 
 // @spec POL-TRUST-002
@@ -631,7 +827,9 @@ fn fifo_project_file_aborts_without_blocking() {
     let root = w.project.clone();
     let (tx, rx) = std::sync::mpsc::channel();
     std::thread::spawn(move || tx.send(ProjectFile::load(&root).map(|_| ())).unwrap());
-    let r = rx.recv_timeout(std::time::Duration::from_secs(2)).expect("loading a FIFO must not block");
+    let r = rx
+        .recv_timeout(std::time::Duration::from_secs(2))
+        .expect("loading a FIFO must not block");
     assert_eq!(r.unwrap_err().spec, "POL-TRUST-002");
 }
 
@@ -662,12 +860,35 @@ impl Reviewer for Swapper {
 fn approved_bytes_are_the_bytes_that_load_even_if_the_file_changes_during_review() {
     let w = World::new();
     w.write_project_file("[network]\nallow = [\"good.example\"]\n");
-    let provider = ProjectFileProvider { store: store(&w), reviewer: Mutex::new(Box::new(Swapper { path: w.project.join("airlock.toml") })) };
-    let r = Resolver { providers: vec![Box::new(BuiltinProvider), Box::new(provider)] };
-    let p = r.resolve(&w.ctx(), &mut sandbox_core::policy::resolve::NoHooks).unwrap();
-    assert!(p.network.allow.iter().any(|a| a.value.host == "good.example"));
-    assert!(!p.network.allow.iter().any(|a| a.value.host == "evil.example"), "loaded bytes differ from reviewed bytes");
-    assert_eq!(store(&w).get(&w.project).unwrap().unwrap().sha256, sha(b"[network]\nallow = [\"good.example\"]\n"));
+    let provider = ProjectFileProvider {
+        store: store(&w),
+        reviewer: Mutex::new(Box::new(Swapper {
+            path: w.project.join("airlock.toml"),
+        })),
+    };
+    let r = Resolver {
+        providers: vec![Box::new(BuiltinProvider), Box::new(provider)],
+    };
+    let p = r
+        .resolve(&w.ctx(), &mut sandbox_core::policy::resolve::NoHooks)
+        .unwrap();
+    assert!(
+        p.network
+            .allow
+            .iter()
+            .any(|a| a.value.host == "good.example")
+    );
+    assert!(
+        !p.network
+            .allow
+            .iter()
+            .any(|a| a.value.host == "evil.example"),
+        "loaded bytes differ from reviewed bytes"
+    );
+    assert_eq!(
+        store(&w).get(&w.project).unwrap().unwrap().sha256,
+        sha(b"[network]\nallow = [\"good.example\"]\n")
+    );
 }
 
 // @spec POL-TRUST-005
@@ -681,10 +902,20 @@ fn effective_grants_cover_every_kind_of_grant_and_hide_nothing() {
          [gating]\nprotected_refs = [\"refs/heads/prod\"]\n[guard]\nreview_paths = [\"tools/hooks/**\"]\n",
     );
     let f = load(&w).unwrap();
-    let mut r = Script { approve: true, ..Default::default() };
+    let mut r = Script {
+        approve: true,
+        ..Default::default()
+    };
     trust_gate(&store(&w), &w.project, Some(&f), true, &mut r).unwrap();
     let g = r.seen[0].effective_grants.join("\n");
-    for needle in ["node", "/opt/tools", "out", "a.example", "5173", "proj-gate"] {
+    for needle in [
+        "node",
+        "/opt/tools",
+        "out",
+        "a.example",
+        "5173",
+        "proj-gate",
+    ] {
         assert!(g.contains(needle), "effective grants omit {needle}:\n{g}");
     }
 }
@@ -694,14 +925,26 @@ fn effective_grants_cover_every_kind_of_grant_and_hide_nothing() {
 fn diff_shows_removed_and_added_lines() {
     let w = World::new();
     let s = store(&w);
-    s.set(&w.project, b"[network]\nallow = [\"old.example\"]\n").unwrap();
+    s.set(&w.project, b"[network]\nallow = [\"old.example\"]\n")
+        .unwrap();
     w.write_project_file("[network]\nallow = [\"new.example\"]\n");
     let f = load(&w).unwrap();
-    let mut r = Script { approve: false, ..Default::default() };
+    let mut r = Script {
+        approve: false,
+        ..Default::default()
+    };
     let _ = trust_gate(&s, &w.project, Some(&f), true, &mut r);
     let d = &r.seen[0].display;
-    assert!(d.lines().any(|l| l.starts_with('-') && l.contains("old.example")), "{d}");
-    assert!(d.lines().any(|l| l.starts_with('+') && l.contains("new.example")), "{d}");
+    assert!(
+        d.lines()
+            .any(|l| l.starts_with('-') && l.contains("old.example")),
+        "{d}"
+    );
+    assert!(
+        d.lines()
+            .any(|l| l.starts_with('+') && l.contains("new.example")),
+        "{d}"
+    );
 }
 
 // @spec POL-TRUST-006
@@ -711,14 +954,18 @@ fn escape_classes_exhaustively() {
     let e = escape_for_review("a\tb\nc");
     assert_eq!((e.text.as_str(), e.flagged), ("a\tb\nc", 0));
     for c in [
-        '\u{0}', '\u{1b}', '\r', '\u{7f}', '\u{85}', '\u{9b}', '\u{200b}', '\u{200c}', '\u{200d}', '\u{2060}', '\u{feff}',
-        '\u{202a}', '\u{202b}', '\u{202c}', '\u{202d}', '\u{202e}', '\u{2066}', '\u{2067}', '\u{2068}', '\u{2069}',
-        '\u{200e}', '\u{200f}', 'é', 'а', '😀',
+        '\u{0}', '\u{1b}', '\r', '\u{7f}', '\u{85}', '\u{9b}', '\u{200b}', '\u{200c}', '\u{200d}',
+        '\u{2060}', '\u{feff}', '\u{202a}', '\u{202b}', '\u{202c}', '\u{202d}', '\u{202e}',
+        '\u{2066}', '\u{2067}', '\u{2068}', '\u{2069}', '\u{200e}', '\u{200f}', 'é', 'а', '😀',
     ] {
         let e = escape_for_review(&format!("x{c}y"));
         assert_eq!(e.flagged, 1, "{c:?} not flagged: {}", e.text);
         assert!(!e.text.contains(c), "{c:?} shown raw");
-        assert!(e.text.is_ascii(), "escaped text must be pure ASCII: {}", e.text);
+        assert!(
+            e.text.is_ascii(),
+            "escaped text must be pure ASCII: {}",
+            e.text
+        );
     }
     // A Cyrillic 'а' in a domain is visibly different from Latin 'a'.
     assert_ne!(escape_for_review("gаthub.com").text, "gathub.com");
@@ -734,7 +981,10 @@ fn non_interactive_changed_file_aborts_too() {
     let f = load(&w).unwrap();
     let e = trust_gate(&s, &w.project, Some(&f), false, &mut Silent).unwrap_err();
     assert_eq!(e.spec, "POL-TRUST-008");
-    assert_eq!(s.get(&w.project).unwrap().unwrap().snapshot, b"[network]\nallow = []\n");
+    assert_eq!(
+        s.get(&w.project).unwrap().unwrap().snapshot,
+        b"[network]\nallow = []\n"
+    );
 }
 
 // @spec POL-PERSIST-001
@@ -746,7 +996,12 @@ fn persist_does_not_duplicate_an_existing_host_and_keeps_ports() {
     assert_eq!(t["network"]["allow"].as_array().unwrap().len(), 1);
     p.add("b.example:8443", None).unwrap();
     let t: toml::Table = p.file().parse().unwrap();
-    let hosts: Vec<&str> = t["network"]["allow"].as_array().unwrap().iter().map(|v| v.as_str().unwrap()).collect();
+    let hosts: Vec<&str> = t["network"]["allow"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|v| v.as_str().unwrap())
+        .collect();
     assert_eq!(hosts, ["a.example", "b.example:8443"]);
 }
 
@@ -757,7 +1012,10 @@ fn persist_creates_network_table_when_missing_and_preserves_rest() {
     let mut p = Persist::new(Some(original));
     p.add("a.example", None).unwrap();
     let text = p.file();
-    assert!(text.starts_with(original), "existing content must be untouched:\n{text}");
+    assert!(
+        text.starts_with(original),
+        "existing content must be untouched:\n{text}"
+    );
     let t: toml::Table = text.parse().unwrap();
     assert_eq!(t["network"]["allow"][0].as_str(), Some("a.example"));
 }
@@ -790,7 +1048,10 @@ fn trust_snapshot_equals_written_bytes_and_event_names_entry() {
     }
     // The next session loads the file without review.
     let f = load(&p.w).unwrap();
-    assert_eq!(trust_gate(&p.store, &p.w.project, Some(&f), false, &mut Silent).unwrap(), TrustOutcome::AlreadyTrusted);
+    assert_eq!(
+        trust_gate(&p.store, &p.w.project, Some(&f), false, &mut Silent).unwrap(),
+        TrustOutcome::AlreadyTrusted
+    );
 }
 
 // @spec POL-PERSIST-002
@@ -800,8 +1061,14 @@ fn refusal_event_names_file_and_writes_nothing() {
     p.w.write_project_file("[network]\nallow = [\"x.example\"]\n");
     let before = p.store.get(&p.w.project).unwrap();
     let _ = p.add("b.example", None);
-    assert_eq!(p.store.get(&p.w.project).unwrap(), before, "trust entry must not change");
-    assert!(matches!(&p.events[..], [PersistEvent::RefusedUntrustedChange { file }] if *file == p.w.project.join("airlock.toml")));
+    assert_eq!(
+        p.store.get(&p.w.project).unwrap(),
+        before,
+        "trust entry must not change"
+    );
+    assert!(
+        matches!(&p.events[..], [PersistEvent::RefusedUntrustedChange { file }] if *file == p.w.project.join("airlock.toml"))
+    );
 }
 
 // @spec POL-PERSIST-003
@@ -810,7 +1077,13 @@ fn write_new_follows_the_same_procedure() {
     let mut p = Persist::new(None);
     let id = dir_id(&p.w.project).unwrap();
     let mut sink = |e: PersistEvent| p.events.push(e);
-    let mut writer = PolicyWriter { project_root: p.w.project.clone(), project_id: id, store: &p.store, preset_hint: None, audit: &mut sink };
+    let mut writer = PolicyWriter {
+        project_root: p.w.project.clone(),
+        project_id: id,
+        store: &p.store,
+        preset_hint: None,
+        audit: &mut sink,
+    };
     writer.write_new("extends = [\"rust\"]\n").unwrap();
     assert_eq!(p.file(), "extends = [\"rust\"]\n");
     assert_eq!(mode(&p.w.project.join("airlock.toml")), 0o600);
@@ -830,7 +1103,11 @@ fn garbage_or_comment_tampered_signature_rejected() {
     let tampered_comment = lines[2].replace("trusted comment: t", "trusted comment: evil");
     lines[2] = &tampered_comment;
     fs::write(&sig_path, lines.join("\n") + "\n").unwrap();
-    assert_eq!(b.load().unwrap_err().spec, "POL-MGD-003", "trusted comment is covered by the global signature");
+    assert_eq!(
+        b.load().unwrap_err().spec,
+        "POL-MGD-003",
+        "trusted comment is covered by the global signature"
+    );
 }
 
 // @spec POL-MGD-004
@@ -841,7 +1118,11 @@ fn failed_loads_never_advance_the_recorded_version() {
     b.load().unwrap();
     // Version 10 with a bad signature.
     b.write("bundle_version = 10\n");
-    fs::write(b.path(), "bundle_version = 10\n[network]\nallow = [\"x.example\"]\n").unwrap();
+    fs::write(
+        b.path(),
+        "bundle_version = 10\n[network]\nallow = [\"x.example\"]\n",
+    )
+    .unwrap();
     assert!(b.load().is_err());
     // Version 9, validly signed but invalid content.
     b.write("bundle_version = 9\nbogus = 1\n");
@@ -902,7 +1183,10 @@ fn concurrent_sessions_never_see_a_partial_trust_entry() {
             s.spawn(move || {
                 let st = TrustStore::open(&dir).unwrap();
                 for n in 0..60 {
-                    let body = format!("# writer {i} round {n}\n{}", "x".repeat((n * 997 + i * 131) % 20_000));
+                    let body = format!(
+                        "# writer {i} round {n}\n{}",
+                        "x".repeat((n * 997 + i * 131) % 20_000)
+                    );
                     st.set(&shared, body.as_bytes()).unwrap();
                     st.set(own, body.as_bytes()).unwrap();
                 }
@@ -925,13 +1209,19 @@ fn concurrent_sessions_never_see_a_partial_trust_entry() {
     });
     let st = store(&w);
     for p in projects.iter().chain([&w.project]) {
-        let e = st.get(p).unwrap().expect("entry survives concurrent writers");
+        let e = st
+            .get(p)
+            .unwrap()
+            .expect("entry survives concurrent writers");
         assert_eq!(e.sha256, sha(&e.snapshot));
     }
     // Only entries remain in the store: no leftover temp files.
     for f in fs::read_dir(w.loc.state_dir.join("trust")).unwrap() {
         let n = f.unwrap().file_name().into_string().unwrap();
-        assert!(!n.contains("tmp") && !n.starts_with('.'), "leftover temp file {n}");
+        assert!(
+            !n.contains("tmp") && !n.starts_with('.'),
+            "leftover temp file {n}"
+        );
     }
 }
 
@@ -943,12 +1233,24 @@ fn persist_into_inline_network_table() {
     p.add("b.example", None).unwrap();
     let text = p.file();
     assert!(text.starts_with("# team policy\n"), "{text}");
-    assert!(text.contains("[filesystem]\nread = [\"/opt/x\"]\n"), "rest of file untouched:\n{text}");
+    assert!(
+        text.contains("[filesystem]\nread = [\"/opt/x\"]\n"),
+        "rest of file untouched:\n{text}"
+    );
     let t: toml::Table = text.parse().unwrap();
-    let hosts: Vec<&str> = t["network"]["allow"].as_array().unwrap().iter().map(|v| v.as_str().unwrap()).collect();
+    let hosts: Vec<&str> = t["network"]["allow"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|v| v.as_str().unwrap())
+        .collect();
     assert_eq!(hosts, ["a.example", "b.example"]);
     assert_eq!(t["network"]["unknown"].as_str(), Some("deny"));
-    assert_eq!(text.matches("network").count(), 1, "no second [network] table added:\n{text}");
+    assert_eq!(
+        text.matches("network").count(),
+        1,
+        "no second [network] table added:\n{text}"
+    );
 }
 
 // @spec POL-PERSIST-004
@@ -959,9 +1261,18 @@ fn persist_keeps_crlf_line_endings() {
     p.add("b.example", None).unwrap();
     let text = p.file();
     assert!(text.contains("b.example"));
-    assert!(!text.replace("\r\n", "").contains('\n'), "LF without CR introduced:\n{text:?}");
-    assert!(text.starts_with("# windows-edited\r\n[network]\r\n"), "{text:?}");
-    assert!(text.ends_with("[filesystem]\r\nread = [\"/opt/x\"]\r\n"), "{text:?}");
+    assert!(
+        !text.replace("\r\n", "").contains('\n'),
+        "LF without CR introduced:\n{text:?}"
+    );
+    assert!(
+        text.starts_with("# windows-edited\r\n[network]\r\n"),
+        "{text:?}"
+    );
+    assert!(
+        text.ends_with("[filesystem]\r\nread = [\"/opt/x\"]\r\n"),
+        "{text:?}"
+    );
 }
 
 // @spec POL-PERSIST-004
@@ -972,11 +1283,18 @@ fn persist_creating_network_table_in_crlf_file_uses_crlf() {
     p.add("a.example", None).unwrap();
     let text = p.file();
     assert!(text.starts_with(original), "{text:?}");
-    assert!(!text.replace("\r\n", "").contains('\n'), "LF-only line added: {text:?}");
+    assert!(
+        !text.replace("\r\n", "").contains('\n'),
+        "LF-only line added: {text:?}"
+    );
 }
 
 fn sig_lines(b: &Bundle) -> Vec<String> {
-    fs::read_to_string(b.dir.join("bundle.toml.minisig")).unwrap().lines().map(String::from).collect()
+    fs::read_to_string(b.dir.join("bundle.toml.minisig"))
+        .unwrap()
+        .lines()
+        .map(String::from)
+        .collect()
 }
 
 // @spec POL-MGD-003
@@ -990,13 +1308,23 @@ fn single_bit_flips_anywhere_in_the_signature_are_rejected() {
     assert_eq!(raw.len(), 74, "alg(2) + key id(8) + signature(64)");
     // Key id flipped: must not verify (and must not be treated as another key silently).
     // Signature bytes flipped at the start, middle and end.
-    for (pos, what) in [(2, "key id"), (9, "key id end"), (10, "sig start"), (42, "sig middle"), (73, "sig end")] {
+    for (pos, what) in [
+        (2, "key id"),
+        (9, "key id end"),
+        (10, "sig start"),
+        (42, "sig middle"),
+        (73, "sig end"),
+    ] {
         let mut r = raw.clone();
         r[pos] ^= 0x01;
         let mut lines = good.clone();
         lines[1] = b64.encode(&r);
         fs::write(b.dir.join("bundle.toml.minisig"), lines.join("\n") + "\n").unwrap();
-        assert_eq!(b.load().unwrap_err().spec, "POL-MGD-003", "{what} bit flip accepted");
+        assert_eq!(
+            b.load().unwrap_err().spec,
+            "POL-MGD-003",
+            "{what} bit flip accepted"
+        );
     }
     // The global signature (line 4) flipped.
     let mut g = b64.decode(&good[3]).unwrap();
@@ -1004,7 +1332,11 @@ fn single_bit_flips_anywhere_in_the_signature_are_rejected() {
     let mut lines = good.clone();
     lines[3] = b64.encode(&g);
     fs::write(b.dir.join("bundle.toml.minisig"), lines.join("\n") + "\n").unwrap();
-    assert_eq!(b.load().unwrap_err().spec, "POL-MGD-003", "global signature bit flip accepted");
+    assert_eq!(
+        b.load().unwrap_err().spec,
+        "POL-MGD-003",
+        "global signature bit flip accepted"
+    );
     // Restoring the original makes it load again: the failures were the flips.
     fs::write(b.dir.join("bundle.toml.minisig"), good.join("\n") + "\n").unwrap();
     b.load().unwrap();
@@ -1023,8 +1355,14 @@ fn truncated_or_malformed_signature_files_are_rejected() {
         ("2 lines", good[..2].join("\n") + "\n"),
         ("3 lines", good[..3].join("\n") + "\n"),
         ("empty", String::new()),
-        ("short signature blob", format!("{}\n{short}\n{}\n{}\n", good[0], good[2], good[3])),
-        ("non-base64 global sig", format!("{}\n{}\n{}\n!!!!\n", good[0], good[1], good[2])),
+        (
+            "short signature blob",
+            format!("{}\n{short}\n{}\n{}\n", good[0], good[2], good[3]),
+        ),
+        (
+            "non-base64 global sig",
+            format!("{}\n{}\n{}\n!!!!\n", good[0], good[1], good[2]),
+        ),
     ] {
         fs::write(b.dir.join("bundle.toml.minisig"), text).unwrap();
         assert_eq!(b.load().unwrap_err().spec, "POL-MGD-003", "{what} accepted");

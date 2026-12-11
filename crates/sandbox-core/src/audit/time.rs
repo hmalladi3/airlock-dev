@@ -77,7 +77,13 @@ pub fn parse(text: &str) -> Option<SystemTime> {
         return None;
     }
     let sec = digits(&b[17..], 2)?;
-    if !(1..=12).contains(&month) || day == 0 || day > days_in_month(year, month) || hour > 23 || min > 59 || sec > 59 {
+    if !(1..=12).contains(&month)
+        || day == 0
+        || day > days_in_month(year, month)
+        || hour > 23
+        || min > 59
+        || sec > 59
+    {
         return None;
     }
     let mut i = 19;
@@ -107,14 +113,16 @@ pub fn parse(text: &str) -> Option<SystemTime> {
         }
         _ => return None,
     };
-    let secs = days_from_civil(year, month, day) * 86_400 + (hour * 3600 + min * 60 + sec) as i64 - offset;
+    let secs =
+        days_from_civil(year, month, day) * 86_400 + (hour * 3600 + min * 60 + sec) as i64 - offset;
     if secs < 0 {
         return None;
     }
     Some(UNIX_EPOCH + Duration::new(secs as u64, nanos))
 }
 
-static START: std::sync::LazyLock<std::time::Instant> = std::sync::LazyLock::new(std::time::Instant::now);
+static START: std::sync::LazyLock<std::time::Instant> =
+    std::sync::LazyLock::new(std::time::Instant::now);
 
 /// Monotonic nanoseconds since the process's audit clock started: the `ev_ns` of events
 /// recorded from proxy and resolver threads.
@@ -130,7 +138,10 @@ mod tests {
         let t = UNIX_EPOCH + Duration::new(1_700_000_000, 7);
         assert_eq!(format(t), "2023-11-14T22:13:20.000000007Z");
         assert_eq!(parse(&format(t)), Some(t));
-        assert_eq!(parse("2000-02-29T00:00:00Z").map(format).as_deref(), Some("2000-02-29T00:00:00.000000000Z"));
+        assert_eq!(
+            parse("2000-02-29T00:00:00Z").map(format).as_deref(),
+            Some("2000-02-29T00:00:00.000000000Z")
+        );
         assert!(parse("1900-02-29T00:00:00Z").is_none());
     }
 }

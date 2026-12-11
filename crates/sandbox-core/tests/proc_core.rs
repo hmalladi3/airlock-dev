@@ -41,7 +41,8 @@ unsafe impl std::alloc::GlobalAlloc for ChildAllocGuard {
 }
 
 fn check_child_alloc() {
-    if ARMED.load(Ordering::Relaxed) && unsafe { libc::getpid() } != PARENT.load(Ordering::Relaxed) {
+    if ARMED.load(Ordering::Relaxed) && unsafe { libc::getpid() } != PARENT.load(Ordering::Relaxed)
+    {
         unsafe {
             let m = b"child allocated before exec\n";
             libc::write(2, m.as_ptr().cast(), m.len());
@@ -76,7 +77,10 @@ fn probe_cmd(script: &str, out: &Path) -> Command {
     Command {
         program: argv[0].clone(),
         argv,
-        env: vec![c("AIRLOCK_PROBE=1"), c(format!("AIRLOCK_PROBE_OUT={}", out.display()))],
+        env: vec![
+            c("AIRLOCK_PROBE=1"),
+            c(format!("AIRLOCK_PROBE_OUT={}", out.display())),
+        ],
         cwd: None,
     }
 }
@@ -88,7 +92,10 @@ fn wait(pid: Pid) -> i32 {
         if r == pid {
             return st;
         }
-        assert!(r >= 0 || std::io::Error::last_os_error().raw_os_error() == Some(libc::EINTR), "waitpid failed");
+        assert!(
+            r >= 0 || std::io::Error::last_os_error().raw_os_error() == Some(libc::EINTR),
+            "waitpid failed"
+        );
     }
 }
 
@@ -99,7 +106,12 @@ fn exited(st: i32) -> Option<i32> {
 /// Spawn a probe with no sandbox and wait for it.
 fn run(script: &str) -> (i32, Vec<String>) {
     let o = out();
-    let s = spawn(&probe_cmd(script, &o.path), SpawnOptions::default(), &mut NoSandbox).expect("spawn");
+    let s = spawn(
+        &probe_cmd(script, &o.path),
+        SpawnOptions::default(),
+        &mut NoSandbox,
+    )
+    .expect("spawn");
     let st = wait(s.pid);
     (st, read_results(&o.path))
 }
@@ -115,7 +127,9 @@ fn in_fork(f: impl FnOnce() -> i32) -> i32 {
 }
 
 fn ok_value(line: &str) -> &str {
-    line.strip_prefix("ok ").or(line.strip_prefix("ok")).unwrap_or_else(|| panic!("not ok: {line}"))
+    line.strip_prefix("ok ")
+        .or(line.strip_prefix("ok"))
+        .unwrap_or_else(|| panic!("not ok: {line}"))
 }
 
 fn pipe() -> (OwnedFd, OwnedFd) {
@@ -142,7 +156,11 @@ fn read_for(fd: RawFd, wait: Duration) -> Vec<u8> {
         if left.is_zero() {
             return v;
         }
-        let mut p = libc::pollfd { fd, events: libc::POLLIN, revents: 0 };
+        let mut p = libc::pollfd {
+            fd,
+            events: libc::POLLIN,
+            revents: 0,
+        };
         if unsafe { libc::poll(&mut p, 1, left.as_millis().max(1) as i32) } <= 0 {
             continue;
         }
@@ -167,11 +185,19 @@ struct DevTerm {
 
 fn dev_term() -> DevTerm {
     let p = open_pty(None).expect("open_pty");
-    DevTerm { master: p.master, slave: p.slave }
+    DevTerm {
+        master: p.master,
+        slave: p.slave,
+    }
 }
 
 fn set_winsize(fd: RawFd, rows: u16, cols: u16) {
-    let ws = libc::winsize { ws_row: rows, ws_col: cols, ws_xpixel: 0, ws_ypixel: 0 };
+    let ws = libc::winsize {
+        ws_row: rows,
+        ws_col: cols,
+        ws_xpixel: 0,
+        ws_ypixel: 0,
+    };
     assert_eq!(unsafe { libc::ioctl(fd, libc::TIOCSWINSZ, &ws) }, 0);
 }
 
@@ -293,7 +319,11 @@ impl ShutdownHooks for Hooks {
 }
 
 fn cfg(grace_ms: u64) -> ShutdownConfig {
-    ShutdownConfig { grace: Duration::from_millis(grace_ms), max_rounds: 50, poll: Duration::from_millis(5) }
+    ShutdownConfig {
+        grace: Duration::from_millis(grace_ms),
+        max_rounds: 50,
+        poll: Duration::from_millis(5),
+    }
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -306,7 +336,9 @@ fn spawn_001_signals_blocked_before_threads_and_inherited() {
         let t = std::thread::spawn(|| {
             let mut set: libc::sigset_t = unsafe { std::mem::zeroed() };
             unsafe { libc::pthread_sigmask(libc::SIG_BLOCK, std::ptr::null(), &mut set) };
-            SUPERVISOR_SIGNALS.iter().all(|s| unsafe { libc::sigismember(&set, *s) } == 1)
+            SUPERVISOR_SIGNALS
+                .iter()
+                .all(|s| unsafe { libc::sigismember(&set, *s) } == 1)
         });
         if !t.join().unwrap() {
             return 1;
@@ -334,7 +366,10 @@ fn spawn_002_refuses_off_main_thread() {
     let cmd = probe_cmd("print hi", &o.path);
     let r = std::thread::spawn(move || {
         assert!(!on_main_thread());
-        matches!(spawn(&cmd, SpawnOptions::default(), &mut NoSandbox), Err(SpawnError::NotMainThread))
+        matches!(
+            spawn(&cmd, SpawnOptions::default(), &mut NoSandbox),
+            Err(SpawnError::NotMainThread)
+        )
     })
     .join()
     .unwrap();
@@ -374,7 +409,11 @@ fn spawn_003_child_does_not_allocate_before_exec() {
         spawn(&cmd, SpawnOptions::default(), &mut NoSandbox)
     };
     let st = wait(r.expect("spawn").pid);
-    assert_eq!(exited(st), Some(0), "the child aborted: it allocated between fork and exec (status {st})");
+    assert_eq!(
+        exited(st),
+        Some(0),
+        "the child aborted: it allocated between fork and exec (status {st})"
+    );
     assert_eq!(read_results(&o.path), vec!["ok exec-ok"]);
 }
 
@@ -393,8 +432,10 @@ fn spawn_004_child_gets_empty_mask_and_default_dispositions() {
         // The probe is a Rust program: before main the runtime ignores SIGPIPE and installs
         // stack-overflow handlers for SIGSEGV and SIGBUS.
         let runtime = [libc::SIGPIPE, libc::SIGSEGV, libc::SIGBUS].map(|s| s.to_string());
-        let ign: Vec<&str> =
-            ok_value(&lines[1]).split(',').filter(|s| !s.is_empty() && !runtime.iter().any(|r| r == s)).collect();
+        let ign: Vec<&str> = ok_value(&lines[1])
+            .split(',')
+            .filter(|s| !s.is_empty() && !runtime.iter().any(|r| r == s))
+            .collect();
         if !ok_value(&lines[0]).is_empty() {
             eprintln!("blocked in agent: {}", lines[0]);
             return 1;
@@ -412,7 +453,10 @@ fn spawn_004_child_gets_empty_mask_and_default_dispositions() {
 fn spawn_005_child_is_session_leader() {
     let (st, lines) = run("ids");
     assert_eq!(exited(st), Some(0));
-    let ids: Vec<i32> = ok_value(&lines[0]).split(',').map(|x| x.parse().unwrap()).collect();
+    let ids: Vec<i32> = ok_value(&lines[0])
+        .split(',')
+        .map(|x| x.parse().unwrap())
+        .collect();
     assert_eq!(ids[0], ids[2], "pgid == pid");
     assert_eq!(ids[0], ids[3], "sid == pid");
 }
@@ -423,14 +467,19 @@ fn spawn_005_pty_slave_is_controlling_terminal_and_stdio() {
     let o = out();
     let s = spawn(
         &probe_cmd("tty; ids", &o.path),
-        SpawnOptions { pty_slave: Some(pty.slave) },
+        SpawnOptions {
+            pty_slave: Some(pty.slave),
+        },
         &mut NoSandbox,
     )
     .unwrap();
     let _drain = read_for(pty.master.as_raw_fd(), Duration::from_millis(300));
     assert_eq!(exited(wait(s.pid)), Some(0));
     let lines = read_results(&o.path);
-    assert_eq!(lines[0], "ok 1,1,1,1", "stdin/stdout/stderr on the pty, agent in its foreground group");
+    assert_eq!(
+        lines[0], "ok 1,1,1,1",
+        "stdin/stdout/stderr on the pty, agent in its foreground group"
+    );
 }
 
 // @spec PROC-SPAWN-006
@@ -442,7 +491,11 @@ fn spawn_006_inherited_descriptors_are_closed() {
     }
     let (st, lines) = run("fds");
     assert_eq!(exited(st), Some(0));
-    assert_eq!(ok_value(&lines[0]), "0,1,2", "only stdio may survive into the agent");
+    assert_eq!(
+        ok_value(&lines[0]),
+        "0,1,2",
+        "only stdio may survive into the agent"
+    );
 }
 
 // @spec PROC-SPAWN-007
@@ -457,7 +510,12 @@ fn spawn_007_linux_pdeathsig_kills_agent_with_supervisor() {
         let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             drop(r);
             let o = out();
-            let s = spawn(&probe_cmd("sleep 5000", &o.path), SpawnOptions::default(), &mut NoSandbox).unwrap();
+            let s = spawn(
+                &probe_cmd("sleep 5000", &o.path),
+                SpawnOptions::default(),
+                &mut NoSandbox,
+            )
+            .unwrap();
             write_all(w.as_raw_fd(), &s.pid.to_ne_bytes());
             std::mem::forget(o);
         }));
@@ -465,7 +523,10 @@ fn spawn_007_linux_pdeathsig_kills_agent_with_supervisor() {
     }
     drop(w);
     let mut b = [0u8; 4];
-    assert_eq!(unsafe { libc::read(r.as_raw_fd(), b.as_mut_ptr().cast(), 4) }, 4);
+    assert_eq!(
+        unsafe { libc::read(r.as_raw_fd(), b.as_mut_ptr().cast(), 4) },
+        4
+    );
     let agent = i32::from_ne_bytes(b);
     wait(sup);
     let end = Instant::now() + Duration::from_secs(3);
@@ -490,25 +551,53 @@ fn spawn_008_exec_waits_for_readiness() {
     let d = tempfile::tempdir().unwrap();
     let marker = d.path().join("ready");
     let o = out();
-    let mut sb = Recorder { marker: marker.clone(), delay: Duration::from_millis(150) };
-    let s = spawn(&probe_cmd(&format!("read {}", marker.display()), &o.path), SpawnOptions::default(), &mut sb).unwrap();
+    let mut sb = Recorder {
+        marker: marker.clone(),
+        delay: Duration::from_millis(150),
+    };
+    let s = spawn(
+        &probe_cmd(&format!("read {}", marker.display()), &o.path),
+        SpawnOptions::default(),
+        &mut sb,
+    )
+    .unwrap();
     assert_eq!(exited(wait(s.pid)), Some(0));
-    assert_eq!(read_results(&o.path), vec!["ok"], "the agent ran before the supervisor was ready");
+    assert_eq!(
+        read_results(&o.path),
+        vec!["ok"],
+        "the agent ran before the supervisor was ready"
+    );
 }
 
 // @spec PROC-SPAWN-008
 fn spawn_008_exec_failure_reported_over_handshake() {
-    let cmd = Command { program: c("/nonexistent/agent"), argv: vec![c("agent")], env: vec![], cwd: None };
+    let cmd = Command {
+        program: c("/nonexistent/agent"),
+        argv: vec![c("agent")],
+        env: vec![],
+        cwd: None,
+    };
     match spawn(&cmd, SpawnOptions::default(), &mut NoSandbox) {
-        Err(SpawnError::Child { stage: ChildStage::Exec, errno }) => assert_eq!(errno, libc::ENOENT),
+        Err(SpawnError::Child {
+            stage: ChildStage::Exec,
+            errno,
+        }) => assert_eq!(errno, libc::ENOENT),
         other => panic!("expected an exec failure, got {other:?}"),
     }
     let d = tempfile::tempdir().unwrap();
     let f = d.path().join("plain");
     std::fs::write(&f, b"not a program").unwrap();
-    let cmd = Command { program: c(f.as_os_str().as_bytes()), argv: vec![c("plain")], env: vec![], cwd: None };
+    let cmd = Command {
+        program: c(f.as_os_str().as_bytes()),
+        argv: vec![c("plain")],
+        env: vec![],
+        cwd: None,
+    };
     match spawn(&cmd, SpawnOptions::default(), &mut NoSandbox) {
-        Err(SpawnError::Child { stage: ChildStage::Exec, errno }) => assert_eq!(errno, libc::EACCES),
+        Err(SpawnError::Child {
+            stage: ChildStage::Exec,
+            errno,
+        }) => assert_eq!(errno, libc::EACCES),
         other => panic!("expected EACCES, got {other:?}"),
     }
 }
@@ -527,39 +616,106 @@ impl ChildSandbox for FailingSandbox {
 // @spec PROC-SPAWN-008
 fn spawn_008_sandbox_failure_reported() {
     let o = out();
-    match spawn(&probe_cmd("print never", &o.path), SpawnOptions::default(), &mut FailingSandbox) {
-        Err(SpawnError::Child { stage: ChildStage::Sandbox, errno }) => assert_eq!(errno, libc::EPERM),
+    match spawn(
+        &probe_cmd("print never", &o.path),
+        SpawnOptions::default(),
+        &mut FailingSandbox,
+    ) {
+        Err(SpawnError::Child {
+            stage: ChildStage::Sandbox,
+            errno,
+        }) => assert_eq!(errno, libc::EPERM),
         other => panic!("expected a sandbox failure, got {other:?}"),
     }
-    assert!(read_results(&o.path).is_empty(), "the agent must not run when the sandbox failed");
+    assert!(
+        read_results(&o.path).is_empty(),
+        "the agent must not run when the sandbox failed"
+    );
 }
 
 fn osv(v: &[(&str, &str)]) -> Vec<(OsString, OsString)> {
-    v.iter().map(|(k, v)| (OsString::from(k), OsString::from(v))).collect()
+    v.iter()
+        .map(|(k, v)| (OsString::from(k), OsString::from(v)))
+        .collect()
 }
 
 // @spec PROC-SPAWN-009
 fn spawn_009_agent_environment_composition() {
-    let inherited = osv(&[("PATH", "/usr/bin"), ("HOME", "/h"), ("GITHUB_TOKEN", "ghp_x"), ("TMPDIR", "/tmp/old"), ("LANG", "C")]);
+    let inherited = osv(&[
+        ("PATH", "/usr/bin"),
+        ("HOME", "/h"),
+        ("GITHUB_TOKEN", "ghp_x"),
+        ("TMPDIR", "/tmp/old"),
+        ("LANG", "C"),
+    ]);
     let strip = |k: &OsStr| k == "GITHUB_TOKEN";
     let contrib = vec![
-        (EnvSource::Cli, "AIRLOCK_SESSION".to_string(), "01J".to_string()),
-        (EnvSource::Proxy, "HTTPS_PROXY".to_string(), "http://u:t@127.0.0.1:1".to_string()),
-        (EnvSource::Credentials, "GITHUB_TOKEN".to_string(), "airlock-ph-1".to_string()),
-        (EnvSource::Platform, "TMPDIR".to_string(), "/s/tmp".to_string()),
+        (
+            EnvSource::Cli,
+            "AIRLOCK_SESSION".to_string(),
+            "01J".to_string(),
+        ),
+        (
+            EnvSource::Proxy,
+            "HTTPS_PROXY".to_string(),
+            "http://u:t@127.0.0.1:1".to_string(),
+        ),
+        (
+            EnvSource::Credentials,
+            "GITHUB_TOKEN".to_string(),
+            "airlock-ph-1".to_string(),
+        ),
+        (
+            EnvSource::Platform,
+            "TMPDIR".to_string(),
+            "/s/tmp".to_string(),
+        ),
     ];
     let env = build_agent_env(&inherited, &strip, &contrib);
-    let get = |k: &str| env.iter().find(|(n, _)| n == k).map(|(_, v)| v.to_str().unwrap().to_string());
+    let get = |k: &str| {
+        env.iter()
+            .find(|(n, _)| n == k)
+            .map(|(_, v)| v.to_str().unwrap().to_string())
+    };
     assert_eq!(get("PATH").as_deref(), Some("/usr/bin"));
-    assert_eq!(get("GITHUB_TOKEN").as_deref(), Some("airlock-ph-1"), "stripped, then the broker's placeholder");
-    assert_eq!(get("TMPDIR").as_deref(), Some("/s/tmp"), "the platform contribution overrides the inherited value");
-    assert_eq!(get("HTTPS_PROXY").as_deref(), Some("http://u:t@127.0.0.1:1"));
+    assert_eq!(
+        get("GITHUB_TOKEN").as_deref(),
+        Some("airlock-ph-1"),
+        "stripped, then the broker's placeholder"
+    );
+    assert_eq!(
+        get("TMPDIR").as_deref(),
+        Some("/s/tmp"),
+        "the platform contribution overrides the inherited value"
+    );
+    assert_eq!(
+        get("HTTPS_PROXY").as_deref(),
+        Some("http://u:t@127.0.0.1:1")
+    );
     assert_eq!(get("AIRLOCK_SESSION").as_deref(), Some("01J"));
-    assert_eq!(env.iter().filter(|(k, _)| k == "TMPDIR").count(), 1, "no duplicate names");
-    assert!(!env.iter().any(|(_, v)| v == "ghp_x"), "the stripped value must not appear");
+    assert_eq!(
+        env.iter().filter(|(k, _)| k == "TMPDIR").count(),
+        1,
+        "no duplicate names"
+    );
+    assert!(
+        !env.iter().any(|(_, v)| v == "ghp_x"),
+        "the stripped value must not appear"
+    );
     // Order: inherited order first, then new names in contribution order (proxy, credentials, platform, CLI).
     let names: Vec<_> = env.iter().map(|(k, _)| k.to_str().unwrap()).collect();
-    assert_eq!(names, vec!["PATH", "HOME", "TMPDIR", "LANG", "HTTPS_PROXY", "GITHUB_TOKEN", "AIRLOCK_SESSION"]);
+    assert_eq!(
+        names,
+        vec![
+            "PATH",
+            "HOME",
+            "TMPDIR",
+            "LANG",
+            "HTTPS_PROXY",
+            "GITHUB_TOKEN",
+            "AIRLOCK_SESSION"
+        ]
+    );
 }
 
 // @spec PROC-SPAWN-009
@@ -583,7 +739,16 @@ fn visible_environment(pid: Pid) -> Vec<u8> {
         let mut mib = [libc::CTL_KERN, libc::KERN_PROCARGS2, pid];
         let mut buf = vec![0u8; 1 << 20];
         let mut len = buf.len();
-        let r = unsafe { libc::sysctl(mib.as_mut_ptr(), 3, buf.as_mut_ptr().cast(), &mut len, std::ptr::null_mut(), 0) };
+        let r = unsafe {
+            libc::sysctl(
+                mib.as_mut_ptr(),
+                3,
+                buf.as_mut_ptr().cast(),
+                &mut len,
+                std::ptr::null_mut(),
+                0,
+            )
+        };
         assert_eq!(r, 0, "KERN_PROCARGS2: {}", std::io::Error::last_os_error());
         buf.truncate(len);
         buf
@@ -600,13 +765,23 @@ fn spawn_010_supervisor_overwrites_its_initial_environment() {
         .spawn()
         .unwrap();
     let mut line = String::new();
-    std::io::BufRead::read_line(&mut std::io::BufReader::new(child.stdout.as_mut().unwrap()), &mut line).unwrap();
+    std::io::BufRead::read_line(
+        &mut std::io::BufReader::new(child.stdout.as_mut().unwrap()),
+        &mut line,
+    )
+    .unwrap();
     assert_eq!(line.trim(), "scrubbed");
     let seen = visible_environment(child.id() as Pid);
     let _ = child.kill();
     let _ = child.wait();
-    assert!(!contains(&seen, secret.as_bytes()), "the secret is still visible in the supervisor's environment");
-    assert!(!contains(&seen, b"SCRUB_TEST_TOKEN="), "variable names are overwritten too");
+    assert!(
+        !contains(&seen, secret.as_bytes()),
+        "the secret is still visible in the supervisor's environment"
+    );
+    assert!(
+        !contains(&seen, b"SCRUB_TEST_TOKEN="),
+        "variable names are overwritten too"
+    );
 }
 
 // @spec PROC-SPAWN-011
@@ -619,10 +794,22 @@ fn spawn_011_linux_subreaper_adopts_orphans() {
     let g: Pid = ok_value(&lines[0]).parse().unwrap();
     std::thread::sleep(Duration::from_millis(100));
     let stat = std::fs::read_to_string(format!("/proc/{g}/stat")).unwrap();
-    let ppid: Pid = stat.rsplit(')').next().unwrap().split_whitespace().nth(1).unwrap().parse().unwrap();
+    let ppid: Pid = stat
+        .rsplit(')')
+        .next()
+        .unwrap()
+        .split_whitespace()
+        .nth(1)
+        .unwrap()
+        .parse()
+        .unwrap();
     unsafe { libc::kill(g, libc::SIGKILL) };
     wait(g);
-    assert_eq!(ppid, unsafe { libc::getpid() }, "the orphaned grandchild must be re-parented to the supervisor");
+    assert_eq!(
+        ppid,
+        unsafe { libc::getpid() },
+        "the orphaned grandchild must be re-parented to the supervisor"
+    );
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -641,11 +828,17 @@ fn pty_001_relays_both_directions_and_window_size() {
     let dev = dev_term();
     set_winsize(dev.slave.as_raw_fd(), 33, 121);
     let pty = open_pty(Some(dev.slave.as_raw_fd())).unwrap();
-    assert_eq!(winsize(pty.slave.as_raw_fd()), (33, 121), "the slave starts with the developer's window size");
+    assert_eq!(
+        winsize(pty.slave.as_raw_fd()),
+        (33, 121),
+        "the slave starts with the developer's window size"
+    );
     let o = out();
     let s = spawn(
         &probe_cmd("read_stdin 5; write_tty \\e[1mAGENT-OUT\\e[0m\\n", &o.path),
-        SpawnOptions { pty_slave: Some(pty.slave) },
+        SpawnOptions {
+            pty_slave: Some(pty.slave),
+        },
         &mut NoSandbox,
     )
     .unwrap();
@@ -659,12 +852,19 @@ fn pty_001_relays_both_directions_and_window_size() {
         relay.pump(Duration::from_millis(20)).unwrap();
         seen.extend(read_for(dev.master.as_raw_fd(), Duration::from_millis(5)));
     }
-    assert!(contains(&seen, b"\x1b[1mAGENT-OUT\x1b[0m"), "agent output reaches the developer unchanged: {seen:?}");
+    assert!(
+        contains(&seen, b"\x1b[1mAGENT-OUT\x1b[0m"),
+        "agent output reaches the developer unchanged: {seen:?}"
+    );
     set_winsize(dev.slave.as_raw_fd(), 50, 200);
     relay.propagate_winsize(dev.slave.as_raw_fd()).unwrap();
     assert_eq!(winsize(relay.master()), (50, 200));
     wait(s.pid);
-    assert_eq!(read_results(&o.path)[0], "ok hello", "developer input reaches the agent");
+    assert_eq!(
+        read_results(&o.path)[0],
+        "ok hello",
+        "developer input reaches the agent"
+    );
 }
 
 /// A pty whose slave the test writes to, standing in for the agent.
@@ -685,7 +885,11 @@ fn fake_agent() -> FakeAgent {
     unsafe { libc::cfmakeraw(&mut td) };
     unsafe { libc::tcsetattr(dev.slave.as_raw_fd(), libc::TCSANOW, &td) };
     let relay = Relay::new(dev.slave.as_raw_fd(), dev.slave.as_raw_fd(), p.master);
-    FakeAgent { slave: p.slave, relay, dev }
+    FakeAgent {
+        slave: p.slave,
+        relay,
+        dev,
+    }
 }
 
 fn pump_for(relay: &mut Relay, d: Duration) {
@@ -700,23 +904,42 @@ fn pty_003_pause_at_ground_state_buffers_then_resume_flushes() {
     let mut a = fake_agent();
     write_all(a.slave.as_raw_fd(), b"before\x1b[1m");
     pump_for(&mut a.relay, Duration::from_millis(50));
-    assert!(contains(&read_for(a.dev.master.as_raw_fd(), Duration::from_millis(30)), b"before\x1b[1m"));
+    assert!(contains(
+        &read_for(a.dev.master.as_raw_fd(), Duration::from_millis(30)),
+        b"before\x1b[1m"
+    ));
     let p = a.relay.pause_output().unwrap();
     assert!(!p.cancelled, "already at a ground-state boundary");
     write_all(a.slave.as_raw_fd(), b"during");
     pump_for(&mut a.relay, Duration::from_millis(50));
-    assert!(read_for(a.dev.master.as_raw_fd(), Duration::from_millis(50)).is_empty(), "paused output must not reach the developer");
+    assert!(
+        read_for(a.dev.master.as_raw_fd(), Duration::from_millis(50)).is_empty(),
+        "paused output must not reach the developer"
+    );
     assert_eq!(a.relay.buffered(), 6);
     a.relay.overlay_write(b"[airlock prompt]").unwrap();
-    assert_eq!(read_for(a.dev.master.as_raw_fd(), Duration::from_millis(50)), b"[airlock prompt]");
+    assert_eq!(
+        read_for(a.dev.master.as_raw_fd(), Duration::from_millis(50)),
+        b"[airlock prompt]"
+    );
     write_all(a.dev.master.as_raw_fd(), b"y");
     let mut b = [0u8; 8];
-    let n = a.relay.overlay_read(&mut b, Duration::from_millis(500)).unwrap();
+    let n = a
+        .relay
+        .overlay_read(&mut b, Duration::from_millis(500))
+        .unwrap();
     assert_eq!(&b[..n], b"y", "developer input goes to the overlay");
     a.relay.resume().unwrap();
     pump_for(&mut a.relay, Duration::from_millis(50));
-    assert_eq!(read_for(a.dev.master.as_raw_fd(), Duration::from_millis(50)), b"during");
-    assert_eq!(read_for(a.slave.as_raw_fd(), Duration::from_millis(30)), b"", "the overlay's input never reached the agent");
+    assert_eq!(
+        read_for(a.dev.master.as_raw_fd(), Duration::from_millis(50)),
+        b"during"
+    );
+    assert_eq!(
+        read_for(a.slave.as_raw_fd(), Duration::from_millis(30)),
+        b"",
+        "the overlay's input never reached the agent"
+    );
 }
 
 // @spec PROC-PTY-003
@@ -734,7 +957,10 @@ fn pty_003_pause_waits_for_sequence_end() {
     assert!(!p.cancelled, "a boundary came within 100 ms");
     pump_for(&mut a.relay, Duration::from_millis(30));
     let seen = read_for(a.dev.master.as_raw_fd(), Duration::from_millis(50));
-    assert_eq!(seen, b"x\x1b[31m", "forward up to the end of the sequence, then pause");
+    assert_eq!(
+        seen, b"x\x1b[31m",
+        "forward up to the end of the sequence, then pause"
+    );
     assert_eq!(a.relay.buffered(), 4, "`tail` is buffered");
 }
 
@@ -747,9 +973,16 @@ fn pty_003_pause_writes_can_when_no_boundary_within_100ms() {
     let p = a.relay.pause_output().unwrap();
     let el = t0.elapsed();
     assert!(p.cancelled);
-    assert!(el >= Duration::from_millis(90) && el < Duration::from_millis(400), "waited {el:?}");
+    assert!(
+        el >= Duration::from_millis(90) && el < Duration::from_millis(400),
+        "waited {el:?}"
+    );
     let seen = read_for(a.dev.master.as_raw_fd(), Duration::from_millis(50));
-    assert_eq!(seen.last(), Some(&0x18u8), "CAN aborts the open sequence on the developer's terminal");
+    assert_eq!(
+        seen.last(),
+        Some(&0x18u8),
+        "CAN aborts the open sequence on the developer's terminal"
+    );
 }
 
 // @spec PROC-PTY-003
@@ -765,8 +998,15 @@ fn pty_003_pause_buffer_capped_at_1_mib_and_stops_reading() {
         d2.store(true, Ordering::SeqCst);
     });
     pump_for(&mut a.relay, Duration::from_millis(500));
-    assert!(a.relay.buffered() <= PAUSE_BUFFER, "buffered {}", a.relay.buffered());
-    assert!(!done.load(Ordering::SeqCst), "the agent's writes must block while the buffer is full");
+    assert!(
+        a.relay.buffered() <= PAUSE_BUFFER,
+        "buffered {}",
+        a.relay.buffered()
+    );
+    assert!(
+        !done.load(Ordering::SeqCst),
+        "the agent's writes must block while the buffer is full"
+    );
     // The developer's terminal drains concurrently, as a real terminal does.
     let dm = a.dev.master.as_raw_fd();
     let reader = std::thread::spawn(move || {
@@ -802,7 +1042,10 @@ fn pty_004_master_eof_is_hangup() {
     let end = Instant::now() + Duration::from_secs(2);
     let mut ev = RelayEvent::Progress;
     while Instant::now() < end && ev != RelayEvent::Hangup {
-        ev = a.relay.pump(Duration::from_millis(20)).expect("EIO on the master must not be an error");
+        ev = a
+            .relay
+            .pump(Duration::from_millis(20))
+            .expect("EIO on the master must not be an error");
     }
     assert_eq!(ev, RelayEvent::Hangup);
     assert!(contains(&seen, b"last words"));
@@ -816,8 +1059,14 @@ fn pty_005_drain_after_reap_is_bounded() {
     let t0 = Instant::now();
     a.relay.drain_after_reap().unwrap();
     let el = t0.elapsed();
-    assert!(el >= Duration::from_millis(150) && el < Duration::from_millis(500), "drained for {el:?}");
-    assert!(contains(&read_for(a.dev.master.as_raw_fd(), Duration::from_millis(50)), b"tail-output"));
+    assert!(
+        el >= Duration::from_millis(150) && el < Duration::from_millis(500),
+        "drained for {el:?}"
+    );
+    assert!(contains(
+        &read_for(a.dev.master.as_raw_fd(), Duration::from_millis(50)),
+        b"tail-output"
+    ));
     // With hang-up, draining returns early.
     let mut b = fake_agent();
     write_all(b.slave.as_raw_fd(), b"bye");
@@ -837,20 +1086,32 @@ fn pty_006_terminal_restored_on_drop_panic_and_signal_path() {
         let _g = TerminalGuard::enter_raw(fd).unwrap();
         assert!(is_raw(&termios(fd)));
     }
-    assert_eq!(lflag(fd), before.c_lflag & !libc::PENDIN, "restored on drop");
+    assert_eq!(
+        lflag(fd),
+        before.c_lflag & !libc::PENDIN,
+        "restored on drop"
+    );
 
     let r = std::panic::catch_unwind(|| {
         let _g = TerminalGuard::enter_raw(fd).unwrap();
         panic!("boom");
     });
     assert!(r.is_err());
-    assert_eq!(lflag(fd), before.c_lflag & !libc::PENDIN, "restored on panic");
+    assert_eq!(
+        lflag(fd),
+        before.c_lflag & !libc::PENDIN,
+        "restored on panic"
+    );
 
     let g = TerminalGuard::enter_raw(fd).unwrap();
     std::mem::forget(g);
     // The shutdown-signal paths call this; it must work without the guard.
     restore_terminal_now();
-    assert_eq!(lflag(fd), before.c_lflag & !libc::PENDIN, "restored from the signal path");
+    assert_eq!(
+        lflag(fd),
+        before.c_lflag & !libc::PENDIN,
+        "restored from the signal path"
+    );
 }
 
 // @spec PROC-PTY-007
@@ -880,13 +1141,25 @@ fn pty_007_suspend_restores_forwards_and_stops() {
     let mut st = 0;
     assert_eq!(unsafe { libc::waitpid(pid, &mut st, libc::WUNTRACED) }, pid);
     assert!(libc::WIFSTOPPED(st), "airlock must stop itself");
-    assert_eq!(lflag(fd), before.c_lflag & !libc::PENDIN, "the terminal is restored while stopped");
+    assert_eq!(
+        lflag(fd),
+        before.c_lflag & !libc::PENDIN,
+        "the terminal is restored while stopped"
+    );
     unsafe { libc::kill(pid, libc::SIGCONT) };
     assert_eq!(exited(wait(pid)), Some(0));
     let got = String::from_utf8(read_for(r.as_raw_fd(), Duration::from_secs(1))).unwrap();
     let parts: Vec<&str> = got.trim().split('|').collect();
-    assert_eq!(parts[0], format!("group {}", libc::SIGTSTP), "SIGTSTP forwarded to the agent's group");
-    assert_eq!(parts[1], format!("group {}", libc::SIGCONT), "SIGCONT forwarded");
+    assert_eq!(
+        parts[0],
+        format!("group {}", libc::SIGTSTP),
+        "SIGTSTP forwarded to the agent's group"
+    );
+    assert_eq!(
+        parts[1],
+        format!("group {}", libc::SIGCONT),
+        "SIGCONT forwarded"
+    );
     assert_eq!(parts[2], "true", "raw mode re-entered on continue");
 }
 
@@ -894,14 +1167,21 @@ fn pty_007_suspend_restores_forwards_and_stops() {
 fn sig_decision_table() {
     for i in [true, false] {
         for s in [libc::SIGTERM, libc::SIGHUP, libc::SIGQUIT] {
-            assert_eq!(signal_action(s, i), SignalAction::ForwardAndShutdown, "signal {s} interactive={i}");
+            assert_eq!(
+                signal_action(s, i),
+                SignalAction::ForwardAndShutdown,
+                "signal {s} interactive={i}"
+            );
         }
         assert_eq!(signal_action(libc::SIGCHLD, i), SignalAction::Reap);
     }
     assert_eq!(signal_action(libc::SIGINT, false), SignalAction::Forward);
     assert_eq!(signal_action(libc::SIGTSTP, true), SignalAction::Suspend);
     assert_eq!(signal_action(libc::SIGCONT, true), SignalAction::Resume);
-    assert_eq!(signal_action(libc::SIGTSTP, false), SignalAction::ForwardAndStop);
+    assert_eq!(
+        signal_action(libc::SIGTSTP, false),
+        SignalAction::ForwardAndStop
+    );
     assert_eq!(signal_action(libc::SIGCONT, false), SignalAction::Forward);
     assert_eq!(signal_action(libc::SIGWINCH, true), SignalAction::Resize);
 }
@@ -913,7 +1193,14 @@ fn pty_008_vt_parser_tracks_dec_modes() {
     assert!(p.modes().cursor_visible);
     p.feed(b"\x1b[?1049h\x1b[?1000;1006h\x1b[?2004h\x1b[?1h\x1b[?25l");
     let m = p.modes();
-    assert!(m.alt_screen && m.mouse_1000 && m.mouse_1006 && m.bracketed_paste && m.app_cursor && !m.cursor_visible);
+    assert!(
+        m.alt_screen
+            && m.mouse_1000
+            && m.mouse_1006
+            && m.bracketed_paste
+            && m.app_cursor
+            && !m.cursor_visible
+    );
     assert!(!m.mouse_1002 && !m.mouse_1003);
     // Split across reads.
     p.feed(b"\x1b[?10");
@@ -969,9 +1256,15 @@ fn pty_008_relay_reports_agent_modes() {
 
 // @spec PROC-STOP-001
 fn stop_001_triggers() {
-    assert_eq!(shutdown_trigger(true, None, false), Some(Trigger::AgentExited));
+    assert_eq!(
+        shutdown_trigger(true, None, false),
+        Some(Trigger::AgentExited)
+    );
     for s in [libc::SIGTERM, libc::SIGHUP, libc::SIGQUIT] {
-        assert_eq!(shutdown_trigger(false, Some(s), false), Some(Trigger::Signal(s)));
+        assert_eq!(
+            shutdown_trigger(false, Some(s), false),
+            Some(Trigger::Signal(s))
+        );
     }
     assert_eq!(shutdown_trigger(false, None, true), Some(Trigger::InputEof));
     assert_eq!(shutdown_trigger(false, Some(libc::SIGINT), false), None);
@@ -982,12 +1275,21 @@ fn stop_001_triggers() {
 // @spec PROC-STOP-002, PROC-STOP-010, PROC-STOP-011
 fn stop_order_of_operations() {
     let hooks_log = std::rc::Rc::new(std::cell::RefCell::new(vec![]));
-    let mut h = Hooks { log: hooks_log.clone() };
+    let mut h = Hooks {
+        log: hooks_log.clone(),
+    };
     let mut t = FakeTracker::new(&[(101, u32::MAX)]);
     let _ = shutdown(&mut t, &mut h, cfg(20));
-    assert_eq!(*hooks_log.borrow(), vec!["stop_new_work", "close_listener", "restore_terminal"]);
+    assert_eq!(
+        *hooks_log.borrow(),
+        vec!["stop_new_work", "close_listener", "restore_terminal"]
+    );
     // stop_new_work happened before any signal: the tracker only saw signals after it.
-    assert!(t.log.iter().any(|l| l.starts_with("signal 101 9")), "forced phase ran: {:?}", t.log);
+    assert!(
+        t.log.iter().any(|l| l.starts_with("signal 101 9")),
+        "forced phase ran: {:?}",
+        t.log
+    );
 }
 
 // @spec PROC-STOP-003
@@ -1000,10 +1302,29 @@ fn stop_003_graceful_phase_terms_group_and_descendants_then_waits() {
     let mut t = FakeTracker::new(&[(101, 0), (102, 0)]);
     let t0 = Instant::now();
     let r = shutdown(&mut t, &mut Hooks::default(), cfg(2000));
-    assert!(t0.elapsed() < Duration::from_millis(1000), "returned after {:?}", t0.elapsed());
-    assert_eq!(t.log.iter().find(|l| l.starts_with("group")).map(String::as_str), Some(&*format!("group {}", libc::SIGTERM)));
-    assert!(r.signalled.iter().all(|s| s.signal == libc::SIGTERM && s.phase == Phase::Graceful), "{:?}", r.signalled);
-    assert_eq!(r.signalled.iter().map(|s| s.pid).collect::<Vec<_>>(), vec![101, 102]);
+    assert!(
+        t0.elapsed() < Duration::from_millis(1000),
+        "returned after {:?}",
+        t0.elapsed()
+    );
+    assert_eq!(
+        t.log
+            .iter()
+            .find(|l| l.starts_with("group"))
+            .map(String::as_str),
+        Some(&*format!("group {}", libc::SIGTERM))
+    );
+    assert!(
+        r.signalled
+            .iter()
+            .all(|s| s.signal == libc::SIGTERM && s.phase == Phase::Graceful),
+        "{:?}",
+        r.signalled
+    );
+    assert_eq!(
+        r.signalled.iter().map(|s| s.pid).collect::<Vec<_>>(),
+        vec![101, 102]
+    );
     assert!(t.log.iter().any(|l| l == "reap"), "reaps while waiting");
 }
 
@@ -1012,8 +1333,15 @@ fn stop_004_forced_phase_after_grace() {
     let mut t = FakeTracker::new(&[(101, u32::MAX), (102, 0)]);
     let t0 = Instant::now();
     let r = shutdown(&mut t, &mut Hooks::default(), cfg(150));
-    assert!(t0.elapsed() >= Duration::from_millis(140), "the grace period was not waited out");
-    let kills: Vec<_> = r.signalled.iter().filter(|s| s.signal == libc::SIGKILL).collect();
+    assert!(
+        t0.elapsed() >= Duration::from_millis(140),
+        "the grace period was not waited out"
+    );
+    let kills: Vec<_> = r
+        .signalled
+        .iter()
+        .filter(|s| s.signal == libc::SIGKILL)
+        .collect();
     assert_eq!(kills.len(), 1);
     assert_eq!((kills[0].pid, kills[0].phase), (101, Phase::Forced));
     assert!(r.survivors.is_empty());
@@ -1024,13 +1352,20 @@ fn stop_004_forced_phase_repeats_up_to_50_rounds() {
     let mut t = FakeTracker::new(&[(101, u32::MAX)]);
     t.respawn = 3;
     let r = shutdown(&mut t, &mut Hooks::default(), cfg(0));
-    assert!(r.survivors.is_empty(), "re-enumerate until none remain: {:?}", r.survivors);
+    assert!(
+        r.survivors.is_empty(),
+        "re-enumerate until none remain: {:?}",
+        r.survivors
+    );
     let mut t = FakeTracker::new(&[(101, u32::MAX)]);
     t.respawn = 1000;
     let r = shutdown(&mut t, &mut Hooks::default(), cfg(0));
     let rounds = t.log.iter().filter(|l| *l == "enumerate").count();
     assert!(rounds <= 52, "bounded rounds, got {rounds}");
-    assert!(!r.survivors.is_empty(), "survivors after 50 rounds are reported");
+    assert!(
+        !r.survivors.is_empty(),
+        "survivors after 50 rounds are reported"
+    );
 }
 
 // @spec PROC-STOP-008
@@ -1038,18 +1373,39 @@ fn stop_008_unverified_processes_are_not_reported_as_signalled() {
     let mut t = FakeTracker::new(&[(101, u32::MAX), (102, u32::MAX)]);
     t.unverifiable = vec![102];
     let r = shutdown(&mut t, &mut Hooks::default(), cfg(0));
-    assert!(r.signalled.iter().all(|s| s.pid != 102), "{:?}", r.signalled);
-    assert!(t.log.iter().all(|l| !l.starts_with("signal 102")), "only verified signalling is used");
+    assert!(
+        r.signalled.iter().all(|s| s.pid != 102),
+        "{:?}",
+        r.signalled
+    );
+    assert!(
+        t.log.iter().all(|l| !l.starts_with("signal 102")),
+        "only verified signalling is used"
+    );
 }
 
 // @spec PROC-STOP-009
 fn stop_009_cleanup_event() {
     let r = CleanupReport {
         signalled: vec![
-            Signalled { pid: 7, name: "node".into(), signal: libc::SIGTERM, phase: Phase::Graceful },
-            Signalled { pid: 8, name: "esbuild".into(), signal: libc::SIGKILL, phase: Phase::Forced },
+            Signalled {
+                pid: 7,
+                name: "node".into(),
+                signal: libc::SIGTERM,
+                phase: Phase::Graceful,
+            },
+            Signalled {
+                pid: 8,
+                name: "esbuild".into(),
+                signal: libc::SIGKILL,
+                phase: Phase::Forced,
+            },
         ],
-        escaped: vec![Escaped { pid: 9, name: "vite".into(), reason: "reparented_to_launchd".into() }],
+        escaped: vec![Escaped {
+            pid: 9,
+            name: "vite".into(),
+            reason: "reparented_to_launchd".into(),
+        }],
         survivors: vec![],
     };
     let e = r.event(42);
@@ -1079,14 +1435,20 @@ fn exit_001_code_passthrough() {
 // @spec PROC-EXIT-002
 fn exit_002_signal_death_is_reraised() {
     let st = in_fork(|| exit_with(&plan_exit(&AgentOutcome::Signaled(libc::SIGTERM))));
-    assert!(libc::WIFSIGNALED(st) && libc::WTERMSIG(st) == libc::SIGTERM, "status {st}");
+    assert!(
+        libc::WIFSIGNALED(st) && libc::WTERMSIG(st) == libc::SIGTERM,
+        "status {st}"
+    );
     // Even when airlock had the signal ignored or blocked.
     let st = in_fork(|| {
         block_supervisor_signals().unwrap();
         unsafe { libc::signal(libc::SIGQUIT, libc::SIG_IGN) };
         exit_with(&plan_exit(&AgentOutcome::Signaled(libc::SIGQUIT)))
     });
-    assert!(libc::WIFSIGNALED(st) && libc::WTERMSIG(st) == libc::SIGQUIT, "status {st}");
+    assert!(
+        libc::WIFSIGNALED(st) && libc::WTERMSIG(st) == libc::SIGQUIT,
+        "status {st}"
+    );
     // A signal whose default action is to ignore: airlock survives the raise, exits 128 + s.
     let st = in_fork(|| exit_with(&plan_exit(&AgentOutcome::Signaled(libc::SIGWINCH))));
     assert_eq!(exited(st), Some(128 + libc::SIGWINCH), "status {st}");
@@ -1094,7 +1456,11 @@ fn exit_002_signal_death_is_reraised() {
 
 // @spec PROC-EXIT-003
 fn exit_003_enoent_is_127() {
-    let p = plan_exit(&AgentOutcome::ExecFailed { errno: libc::ENOENT, path: "/x/claud".into(), in_read_grant: true });
+    let p = plan_exit(&AgentOutcome::ExecFailed {
+        errno: libc::ENOENT,
+        path: "/x/claud".into(),
+        in_read_grant: true,
+    });
     assert_eq!(p.code, 127);
     assert!(p.message.unwrap().contains("command not found"));
 }
@@ -1102,22 +1468,40 @@ fn exit_003_enoent_is_127() {
 // @spec PROC-EXIT-004
 fn exit_004_policy_denied_exec_is_126_with_audit() {
     for errno in [libc::EACCES, libc::EPERM] {
-        let p = plan_exit(&AgentOutcome::ExecFailed { errno, path: "/opt/tools/agent".into(), in_read_grant: false });
+        let p = plan_exit(&AgentOutcome::ExecFailed {
+            errno,
+            path: "/opt/tools/agent".into(),
+            in_read_grant: false,
+        });
         assert_eq!(p.code, 126);
-        assert_eq!(p.message.as_deref(), Some("denied by policy: /opt/tools/agent is not in any read grant"));
+        assert_eq!(
+            p.message.as_deref(),
+            Some("denied by policy: /opt/tools/agent is not in any read grant")
+        );
         assert!(p.audit_policy_denial);
     }
 }
 
 // @spec PROC-EXIT-005
 fn exit_005_other_exec_failures_are_126() {
-    let p = plan_exit(&AgentOutcome::ExecFailed { errno: libc::EACCES, path: "/x/agent".into(), in_read_grant: true });
+    let p = plan_exit(&AgentOutcome::ExecFailed {
+        errno: libc::EACCES,
+        path: "/x/agent".into(),
+        in_read_grant: true,
+    });
     assert_eq!(p.code, 126);
     assert!(!p.audit_policy_denial);
     assert!(p.message.as_deref().unwrap().contains("/x/agent"));
-    let p = plan_exit(&AgentOutcome::ExecFailed { errno: libc::ENOEXEC, path: "/x/agent".into(), in_read_grant: true });
+    let p = plan_exit(&AgentOutcome::ExecFailed {
+        errno: libc::ENOEXEC,
+        path: "/x/agent".into(),
+        in_read_grant: true,
+    });
     assert_eq!(p.code, 126);
-    assert!(p.message.unwrap().to_lowercase().contains("exec format"), "reports the error");
+    assert!(
+        p.message.unwrap().to_lowercase().contains("exec format"),
+        "reports the error"
+    );
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -1125,13 +1509,29 @@ fn exit_005_other_exec_failures_are_126() {
 
 // @spec PROC-PERF-001
 fn perf_001_pty_fork_handshake_within_budget() {
-    let truebin = if Path::new("/usr/bin/true").exists() { "/usr/bin/true" } else { "/bin/true" };
-    let cmd = Command { program: c(truebin), argv: vec![c("true")], env: vec![], cwd: None };
+    let truebin = if Path::new("/usr/bin/true").exists() {
+        "/usr/bin/true"
+    } else {
+        "/bin/true"
+    };
+    let cmd = Command {
+        program: c(truebin),
+        argv: vec![c("true")],
+        env: vec![],
+        cwd: None,
+    };
     let mut samples = vec![];
     for _ in 0..300 {
         let t0 = Instant::now();
         let pty = open_pty(None).unwrap();
-        let s = spawn(&cmd, SpawnOptions { pty_slave: Some(pty.slave) }, &mut NoSandbox).unwrap();
+        let s = spawn(
+            &cmd,
+            SpawnOptions {
+                pty_slave: Some(pty.slave),
+            },
+            &mut NoSandbox,
+        )
+        .unwrap();
         samples.push(t0.elapsed());
         wait(s.pid);
     }
@@ -1160,47 +1560,150 @@ fn main() {
         std::process::exit(0);
     }
     airlock_testkit::main(vec![
-        t("spawn_001_signals_blocked_before_threads_and_inherited", spawn_001_signals_blocked_before_threads_and_inherited),
-        t("spawn_002_refuses_off_main_thread", spawn_002_refuses_off_main_thread),
-        t("spawn_003_child_does_not_allocate_before_exec", spawn_003_child_does_not_allocate_before_exec),
-        t("spawn_004_child_gets_empty_mask_and_default_dispositions", spawn_004_child_gets_empty_mask_and_default_dispositions),
-        t("spawn_005_child_is_session_leader", spawn_005_child_is_session_leader),
-        t("spawn_005_pty_slave_is_controlling_terminal_and_stdio", spawn_005_pty_slave_is_controlling_terminal_and_stdio),
-        t("spawn_006_inherited_descriptors_are_closed", spawn_006_inherited_descriptors_are_closed),
-        t("spawn_007_linux_pdeathsig_kills_agent_with_supervisor", spawn_007_linux_pdeathsig_kills_agent_with_supervisor),
-        t("spawn_008_exec_waits_for_readiness", spawn_008_exec_waits_for_readiness),
-        t("spawn_008_exec_failure_reported_over_handshake", spawn_008_exec_failure_reported_over_handshake),
-        t("spawn_008_sandbox_failure_reported", spawn_008_sandbox_failure_reported),
-        t("spawn_009_agent_environment_composition", spawn_009_agent_environment_composition),
-        t("spawn_009_later_sources_override_earlier", spawn_009_later_sources_override_earlier),
-        t("spawn_010_supervisor_overwrites_its_initial_environment", spawn_010_supervisor_overwrites_its_initial_environment),
-        t("spawn_011_linux_subreaper_adopts_orphans", spawn_011_linux_subreaper_adopts_orphans),
-        t("pty_001_002_pty_only_when_interactive_and_foreground", pty_001_002_pty_only_when_interactive_and_foreground),
-        t("pty_001_relays_both_directions_and_window_size", pty_001_relays_both_directions_and_window_size),
-        t("pty_003_pause_at_ground_state_buffers_then_resume_flushes", pty_003_pause_at_ground_state_buffers_then_resume_flushes),
-        t("pty_003_pause_waits_for_sequence_end", pty_003_pause_waits_for_sequence_end),
-        t("pty_003_pause_writes_can_when_no_boundary_within_100ms", pty_003_pause_writes_can_when_no_boundary_within_100ms),
-        t("pty_003_pause_buffer_capped_at_1_mib_and_stops_reading", pty_003_pause_buffer_capped_at_1_mib_and_stops_reading),
+        t(
+            "spawn_001_signals_blocked_before_threads_and_inherited",
+            spawn_001_signals_blocked_before_threads_and_inherited,
+        ),
+        t(
+            "spawn_002_refuses_off_main_thread",
+            spawn_002_refuses_off_main_thread,
+        ),
+        t(
+            "spawn_003_child_does_not_allocate_before_exec",
+            spawn_003_child_does_not_allocate_before_exec,
+        ),
+        t(
+            "spawn_004_child_gets_empty_mask_and_default_dispositions",
+            spawn_004_child_gets_empty_mask_and_default_dispositions,
+        ),
+        t(
+            "spawn_005_child_is_session_leader",
+            spawn_005_child_is_session_leader,
+        ),
+        t(
+            "spawn_005_pty_slave_is_controlling_terminal_and_stdio",
+            spawn_005_pty_slave_is_controlling_terminal_and_stdio,
+        ),
+        t(
+            "spawn_006_inherited_descriptors_are_closed",
+            spawn_006_inherited_descriptors_are_closed,
+        ),
+        t(
+            "spawn_007_linux_pdeathsig_kills_agent_with_supervisor",
+            spawn_007_linux_pdeathsig_kills_agent_with_supervisor,
+        ),
+        t(
+            "spawn_008_exec_waits_for_readiness",
+            spawn_008_exec_waits_for_readiness,
+        ),
+        t(
+            "spawn_008_exec_failure_reported_over_handshake",
+            spawn_008_exec_failure_reported_over_handshake,
+        ),
+        t(
+            "spawn_008_sandbox_failure_reported",
+            spawn_008_sandbox_failure_reported,
+        ),
+        t(
+            "spawn_009_agent_environment_composition",
+            spawn_009_agent_environment_composition,
+        ),
+        t(
+            "spawn_009_later_sources_override_earlier",
+            spawn_009_later_sources_override_earlier,
+        ),
+        t(
+            "spawn_010_supervisor_overwrites_its_initial_environment",
+            spawn_010_supervisor_overwrites_its_initial_environment,
+        ),
+        t(
+            "spawn_011_linux_subreaper_adopts_orphans",
+            spawn_011_linux_subreaper_adopts_orphans,
+        ),
+        t(
+            "pty_001_002_pty_only_when_interactive_and_foreground",
+            pty_001_002_pty_only_when_interactive_and_foreground,
+        ),
+        t(
+            "pty_001_relays_both_directions_and_window_size",
+            pty_001_relays_both_directions_and_window_size,
+        ),
+        t(
+            "pty_003_pause_at_ground_state_buffers_then_resume_flushes",
+            pty_003_pause_at_ground_state_buffers_then_resume_flushes,
+        ),
+        t(
+            "pty_003_pause_waits_for_sequence_end",
+            pty_003_pause_waits_for_sequence_end,
+        ),
+        t(
+            "pty_003_pause_writes_can_when_no_boundary_within_100ms",
+            pty_003_pause_writes_can_when_no_boundary_within_100ms,
+        ),
+        t(
+            "pty_003_pause_buffer_capped_at_1_mib_and_stops_reading",
+            pty_003_pause_buffer_capped_at_1_mib_and_stops_reading,
+        ),
         t("pty_004_master_eof_is_hangup", pty_004_master_eof_is_hangup),
-        t("pty_005_drain_after_reap_is_bounded", pty_005_drain_after_reap_is_bounded),
-        t("pty_006_terminal_restored_on_drop_panic_and_signal_path", pty_006_terminal_restored_on_drop_panic_and_signal_path),
-        t("pty_007_suspend_restores_forwards_and_stops", pty_007_suspend_restores_forwards_and_stops),
+        t(
+            "pty_005_drain_after_reap_is_bounded",
+            pty_005_drain_after_reap_is_bounded,
+        ),
+        t(
+            "pty_006_terminal_restored_on_drop_panic_and_signal_path",
+            pty_006_terminal_restored_on_drop_panic_and_signal_path,
+        ),
+        t(
+            "pty_007_suspend_restores_forwards_and_stops",
+            pty_007_suspend_restores_forwards_and_stops,
+        ),
         t("sig_decision_table", sig_decision_table),
-        t("pty_008_vt_parser_tracks_dec_modes", pty_008_vt_parser_tracks_dec_modes),
+        t(
+            "pty_008_vt_parser_tracks_dec_modes",
+            pty_008_vt_parser_tracks_dec_modes,
+        ),
         t("pty_vt_ground_state", pty_vt_ground_state),
-        t("pty_008_relay_reports_agent_modes", pty_008_relay_reports_agent_modes),
+        t(
+            "pty_008_relay_reports_agent_modes",
+            pty_008_relay_reports_agent_modes,
+        ),
         t("stop_001_triggers", stop_001_triggers),
         t("stop_order_of_operations", stop_order_of_operations),
-        t("stop_003_graceful_phase_terms_group_and_descendants_then_waits", stop_003_graceful_phase_terms_group_and_descendants_then_waits),
-        t("stop_004_forced_phase_after_grace", stop_004_forced_phase_after_grace),
-        t("stop_004_forced_phase_repeats_up_to_50_rounds", stop_004_forced_phase_repeats_up_to_50_rounds),
-        t("stop_008_unverified_processes_are_not_reported_as_signalled", stop_008_unverified_processes_are_not_reported_as_signalled),
+        t(
+            "stop_003_graceful_phase_terms_group_and_descendants_then_waits",
+            stop_003_graceful_phase_terms_group_and_descendants_then_waits,
+        ),
+        t(
+            "stop_004_forced_phase_after_grace",
+            stop_004_forced_phase_after_grace,
+        ),
+        t(
+            "stop_004_forced_phase_repeats_up_to_50_rounds",
+            stop_004_forced_phase_repeats_up_to_50_rounds,
+        ),
+        t(
+            "stop_008_unverified_processes_are_not_reported_as_signalled",
+            stop_008_unverified_processes_are_not_reported_as_signalled,
+        ),
         t("stop_009_cleanup_event", stop_009_cleanup_event),
         t("exit_001_code_passthrough", exit_001_code_passthrough),
-        t("exit_002_signal_death_is_reraised", exit_002_signal_death_is_reraised),
+        t(
+            "exit_002_signal_death_is_reraised",
+            exit_002_signal_death_is_reraised,
+        ),
         t("exit_003_enoent_is_127", exit_003_enoent_is_127),
-        t("exit_004_policy_denied_exec_is_126_with_audit", exit_004_policy_denied_exec_is_126_with_audit),
-        t("exit_005_other_exec_failures_are_126", exit_005_other_exec_failures_are_126),
-        t("perf_001_pty_fork_handshake_within_budget", perf_001_pty_fork_handshake_within_budget).with_ignored_flag(true),
+        t(
+            "exit_004_policy_denied_exec_is_126_with_audit",
+            exit_004_policy_denied_exec_is_126_with_audit,
+        ),
+        t(
+            "exit_005_other_exec_failures_are_126",
+            exit_005_other_exec_failures_are_126,
+        ),
+        t(
+            "perf_001_pty_fork_handshake_within_budget",
+            perf_001_pty_fork_handshake_within_budget,
+        )
+        .with_ignored_flag(true),
     ])
 }

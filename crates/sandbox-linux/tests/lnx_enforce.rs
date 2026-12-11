@@ -25,7 +25,10 @@ mod lnx {
     use sandbox_linux::sandbox::{Hooks, LinuxSandbox};
     use sandbox_linux::seccomp::{Arch, sys};
     use sandbox_linux::selfprot::make_nondumpable;
-    use sandbox_linux::track::{LinuxTracker, children_via_proc_children, children_via_stat_scan, descendants_of, is_descendant};
+    use sandbox_linux::track::{
+        LinuxTracker, children_via_proc_children, children_via_stat_scan, descendants_of,
+        is_descendant,
+    };
 
     fn c(s: impl AsRef<[u8]>) -> CString {
         CString::new(s.as_ref().to_vec()).unwrap()
@@ -61,7 +64,8 @@ mod lnx {
     }
 
     fn val(line: &str) -> &str {
-        line.strip_prefix("ok ").unwrap_or_else(|| panic!("not ok: {line}"))
+        line.strip_prefix("ok ")
+            .unwrap_or_else(|| panic!("not ok: {line}"))
     }
 
     fn features() -> Features {
@@ -123,17 +127,37 @@ mod lnx {
                 on_proxy_connect: Some(Arc::new(move |p| pubs.lock().unwrap().push(p))),
             }
         }
-        fn start_with(&self, spec: &SandboxSpec, layers: &Layers, script: &str, pty: Option<std::os::fd::OwnedFd>) -> Running {
-            let (mut sb, applied) = LinuxSandbox::prepare(spec, layers, self.hooks()).expect("prepare");
+        fn start_with(
+            &self,
+            spec: &SandboxSpec,
+            layers: &Layers,
+            script: &str,
+            pty: Option<std::os::fd::OwnedFd>,
+        ) -> Running {
+            let (mut sb, applied) =
+                LinuxSandbox::prepare(spec, layers, self.hooks()).expect("prepare");
             let out = self.scratch.join(format!("out-{}", unique()));
             let argv = probe_argv(script);
-            let mut env = vec![c("AIRLOCK_PROBE=1"), c(format!("AIRLOCK_PROBE_OUT={}", out.display()))];
+            let mut env = vec![
+                c("AIRLOCK_PROBE=1"),
+                c(format!("AIRLOCK_PROBE_OUT={}", out.display())),
+            ];
             for (k, v) in sb.env() {
                 env.push(c(format!("{k}={v}")));
             }
-            let cmd = Command { program: argv[0].clone(), argv, env, cwd: Some(c(self.scratch.as_os_str().as_bytes())) };
+            let cmd = Command {
+                program: argv[0].clone(),
+                argv,
+                env,
+                cwd: Some(c(self.scratch.as_os_str().as_bytes())),
+            };
             let s = spawn(&cmd, SpawnOptions { pty_slave: pty }, &mut sb).expect("spawn");
-            Running { pid: s.pid, out, sb, applied }
+            Running {
+                pid: s.pid,
+                out,
+                sb,
+                applied,
+            }
         }
         fn start(&self, spec: &SandboxSpec, script: &str) -> Running {
             self.start_with(spec, &layers(), script, None)
@@ -156,7 +180,11 @@ mod lnx {
 
     fn unique() -> String {
         static N: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
-        format!("{}-{}", std::process::id(), N.fetch_add(1, std::sync::atomic::Ordering::SeqCst))
+        format!(
+            "{}-{}",
+            std::process::id(),
+            N.fetch_add(1, std::sync::atomic::Ordering::SeqCst)
+        )
     }
 
     fn denied(line: &str) -> bool {
@@ -221,7 +249,12 @@ mod lnx {
         let f = features();
         let uname = std::fs::read_to_string("/proc/sys/kernel/osrelease").unwrap();
         assert_eq!(f.kernel, uname.trim());
-        let major_minor: Vec<u32> = f.kernel.split(['.', '-']).take(2).map(|x| x.parse().unwrap()).collect();
+        let major_minor: Vec<u32> = f
+            .kernel
+            .split(['.', '-'])
+            .take(2)
+            .map(|x| x.parse().unwrap())
+            .collect();
         let abi = f.landlock.expect("Landlock is active in the test VMs");
         if major_minor >= vec![6, 8] {
             assert!(abi >= 4, "6.8 ships ABI 4, got {abi}");
@@ -229,7 +262,9 @@ mod lnx {
             assert!(abi >= 1);
         }
         assert!(f.seccomp_notify && f.pidfd_open && f.pidfd_getfd && f.openat2);
-        let yama = std::fs::read_to_string("/proc/sys/kernel/yama/ptrace_scope").ok().map(|s| s.trim().parse().unwrap());
+        let yama = std::fs::read_to_string("/proc/sys/kernel/yama/ptrace_scope")
+            .ok()
+            .map(|s| s.trim().parse().unwrap());
         assert_eq!(f.ptrace_scope, yama);
         assert_eq!(f.wait_killable_recv, major_minor >= vec![5, 19]);
     }
@@ -260,12 +295,19 @@ mod lnx {
         assert!(denied(&r[1]), "write in a read grant: {r:?}");
         assert!(denied(&r[2]), "create in a read grant: {r:?}");
         assert_eq!(r[3], "ok", "list a read grant");
-        assert_eq!(&r[4..8], &["ok", "ok", "ok", "ok"], "full access in a write grant: {r:?}");
+        assert_eq!(
+            &r[4..8],
+            &["ok", "ok", "ok", "ok"],
+            "full access in a write grant: {r:?}"
+        );
         let (st, r) = s.run(&spec, &format!("exec {}/t", rod.display()));
         assert_eq!(exited(st), Some(0), "exec in a read grant: {r:?}");
         let outside = tempfile::tempdir().unwrap();
         std::fs::write(outside.path().join("f"), b"x").unwrap();
-        let (_st, r) = s.run(&spec, &format!("read {}/f", canon(outside.path()).display()));
+        let (_st, r) = s.run(
+            &spec,
+            &format!("read {}/f", canon(outside.path()).display()),
+        );
         assert!(denied(&r[0]), "read outside every grant: {r:?}");
     }
 
@@ -277,11 +319,24 @@ mod lnx {
         spec.read.push(missing.clone());
         let r = s.start(&spec, "print ok");
         wait(r.pid);
-        assert!(r.applied.skipped.contains(&missing), "{:?}", r.applied.skipped);
+        assert!(
+            r.applied.skipped.contains(&missing),
+            "{:?}",
+            r.applied.skipped
+        );
         if !Path::new("/lib64").exists() {
-            assert!(r.applied.skipped.contains(&PathBuf::from("/lib64")), "base grants are skipped too");
+            assert!(
+                r.applied.skipped.contains(&PathBuf::from("/lib64")),
+                "base grants are skipped too"
+            );
         }
-        assert!(r.applied.event(0).data["skipped"].as_array().unwrap().iter().any(|v| v == &serde_json::json!(missing.display().to_string())));
+        assert!(
+            r.applied.event(0).data["skipped"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|v| v == &serde_json::json!(missing.display().to_string()))
+        );
         // A missing grant outside every other grant stays inert when created later.
         let outside = tempfile::tempdir().unwrap();
         let later = canon(outside.path()).join("later");
@@ -292,7 +347,10 @@ mod lnx {
         std::fs::write(later.join("f"), b"x").unwrap();
         wait(r.pid);
         let res = read_results(&r.out);
-        assert!(denied(&res[1]), "a grant on a path created mid-session must stay inert: {res:?}");
+        assert!(
+            denied(&res[1]),
+            "a grant on a path created mid-session must stay inert: {res:?}"
+        );
     }
 
     // @spec LNX-FS-004
@@ -306,7 +364,10 @@ mod lnx {
             ),
         );
         assert_eq!(&r[0..3], &["ok", "ok", "ok"], "{r:?}");
-        assert!(denied(&r[3]) && denied(&r[4]), "unlisted /etc entries: {r:?}");
+        assert!(
+            denied(&r[3]) && denied(&r[4]),
+            "unlisted /etc entries: {r:?}"
+        );
         assert_eq!(&r[5..9], &["ok", "ok", "ok", "ok"], "{r:?}");
         assert!(denied(&r[9]), "/etc is not granted as a tree: {r:?}");
     }
@@ -319,7 +380,16 @@ mod lnx {
         let other_path = other.slave_path.clone();
         let mut spec = s.spec();
         spec.pty_slave = Some(mine.slave_path.clone());
-        let r = s.start_with(&spec, &layers(), &format!("write {}; write {}", mine.slave_path.display(), other_path.display()), Some(mine.slave));
+        let r = s.start_with(
+            &spec,
+            &layers(),
+            &format!(
+                "write {}; write {}",
+                mine.slave_path.display(),
+                other_path.display()
+            ),
+            Some(mine.slave),
+        );
         let _drain = std::thread::spawn({
             let m = mine.master;
             move || {
@@ -359,7 +429,10 @@ mod lnx {
     pub fn fs_008_tmpdir() {
         let s = session();
         let (sb, _a) = LinuxSandbox::prepare(&s.spec(), &layers(), Hooks::default()).unwrap();
-        assert_eq!(sb.env(), vec![("TMPDIR".to_string(), s.tmp.display().to_string())]);
+        assert_eq!(
+            sb.env(),
+            vec![("TMPDIR".to_string(), s.tmp.display().to_string())]
+        );
     }
 
     // @spec LNX-FS-009
@@ -381,12 +454,33 @@ mod lnx {
         let l = check(&f, true).unwrap();
         let outside = tempfile::tempdir().unwrap();
         std::fs::write(outside.path().join("f"), b"x").unwrap();
-        let r = s.start_with(&s.spec(), &l, &format!("read {}/f; syscall {} 0", canon(outside.path()).display(), nr(sys::UNSHARE)), None);
+        let r = s.start_with(
+            &s.spec(),
+            &l,
+            &format!(
+                "read {}/f; syscall {} 0",
+                canon(outside.path()).display(),
+                nr(sys::UNSHARE)
+            ),
+            None,
+        );
         wait(r.pid);
         let res = read_results(&r.out);
-        assert_eq!(res[0], "ok", "no filesystem confinement without Landlock: {res:?}");
-        assert_eq!(errno_of(&res[1]), Some(libc::EPERM), "seccomp still applies: {res:?}");
-        assert!(r.applied.lost.iter().any(|x| x.to_lowercase().contains("filesystem")));
+        assert_eq!(
+            res[0], "ok",
+            "no filesystem confinement without Landlock: {res:?}"
+        );
+        assert_eq!(
+            errno_of(&res[1]),
+            Some(libc::EPERM),
+            "seccomp still applies: {res:?}"
+        );
+        assert!(
+            r.applied
+                .lost
+                .iter()
+                .any(|x| x.to_lowercase().contains("filesystem"))
+        );
     }
 
     // -----------------------------------------------------------------------------------------
@@ -401,7 +495,8 @@ mod lnx {
         };
         let pid = unsafe { libc::fork() };
         if pid == 0 {
-            let ok = make_nondumpable().is_ok() && unsafe { libc::prctl(libc::PR_GET_DUMPABLE) } == 0;
+            let ok =
+                make_nondumpable().is_ok() && unsafe { libc::prctl(libc::PR_GET_DUMPABLE) } == 0;
             unsafe {
                 libc::write(wr, [u8::from(ok)].as_ptr().cast(), 1);
                 libc::sleep(5);
@@ -415,7 +510,10 @@ mod lnx {
         wait(pid);
         assert_eq!(b[0], 1, "PR_SET_DUMPABLE 0");
         // Same uid, but not dumpable: /proc/<pid>/environ is owned by root and unreadable.
-        assert!(environ.is_err() || environ.unwrap().is_empty(), "the environment stayed readable");
+        assert!(
+            environ.is_err() || environ.unwrap().is_empty(),
+            "the environment stayed readable"
+        );
     }
 
     // @spec LNX-SELF-002
@@ -423,9 +521,14 @@ mod lnx {
         let before = std::fs::read("/proc/self/cmdline").unwrap();
         let s = session();
         let mut spec = s.spec();
-        spec.provenance.insert("write:/x".into(), "user:secret-looking:1:1".into());
+        spec.provenance
+            .insert("write:/x".into(), "user:secret-looking:1:1".into());
         let (_st, _r) = s.run(&spec, "print hi");
-        assert_eq!(std::fs::read("/proc/self/cmdline").unwrap(), before, "the sandbox never rewrites the supervisor's argv");
+        assert_eq!(
+            std::fs::read("/proc/self/cmdline").unwrap(),
+            before,
+            "the sandbox never rewrites the supervisor's argv"
+        );
     }
 
     // -----------------------------------------------------------------------------------------
@@ -489,11 +592,26 @@ mod lnx {
         std::fs::write(&f, b"precious").unwrap();
         let mut spec = s.spec();
         spec.read.push(canon(ro.path()));
-        let (_st, r) = s.run(&spec, &format!("trunc_ro {}; syscall {} -100 0 0 0", f.display(), nr(sys::OPENAT2)));
+        let (_st, r) = s.run(
+            &spec,
+            &format!(
+                "trunc_ro {}; syscall {} -100 0 0 0",
+                f.display(),
+                nr(sys::OPENAT2)
+            ),
+        );
         assert!(denied(&r[0]), "O_RDONLY|O_TRUNC on a read grant: {r:?}");
-        assert_eq!(std::fs::read(&f).unwrap(), b"precious", "the file was truncated");
+        assert_eq!(
+            std::fs::read(&f).unwrap(),
+            b"precious",
+            "the file was truncated"
+        );
         if layers().landlock_abi.unwrap() < 3 {
-            assert_eq!(errno_of(&r[1]), Some(libc::ENOSYS), "openat2 below ABI 3: {r:?}");
+            assert_eq!(
+                errno_of(&r[1]),
+                Some(libc::ENOSYS),
+                "openat2 below ABI 3: {r:?}"
+            );
         }
     }
 
@@ -503,14 +621,20 @@ mod lnx {
             return;
         }
         let s = session();
-        let (_st, r) = s.run(&s.spec(), &format!("socket 1 1 0; syscall {} 3 8 1", nr(sys::FCNTL)));
+        let (_st, r) = s.run(
+            &s.spec(),
+            &format!("socket 1 1 0; syscall {} 3 8 1", nr(sys::FCNTL)),
+        );
         assert_eq!(errno_of(&r[1]), Some(libc::EPERM), "{r:?}");
     }
 
     // @spec LNX-SC-015
     pub fn sc_015_order_and_handshake() {
         let s = session();
-        let (st, r) = s.run(&s.spec(), "status_field NoNewPrivs; status_field Seccomp; status_field Seccomp_filters");
+        let (st, r) = s.run(
+            &s.spec(),
+            "status_field NoNewPrivs; status_field Seccomp; status_field Seccomp_filters",
+        );
         assert_eq!(exited(st), Some(0));
         assert_eq!(val(&r[0]), "1");
         assert_eq!(val(&r[1]), "2");
@@ -524,7 +648,10 @@ mod lnx {
     pub fn net_001_proxy_connect_and_port_published() {
         let s = session();
         let port = s.proxy.local_addr().unwrap().port();
-        let (_st, r) = s.run(&s.spec(), &format!("socket 2 1 0; connect 127.0.0.1:{port}; name"));
+        let (_st, r) = s.run(
+            &s.spec(),
+            &format!("socket 2 1 0; connect 127.0.0.1:{port}; name"),
+        );
         assert_eq!(r[1], "ok", "{r:?}");
         let local: u16 = val(&r[2]).rsplit(':').next().unwrap().parse().unwrap();
         assert_eq!(*s.published.lock().unwrap(), vec![local]);
@@ -541,7 +668,10 @@ mod lnx {
         let (_l2, unlisted) = listener();
         let mut spec = s.spec();
         spec.loopback_ports.push(listed);
-        spec.provenance.insert(format!("loopback_ports:{listed}"), "user:config.toml:4:20".into());
+        spec.provenance.insert(
+            format!("loopback_ports:{listed}"),
+            "user:config.toml:4:20".into(),
+        );
         let (_st, r) = s.run(
             &spec,
             &format!(
@@ -551,11 +681,27 @@ mod lnx {
         assert_eq!(r[1], "ok", "{r:?}");
         assert_eq!(errno_of(&r[3]), Some(libc::EACCES), "{r:?}");
         assert_eq!(r[5], "ok", "0.0.0.0 connects to loopback: {r:?}");
-        assert_ne!(errno_of(&r[7]), Some(libc::EACCES), "127.0.0.2 is loopback (refused by the kernel, not by policy): {r:?}");
+        assert_ne!(
+            errno_of(&r[7]),
+            Some(libc::EACCES),
+            "127.0.0.2 is loopback (refused by the kernel, not by policy): {r:?}"
+        );
         let ev = s.connects();
-        let allow = ev.iter().find(|e| e["dest"] == format!("127.0.0.1:{listed}")).unwrap();
-        assert!(allow["rule"].as_str().unwrap().contains("user:config.toml:4:20"), "provenance: {allow}");
-        let deny = ev.iter().find(|e| e["dest"] == format!("127.0.0.1:{unlisted}")).unwrap();
+        let allow = ev
+            .iter()
+            .find(|e| e["dest"] == format!("127.0.0.1:{listed}"))
+            .unwrap();
+        assert!(
+            allow["rule"]
+                .as_str()
+                .unwrap()
+                .contains("user:config.toml:4:20"),
+            "provenance: {allow}"
+        );
+        let deny = ev
+            .iter()
+            .find(|e| e["dest"] == format!("127.0.0.1:{unlisted}"))
+            .unwrap();
         assert!(deny["decision"].as_str().unwrap().starts_with("deny"));
     }
 
@@ -604,7 +750,11 @@ mod lnx {
         assert_eq!(r[1], "ok", "under a write grant: {r:?}");
         assert_eq!(r[3], "ok", "listed: {r:?}");
         assert_eq!(errno_of(&r[5]), Some(libc::EACCES), "elsewhere: {r:?}");
-        assert_eq!(errno_of(&r[7]), Some(libc::EACCES), "a symlink in a write grant to a socket elsewhere: {r:?}");
+        assert_eq!(
+            errno_of(&r[7]),
+            Some(libc::EACCES),
+            "a symlink in a write grant to a socket elsewhere: {r:?}"
+        );
         assert_eq!(r[9], "ok", "relative to the agent's cwd: {r:?}");
     }
 
@@ -620,13 +770,27 @@ mod lnx {
                 "socket 1 1 0; connect abstract:airlock-x; socket 1 1 0; bind abstract:airlock-y; socket 2 1 0; connect 127.0.0.1:{listed}; connect 127.0.0.1:{listed}; connect unspec; socket 2 1 0; connect [::1]:{listed}"
             ),
         );
-        assert_eq!(errno_of(&r[1]), Some(libc::EACCES), "abstract connect: {r:?}");
+        assert_eq!(
+            errno_of(&r[1]),
+            Some(libc::EACCES),
+            "abstract connect: {r:?}"
+        );
         assert_eq!(errno_of(&r[3]), Some(libc::EACCES), "abstract bind: {r:?}");
         assert_eq!(r[5], "ok");
-        assert_eq!(r[6], "ok", "a repeated connect to the same peer returns 0: {r:?}");
+        assert_eq!(
+            r[6], "ok",
+            "a repeated connect to the same peer returns 0: {r:?}"
+        );
         assert_eq!(r[7], "ok", "AF_UNSPEC is performed: {r:?}");
-        assert_eq!(errno_of(&r[9]), Some(libc::EINVAL), "family mismatch: {r:?}");
-        assert!(s.connects().iter().all(|e| e["dest"] != "unspec"), "AF_UNSPEC is not audited");
+        assert_eq!(
+            errno_of(&r[9]),
+            Some(libc::EINVAL),
+            "family mismatch: {r:?}"
+        );
+        assert!(
+            s.connects().iter().all(|e| e["dest"] != "unspec"),
+            "AF_UNSPEC is not audited"
+        );
     }
 
     // @spec LNX-NOTIF-002
@@ -635,9 +799,16 @@ mod lnx {
         let (_l, listed) = listener();
         let mut spec = s.spec();
         spec.loopback_ports.push(listed);
-        let (_st, r) = s.run(&spec, &format!("nondumpable; socket 2 1 0; connect 127.0.0.1:{listed}"));
+        let (_st, r) = s.run(
+            &spec,
+            &format!("nondumpable; socket 2 1 0; connect 127.0.0.1:{listed}"),
+        );
         assert_eq!(errno_of(&r[2]), Some(libc::EACCES), "{r:?}");
-        assert!(s.connects().iter().any(|e| e["reason"] == "supervisor_cannot_inspect"));
+        assert!(
+            s.connects()
+                .iter()
+                .any(|e| e["reason"] == "supervisor_cannot_inspect")
+        );
     }
 
     /// A loopback listener whose backlog is full: further connects hang in SYN_SENT.
@@ -648,7 +819,10 @@ mod lnx {
         let port = l.local_addr().unwrap().port();
         let mut held = vec![];
         for _ in 0..4 {
-            if let Ok(s) = std::net::TcpStream::connect_timeout(&format!("127.0.0.1:{port}").parse().unwrap(), Duration::from_millis(200)) {
+            if let Ok(s) = std::net::TcpStream::connect_timeout(
+                &format!("127.0.0.1:{port}").parse().unwrap(),
+                Duration::from_millis(200),
+            ) {
                 held.push(s);
             }
         }
@@ -661,7 +835,9 @@ mod lnx {
         let (_held, _l, hole) = black_hole();
         let mut spec = s.spec();
         spec.loopback_ports.push(hole);
-        let hang: Vec<String> = (0..8).map(|_| format!("socket 2 1 0; connect 127.0.0.1:{hole}")).collect();
+        let hang: Vec<String> = (0..8)
+            .map(|_| format!("socket 2 1 0; connect 127.0.0.1:{hole}"))
+            .collect();
         let slow = s.start(&spec, &hang.join("; "));
         std::thread::sleep(Duration::from_millis(300));
         let t0 = Instant::now();
@@ -670,7 +846,10 @@ mod lnx {
         unsafe { libc::kill(slow.pid, libc::SIGKILL) };
         wait(slow.pid);
         assert_eq!(errno_of(&r[1]), Some(libc::EACCES));
-        assert!(el < Duration::from_millis(1500), "a denial waited behind slow connects: {el:?}");
+        assert!(
+            el < Duration::from_millis(1500),
+            "a denial waited behind slow connects: {el:?}"
+        );
     }
 
     // @spec LNX-NOTIF-005
@@ -683,7 +862,10 @@ mod lnx {
         let (_st, r) = s.run(&spec, &format!("socket 2 1 0; connect 127.0.0.1:{hole}"));
         let el = t0.elapsed();
         assert_eq!(errno_of(&r[1]), Some(libc::ETIMEDOUT), "{r:?}");
-        assert!(el >= Duration::from_millis(4500) && el < Duration::from_secs(9), "{el:?}");
+        assert!(
+            el >= Duration::from_millis(4500) && el < Duration::from_secs(9),
+            "{el:?}"
+        );
     }
 
     // @spec LNX-NET-007
@@ -692,7 +874,10 @@ mod lnx {
         let (_l, listed) = listener();
         let mut spec = s.spec();
         spec.loopback_ports.push(listed);
-        let mut r = s.start(&spec, &format!("sleep 300; socket 2 1 0; connect 127.0.0.1:{listed}; connect unspec"));
+        let mut r = s.start(
+            &spec,
+            &format!("sleep 300; socket 2 1 0; connect 127.0.0.1:{listed}; connect unspec"),
+        );
         r.sb.supervisor().unwrap().set_degraded(true);
         wait(r.pid);
         let res = read_results(&r.out);
@@ -718,10 +903,16 @@ mod lnx {
         assert_eq!(&res[1..3], &["ok", "ok"], "{res:?}");
         let p: u16 = val(&res[3]).rsplit(':').next().unwrap().parse().unwrap();
         assert!(bound.contains(&p), "session-bound ports {bound:?} lack {p}");
-        assert!(val(&res[6]).starts_with("127.0.0.1:"), "0.0.0.0 rewritten: {res:?}");
+        assert!(
+            val(&res[6]).starts_with("127.0.0.1:"),
+            "0.0.0.0 rewritten: {res:?}"
+        );
         assert_eq!(res[8], "ok");
         let n = val(&res[9]);
-        assert!(n.starts_with("127.0.0.1:") && !n.ends_with(":0"), "listen without bind binds loopback first: {res:?}");
+        assert!(
+            n.starts_with("127.0.0.1:") && !n.ends_with(":0"),
+            "listen without bind binds loopback first: {res:?}"
+        );
     }
 
     // @spec LNX-BIND-003
@@ -735,8 +926,16 @@ mod lnx {
     // @spec LNX-BIND-004
     pub fn bind_004_non_loopback_address() {
         let s = session();
-        let out = std::process::Command::new("hostname").arg("-I").output().unwrap();
-        let ip = String::from_utf8(out.stdout).unwrap().split_whitespace().find(|a| a.contains('.')).unwrap().to_string();
+        let out = std::process::Command::new("hostname")
+            .arg("-I")
+            .output()
+            .unwrap();
+        let ip = String::from_utf8(out.stdout)
+            .unwrap()
+            .split_whitespace()
+            .find(|a| a.contains('.'))
+            .unwrap()
+            .to_string();
         let (_st, r) = s.run(&s.spec(), &format!("socket 2 1 0; bind {ip}:0"));
         assert_eq!(errno_of(&r[1]), Some(libc::EADDRNOTAVAIL), "{r:?}");
     }
@@ -758,7 +957,11 @@ mod lnx {
         assert_eq!(r[1], "ok", "{r:?}");
         assert!(s.scratch.join("srv.sock").exists());
         assert_eq!(errno_of(&r[3]), Some(libc::EACCES), "{r:?}");
-        assert_eq!(errno_of(&r[5]), Some(libc::EACCES), "parent resolved through a symlink outside: {r:?}");
+        assert_eq!(
+            errno_of(&r[5]),
+            Some(libc::EACCES),
+            "parent resolved through a symlink outside: {r:?}"
+        );
         assert!(!od.join("x.sock").exists());
     }
 
@@ -783,7 +986,11 @@ mod lnx {
         let outsider_alive = outsider.alive();
         assert_eq!(r[1], "ok", "own child: {r:?}");
         assert_eq!(errno_of(&r[2]), Some(libc::EPERM), "the supervisor: {r:?}");
-        assert_eq!(errno_of(&r[3]), Some(libc::EPERM), "an outside process: {r:?}");
+        assert_eq!(
+            errno_of(&r[3]),
+            Some(libc::EPERM),
+            "an outside process: {r:?}"
+        );
         assert_eq!(errno_of(&r[4]), Some(libc::EPERM), "-1: {r:?}");
         assert_eq!(r[5], "ok", "own process group: {r:?}");
         assert_eq!(errno_of(&r[6]), Some(libc::EPERM), "tgkill outside: {r:?}");
@@ -807,7 +1014,10 @@ mod lnx {
         let (_l, listed) = listener();
         let mut spec = s.spec();
         spec.loopback_ports.push(listed);
-        let mut r = s.start(&spec, &format!("sleep 300; socket 2 1 0; connect 127.0.0.1:{listed}; bind 127.0.0.1:0"));
+        let mut r = s.start(
+            &spec,
+            &format!("sleep 300; socket 2 1 0; connect 127.0.0.1:{listed}; bind 127.0.0.1:0"),
+        );
         r.sb.supervisor().unwrap().close();
         wait(r.pid);
         let res = read_results(&r.out);
@@ -821,9 +1031,13 @@ mod lnx {
     // @spec PROC-TRACK-001
     pub fn track_001_enumeration_and_fallback_agree() {
         let s = session();
-        let r = s.start(&s.spec(), "spawn_sleep 2000; spawn_sleep 2000; daemon_sleep 2000; sleep 1500");
+        let r = s.start(
+            &s.spec(),
+            "spawn_sleep 2000; spawn_sleep 2000; daemon_sleep 2000; sleep 1500",
+        );
         std::thread::sleep(Duration::from_millis(300));
-        let mut a = children_via_proc_children(r.pid).expect("CONFIG_PROC_CHILDREN is on in the test VMs");
+        let mut a =
+            children_via_proc_children(r.pid).expect("CONFIG_PROC_CHILDREN is on in the test VMs");
         let mut b = children_via_stat_scan(r.pid);
         a.sort();
         b.sort();
@@ -882,21 +1096,49 @@ mod lnx {
     // @spec PROC-STOP-004, PROC-STOP-005, PROC-STOP-008
     pub fn stop_005_pidfd_verified_kill_until_none_remain() {
         let s = session();
-        let r = s.start(&s.spec(), "ignore 15; spawn_sleep 30000; spawn_sleep 30000; daemon_sleep 30000; sleep 30000");
+        let r = s.start(
+            &s.spec(),
+            "ignore 15; spawn_sleep 30000; spawn_sleep 30000; daemon_sleep 30000; sleep 30000",
+        );
         std::thread::sleep(Duration::from_millis(300));
         let res = read_results(&r.out);
-        let kids: Vec<Pid> = res.iter().take(4).skip(1).map(|l| val(l).parse().unwrap()).collect();
+        let kids: Vec<Pid> = res
+            .iter()
+            .take(4)
+            .skip(1)
+            .map(|l| val(l).parse().unwrap())
+            .collect();
         let outsider = Outsider::spawn();
         let mut t = LinuxTracker::new(r.pid);
-        assert!(!t.signal_verified(outsider.0, 0), "an outside process fails verification");
-        let rep = shutdown(&mut t, &mut NoHooks, ShutdownConfig { grace: Duration::from_millis(200), max_rounds: 50, poll: Duration::from_millis(10) });
+        assert!(
+            !t.signal_verified(outsider.0, 0),
+            "an outside process fails verification"
+        );
+        let rep = shutdown(
+            &mut t,
+            &mut NoHooks,
+            ShutdownConfig {
+                grace: Duration::from_millis(200),
+                max_rounds: 50,
+                poll: Duration::from_millis(10),
+            },
+        );
         std::thread::sleep(Duration::from_millis(100));
         let outsider_alive = outsider.alive();
         for k in &kids {
-            assert!(!alive(*k) || std::fs::read_to_string(format!("/proc/{k}/stat")).map(|s| s.contains(") Z")).unwrap_or(true), "{k} survived");
+            assert!(
+                !alive(*k)
+                    || std::fs::read_to_string(format!("/proc/{k}/stat"))
+                        .map(|s| s.contains(") Z"))
+                        .unwrap_or(true),
+                "{k} survived"
+            );
         }
         assert!(rep.survivors.is_empty(), "{rep:?}");
-        assert!(rep.signalled.iter().any(|x| x.signal == libc::SIGKILL), "TERM-ignoring processes were killed");
+        assert!(
+            rep.signalled.iter().any(|x| x.signal == libc::SIGKILL),
+            "TERM-ignoring processes were killed"
+        );
         assert!(outsider_alive, "an outside process was signalled");
     }
 
@@ -948,9 +1190,22 @@ mod lnx {
         let plain_run = || {
             let out = s.scratch.join(format!("out-{}", unique()));
             let argv = probe_argv(&script);
-            let env = vec![c("AIRLOCK_PROBE=1"), c(format!("AIRLOCK_PROBE_OUT={}", out.display()))];
-            let cmd = Command { program: argv[0].clone(), argv, env, cwd: None };
-            let sp = spawn(&cmd, SpawnOptions::default(), &mut sandbox_core::proc::spawn::NoSandbox).unwrap();
+            let env = vec![
+                c("AIRLOCK_PROBE=1"),
+                c(format!("AIRLOCK_PROBE_OUT={}", out.display())),
+            ];
+            let cmd = Command {
+                program: argv[0].clone(),
+                argv,
+                env,
+                cwd: None,
+            };
+            let sp = spawn(
+                &cmd,
+                SpawnOptions::default(),
+                &mut sandbox_core::proc::spawn::NoSandbox,
+            )
+            .unwrap();
             wait(sp.pid);
             read_results(&out)
         };

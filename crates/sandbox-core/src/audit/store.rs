@@ -15,13 +15,20 @@ use super::writer::SealStatus;
 use crate::sys;
 
 fn err(message: impl Into<String>) -> AuditError {
-    AuditError { message: message.into() }
+    AuditError {
+        message: message.into(),
+    }
 }
 
 /// Verify the sessions directory's owner, mode `0700` and non-symlink status (AUD-STORE-002).
 // @spec AUD-STORE-002
 pub fn check_sessions_dir(dir: &Path) -> Result<(), AuditError> {
-    let fail = |why: String| err(format!("integrity_check_failed: sessions directory {}: {why}", dir.display()));
+    let fail = |why: String| {
+        err(format!(
+            "integrity_check_failed: sessions directory {}: {why}",
+            dir.display()
+        ))
+    };
     let md = fs::symlink_metadata(dir).map_err(|e| fail(e.to_string()))?;
     if md.file_type().is_symlink() {
         return Err(fail("is a symlink; expected a directory".into()));
@@ -30,7 +37,11 @@ pub fn check_sessions_dir(dir: &Path) -> Result<(), AuditError> {
         return Err(fail("is not a directory".into()));
     }
     if md.uid() != sys::uid() {
-        return Err(fail(format!("owned by uid {}, expected uid {}", md.uid(), sys::uid())));
+        return Err(fail(format!(
+            "owned by uid {}, expected uid {}",
+            md.uid(),
+            sys::uid()
+        )));
     }
     let mode = md.mode() & 0o7777;
     if mode != 0o700 {
@@ -77,7 +88,9 @@ pub fn append_index(sessions_dir: &Path, entry: &IndexEntry) -> Result<(), Audit
         .custom_flags(sys::O_NOFOLLOW | sys::O_CLOEXEC)
         .open(&path)
         .map_err(|e| err(format!("{}: {e}", path.display())))?;
-    let n = f.write(&line).map_err(|e| err(format!("{}: {e}", path.display())))?;
+    let n = f
+        .write(&line)
+        .map_err(|e| err(format!("{}: {e}", path.display())))?;
     if n != line.len() {
         return Err(err(format!("{}: short write", path.display())));
     }
@@ -93,7 +106,13 @@ pub fn read_index(sessions_dir: &Path) -> Result<Vec<IndexEntry>, AuditError> {
     };
     let mut out = Vec::new();
     for (n, line) in text.lines().enumerate() {
-        let bad = || err(format!("{}:{}: malformed index entry", path.display(), n + 1));
+        let bad = || {
+            err(format!(
+                "{}:{}: malformed index entry",
+                path.display(),
+                n + 1
+            ))
+        };
         let v: Value = serde_json::from_str(line).map_err(|_| bad())?;
         let s = |k: &str| v.get(k).and_then(Value::as_str).ok_or_else(bad);
         let status = match s("status")? {
@@ -102,7 +121,10 @@ pub fn read_index(sessions_dir: &Path) -> Result<Vec<IndexEntry>, AuditError> {
             "seal_failed" => SealStatus::SealFailed,
             _ => return Err(bad()),
         };
-        let hash: [u8; 32] = hex::decode(s("final_hash")?).ok().and_then(|h| h.try_into().ok()).ok_or_else(bad)?;
+        let hash: [u8; 32] = hex::decode(s("final_hash")?)
+            .ok()
+            .and_then(|h| h.try_into().ok())
+            .ok_or_else(bad)?;
         out.push(IndexEntry {
             session_id: s("session_id")?.to_string(),
             start: time::parse(s("start")?).ok_or_else(bad)?,
@@ -122,7 +144,9 @@ pub enum ResolveError {
 
 /// Session logs in the directory: (ULID, path, size).
 fn sessions(dir: &Path) -> Vec<(Ulid, PathBuf, u64)> {
-    let Ok(rd) = fs::read_dir(dir) else { return vec![] };
+    let Ok(rd) = fs::read_dir(dir) else {
+        return vec![];
+    };
     let mut out: Vec<(Ulid, PathBuf, u64)> = rd
         .filter_map(Result::ok)
         .filter_map(|e| {
@@ -142,17 +166,25 @@ fn sessions(dir: &Path) -> Vec<(Ulid, PathBuf, u64)> {
 pub fn resolve_session(sessions_dir: &Path, query: &str) -> Result<PathBuf, ResolveError> {
     let all = sessions(sessions_dir);
     if query == "last" {
-        return all.last().map(|(_, p, _)| p.clone()).ok_or(ResolveError::NotFound);
+        return all
+            .last()
+            .map(|(_, p, _)| p.clone())
+            .ok_or(ResolveError::NotFound);
     }
     if query.is_empty() {
         return Err(ResolveError::NotFound);
     }
     let q = query.to_ascii_uppercase();
-    let hits: Vec<&(Ulid, PathBuf, u64)> = all.iter().filter(|(id, _, _)| id.to_string().starts_with(&q)).collect();
+    let hits: Vec<&(Ulid, PathBuf, u64)> = all
+        .iter()
+        .filter(|(id, _, _)| id.to_string().starts_with(&q))
+        .collect();
     match hits.as_slice() {
         [] => Err(ResolveError::NotFound),
         [(_, p, _)] => Ok(p.clone()),
-        many => Err(ResolveError::Ambiguous(many.iter().map(|(id, _, _)| id.to_string()).collect())),
+        many => Err(ResolveError::Ambiguous(
+            many.iter().map(|(id, _, _)| id.to_string()).collect(),
+        )),
     }
 }
 
@@ -173,12 +205,20 @@ impl Retention {
     /// 30 days, 20 sessions, 1 GiB.
     // @spec AUD-STORE-006
     pub fn defaults() -> Retention {
-        Retention { max_age_days: 30, keep_newest: MIN_KEEP, max_bytes: 1 << 30 }
+        Retention {
+            max_age_days: 30,
+            keep_newest: MIN_KEEP,
+            max_bytes: 1 << 30,
+        }
     }
 
     /// Apply `[audit]` settings, never going below the floor (AUD-STORE-009).
     // @spec AUD-STORE-009
-    pub fn from_config(days: Option<u32>, sessions: Option<u32>, max_bytes: Option<u64>) -> Retention {
+    pub fn from_config(
+        days: Option<u32>,
+        sessions: Option<u32>,
+        max_bytes: Option<u64>,
+    ) -> Retention {
         let d = Retention::defaults();
         Retention {
             max_age_days: days.unwrap_or(d.max_age_days).max(MIN_AGE_DAYS),
@@ -191,7 +231,11 @@ impl Retention {
 /// Prune under the prune lock, skipping locked logs; returns the deleted session ids
 /// (AUD-STORE-006 to AUD-STORE-008).
 // @spec AUD-STORE-006, AUD-STORE-007, AUD-STORE-008
-pub fn prune(sessions_dir: &Path, now: SystemTime, retention: Retention) -> Result<Vec<String>, AuditError> {
+pub fn prune(
+    sessions_dir: &Path,
+    now: SystemTime,
+    retention: Retention,
+) -> Result<Vec<String>, AuditError> {
     let lock_path = sessions_dir.join(".prune.lock");
     let lock = OpenOptions::new()
         .read(true)
@@ -208,7 +252,10 @@ pub fn prune(sessions_dir: &Path, now: SystemTime, retention: Retention) -> Resu
     let all = sessions(sessions_dir);
     let day = Duration::from_secs(86_400);
     // Age from the ULID timestamp, never file metadata (AUD-STORE-007).
-    let age = |id: &Ulid| now.duration_since(UNIX_EPOCH + Duration::from_millis(id.timestamp_ms())).unwrap_or_default();
+    let age = |id: &Ulid| {
+        now.duration_since(UNIX_EPOCH + Duration::from_millis(id.timestamp_ms()))
+            .unwrap_or_default()
+    };
     let newest_floor = all.len().saturating_sub(retention.keep_newest as usize);
     let prunable = |i: usize, id: &Ulid| i < newest_floor && age(id) >= day * MIN_AGE_DAYS;
     let mut deleted = Vec::new();
@@ -216,7 +263,9 @@ pub fn prune(sessions_dir: &Path, now: SystemTime, retention: Retention) -> Resu
     let try_delete = |i: usize, deleted: &mut Vec<String>, alive: &mut Vec<bool>| -> bool {
         let (id, path, _) = &all[i];
         // Skip a log held by a running session (AUD-STORE-008).
-        let Ok(f) = File::open(path) else { return false };
+        let Ok(f) = File::open(path) else {
+            return false;
+        };
         if !sys::lock_exclusive_nb(&f).unwrap_or(false) {
             return false;
         }
@@ -232,7 +281,12 @@ pub fn prune(sessions_dir: &Path, now: SystemTime, retention: Retention) -> Resu
             try_delete(i, &mut deleted, &mut alive);
         }
     }
-    let mut total: u64 = all.iter().zip(&alive).filter(|(_, a)| **a).map(|((_, _, s), _)| *s).sum();
+    let mut total: u64 = all
+        .iter()
+        .zip(&alive)
+        .filter(|(_, a)| **a)
+        .map(|((_, _, s), _)| *s)
+        .sum();
     for (i, (id, _, size)) in all.iter().enumerate() {
         if total <= retention.max_bytes {
             break;

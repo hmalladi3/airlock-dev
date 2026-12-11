@@ -40,14 +40,21 @@ pub enum ExportError {
     Invalid(String),
 }
 
-static URL: LazyLock<Regex> = LazyLock::new(|| Regex::new(r#"[A-Za-z][A-Za-z0-9+.\-]*://[^\s"'<>]+"#).unwrap());
+static URL: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r#"[A-Za-z][A-Za-z0-9+.\-]*://[^\s"'<>]+"#).unwrap());
 
 fn path_char(c: char) -> bool {
     c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-')
 }
 
 /// Replace `needle` where it starts on a boundary (`before`) and ends on one (`after`).
-fn replace_bounded(s: &str, needle: &str, repl: &str, before: impl Fn(char) -> bool, after: impl Fn(char) -> bool) -> String {
+fn replace_bounded(
+    s: &str,
+    needle: &str,
+    repl: &str,
+    before: impl Fn(char) -> bool,
+    after: impl Fn(char) -> bool,
+) -> String {
     if needle.is_empty() || !s.contains(needle) {
         return s.to_string();
     }
@@ -76,14 +83,20 @@ fn internal_ip(ip: IpAddr) -> bool {
         IpAddr::V4(v4) => internal_v4(v4),
         IpAddr::V6(v6) => {
             let s = v6.segments();
-            v6.is_loopback() || (s[0] & 0xfe00) == 0xfc00 || (s[0] & 0xffc0) == 0xfe80 || v6.to_ipv4_mapped().is_some_and(internal_v4)
+            v6.is_loopback()
+                || (s[0] & 0xfe00) == 0xfc00
+                || (s[0] & 0xffc0) == 0xfe80
+                || v6.to_ipv4_mapped().is_some_and(internal_v4)
         }
     }
 }
 
 fn internal_v4(v4: Ipv4Addr) -> bool {
     let o = v4.octets();
-    v4.is_private() || v4.is_loopback() || v4.is_link_local() || (o[0] == 100 && (o[1] & 0xc0) == 64)
+    v4.is_private()
+        || v4.is_loopback()
+        || v4.is_link_local()
+        || (o[0] == 100 && (o[1] & 0xc0) == 64)
 }
 
 struct Redactor<'a> {
@@ -108,7 +121,10 @@ impl<'a> Redactor<'a> {
     fn internal_host(&self, host: &str) -> bool {
         let h = host.trim_end_matches('.').to_ascii_lowercase();
         if self.opts.internal_domains.iter().any(|d| {
-            let d = d.trim_start_matches("*.").trim_end_matches('.').to_ascii_lowercase();
+            let d = d
+                .trim_start_matches("*.")
+                .trim_end_matches('.')
+                .to_ascii_lowercase();
             h == d || h.ends_with(&format!(".{d}"))
         }) {
             return true;
@@ -123,9 +139,17 @@ impl<'a> Redactor<'a> {
     /// A host or address, pseudonymized when internal.
     fn host(&mut self, host: &str) -> String {
         if let Ok(ip) = host.parse::<IpAddr>() {
-            return if internal_ip(ip) { self.pseudonym("ip", &ip.to_string()) } else { host.to_string() };
+            return if internal_ip(ip) {
+                self.pseudonym("ip", &ip.to_string())
+            } else {
+                host.to_string()
+            };
         }
-        if self.internal_host(host) { self.pseudonym("host", &host.to_ascii_lowercase()) } else { host.to_string() }
+        if self.internal_host(host) {
+            self.pseudonym("host", &host.to_ascii_lowercase())
+        } else {
+            host.to_string()
+        }
     }
 
     /// `host:port`, `[v6]:port`, `ip:port`, or a unix socket path.
@@ -133,7 +157,11 @@ impl<'a> Redactor<'a> {
         if d.starts_with('/') {
             let home = self.opts.home.to_string_lossy().to_string();
             let under_home = !home.is_empty() && (d == home || d.starts_with(&format!("{home}/")));
-            return if under_home { self.pseudonym("path", d) } else { d.to_string() };
+            return if under_home {
+                self.pseudonym("path", d)
+            } else {
+                d.to_string()
+            };
         }
         if let Some(rest) = d.strip_prefix('[')
             && let Some((h, port)) = rest.split_once(']')
@@ -142,7 +170,9 @@ impl<'a> Redactor<'a> {
             return format!("[{p}]{port}");
         }
         match d.rsplit_once(':') {
-            Some((h, p)) if !h.contains(':') && p.bytes().all(|b| b.is_ascii_digit()) => format!("{}:{p}", self.host(h)),
+            Some((h, p)) if !h.contains(':') && p.bytes().all(|b| b.is_ascii_digit()) => {
+                format!("{}:{p}", self.host(h))
+            }
             _ if d.parse::<Ipv6Addr>().is_ok() => self.host(d),
             _ => self.host(d),
         }
@@ -153,7 +183,10 @@ impl<'a> Redactor<'a> {
         if !s.contains("://") {
             return s.to_string();
         }
-        URL.replace_all(s, |c: &regex::Captures| parse_url(&c[0]).map_or_else(|| c[0].to_string(), |u| u.render())).into_owned()
+        URL.replace_all(s, |c: &regex::Captures| {
+            parse_url(&c[0]).map_or_else(|| c[0].to_string(), |u| u.render())
+        })
+        .into_owned()
     }
 
     fn url_hosts(&mut self, s: &str) -> String {
@@ -173,8 +206,16 @@ impl<'a> Redactor<'a> {
         let project = self.opts.project_root.to_string_lossy();
         let home = self.opts.home.to_string_lossy();
         let not_path = |c: char| !path_char(c) && c != '/';
-        let mut out = replace_bounded(s, project.trim_end_matches('/'), "{project}", not_path, |c| !path_char(c));
-        out = replace_bounded(&out, home.trim_end_matches('/'), "~", not_path, |c| !path_char(c));
+        let mut out = replace_bounded(
+            s,
+            project.trim_end_matches('/'),
+            "{project}",
+            not_path,
+            |c| !path_char(c),
+        );
+        out = replace_bounded(&out, home.trim_end_matches('/'), "~", not_path, |c| {
+            !path_char(c)
+        });
         let word = |c: char| !(c.is_ascii_alphanumeric() || c == '_');
         replace_bounded(&out, &self.opts.username, "<user>", word, word)
     }
@@ -197,9 +238,15 @@ impl<'a> Redactor<'a> {
             Value::String(s) => Value::String(self.string(key, s)),
             Value::Array(a) => {
                 if key == Some("argv") && a.iter().all(Value::is_string) {
-                    let argv: Vec<String> = a.iter().map(|x| x.as_str().unwrap().to_string()).collect();
+                    let argv: Vec<String> =
+                        a.iter().map(|x| x.as_str().unwrap().to_string()).collect();
                     let scrubbed = self.scrubber.scrub_argv(&argv);
-                    return Value::Array(scrubbed.iter().map(|s| Value::String(self.paths(s))).collect());
+                    return Value::Array(
+                        scrubbed
+                            .iter()
+                            .map(|s| Value::String(self.paths(s)))
+                            .collect(),
+                    );
                 }
                 Value::Array(a.iter().map(|x| self.value(key, x)).collect())
             }
@@ -259,11 +306,27 @@ pub fn export(log: &[u8], opts: &ExportOptions) -> Result<Vec<u8>, ExportError> 
         return Err(ExportError::SourceNotIntact(label));
     }
     let (lines, _) = split_lines(log);
-    let source: Vec<Map<String, Value>> =
-        lines.iter().filter_map(|l| serde_json::from_slice::<Value>(l).ok()).filter_map(|v| v.as_object().cloned()).collect();
-    let source_hash = source.last().and_then(|r| r.get("hash")).cloned().unwrap_or(Value::Null);
-    let first_ts = source.first().and_then(|r| r.get("ts")).cloned().unwrap_or(Value::Null);
-    let mut red = Redactor { opts, scrubber: Scrubber::new(), names: HashMap::new(), next: HashMap::new() };
+    let source: Vec<Map<String, Value>> = lines
+        .iter()
+        .filter_map(|l| serde_json::from_slice::<Value>(l).ok())
+        .filter_map(|v| v.as_object().cloned())
+        .collect();
+    let source_hash = source
+        .last()
+        .and_then(|r| r.get("hash"))
+        .cloned()
+        .unwrap_or(Value::Null);
+    let first_ts = source
+        .first()
+        .and_then(|r| r.get("ts"))
+        .cloned()
+        .unwrap_or(Value::Null);
+    let mut red = Redactor {
+        opts,
+        scrubber: Scrubber::new(),
+        names: HashMap::new(),
+        next: HashMap::new(),
+    };
     let mut records = vec![
         json!({
             "v": 1, "ev_ns": "0", "ts": first_ts, "type": "export.header",
@@ -284,7 +347,10 @@ pub fn export(log: &[u8], opts: &ExportOptions) -> Result<Vec<u8>, ExportError> 
                 out.insert(k.into(), x.clone());
             }
         }
-        out.insert("data".into(), red.value(None, r.get("data").unwrap_or(&Value::Null)));
+        out.insert(
+            "data".into(),
+            red.value(None, r.get("data").unwrap_or(&Value::Null)),
+        );
         records.push(out);
     }
     let chained = chain(records);

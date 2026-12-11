@@ -94,7 +94,11 @@ fn es_number(x: f64) -> String {
         format!("0.{}{digits}", "0".repeat((-n) as usize))
     } else {
         let sign = if n - 1 < 0 { '-' } else { '+' };
-        let rest = if k > 1 { format!(".{}", &digits[1..]) } else { String::new() };
+        let rest = if k > 1 {
+            format!(".{}", &digits[1..])
+        } else {
+            String::new()
+        };
         format!("{}{rest}e{sign}{}", &digits[..1], (n - 1).abs())
     };
     if neg { format!("-{body}") } else { body }
@@ -105,7 +109,15 @@ mod tests {
     use super::*;
     #[test]
     fn numbers() {
-        for (x, s) in [(1.0, "1"), (0.5, "0.5"), (1e21, "1e+21"), (1e-7, "1e-7"), (123.456, "123.456"), (-0.000001, "-0.000001"), (1e20, "100000000000000000000")] {
+        for (x, s) in [
+            (1.0, "1"),
+            (0.5, "0.5"),
+            (1e21, "1e+21"),
+            (1e-7, "1e-7"),
+            (123.456, "123.456"),
+            (-0.000001, "-0.000001"),
+            (1e20, "100000000000000000000"),
+        ] {
             assert_eq!(es_number(x), s);
         }
     }

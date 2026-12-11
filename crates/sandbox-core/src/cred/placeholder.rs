@@ -25,10 +25,18 @@ fn random_key() -> std::io::Result<[u8; 32]> {
 /// Write `key` to `path` through an exclusive 0600 temp file and a rename.
 fn store(path: &Path, key: &[u8; 32]) -> std::io::Result<()> {
     let dir = path.parent().expect("key path has a parent");
-    std::fs::DirBuilder::new().recursive(true).mode(0o700).create(dir)?;
+    std::fs::DirBuilder::new()
+        .recursive(true)
+        .mode(0o700)
+        .create(dir)?;
     let tmp = dir.join(format!(".placeholder.key.{}", std::process::id()));
     let _ = std::fs::remove_file(&tmp);
-    let mut f = std::fs::OpenOptions::new().write(true).create_new(true).mode(0o600).custom_flags(libc::O_NOFOLLOW).open(&tmp)?;
+    let mut f = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .custom_flags(libc::O_NOFOLLOW)
+        .open(&tmp)?;
     f.write_all(key)?;
     f.sync_all()?;
     std::fs::rename(&tmp, path)
@@ -39,8 +47,15 @@ fn hmac_sha256(key: &[u8; 32], msg: &[u8]) -> [u8; 32] {
     k[..32].copy_from_slice(key);
     let ipad: Vec<u8> = k.iter().map(|b| b ^ 0x36).collect();
     let opad: Vec<u8> = k.iter().map(|b| b ^ 0x5c).collect();
-    let inner = Sha256::new().chain_update(&ipad).chain_update(msg).finalize();
-    Sha256::new().chain_update(&opad).chain_update(inner).finalize().into()
+    let inner = Sha256::new()
+        .chain_update(&ipad)
+        .chain_update(msg)
+        .finalize();
+    Sha256::new()
+        .chain_update(&opad)
+        .chain_update(inner)
+        .finalize()
+        .into()
 }
 
 impl PlaceholderKey {
@@ -53,7 +68,10 @@ impl PlaceholderKey {
         let path = key_path(state_dir);
         match std::fs::read(&path) {
             Ok(b) if b.len() == 32 => Ok(PlaceholderKey(b.try_into().expect("32 bytes"))),
-            Ok(_) => Err(std::io::Error::new(std::io::ErrorKind::InvalidData, format!("{} is not a 32-byte key", path.display()))),
+            Ok(_) => Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                format!("{} is not a 32-byte key", path.display()),
+            )),
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
                 let k = random_key()?;
                 store(&path, &k)?;
@@ -79,6 +97,9 @@ impl PlaceholderKey {
             *d = BASE62[(n % 62) as usize];
             n /= 62;
         }
-        format!("{prefix}airlock_{name}_{}", std::str::from_utf8(&digits).expect("ascii"))
+        format!(
+            "{prefix}airlock_{name}_{}",
+            std::str::from_utf8(&digits).expect("ascii")
+        )
     }
 }

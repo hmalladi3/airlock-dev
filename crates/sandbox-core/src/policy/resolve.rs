@@ -9,12 +9,14 @@ use sha2::{Digest, Sha256};
 
 use super::builtin::{BuiltinProvider, preset_layer};
 use super::managed::SignedFileProvider;
-use super::paths::{CanonCache, Tokens, expand, is_within, key, keys_related, volume_is_case_insensitive};
+use super::paths::{
+    CanonCache, Tokens, expand, is_within, key, keys_related, volume_is_case_insensitive,
+};
 use super::providers::{ProjectFileProvider, UserFileProvider, load_user_layer};
 use super::trust::TrustStore;
 use super::{
-    AuditSection, CredentialEntry, DomainPattern, GateEntry, LayerKind, LoadContext, PolicyError, PolicyLayer, PolicyProvider,
-    Provenance, Rule, TrustClass, Unknown, WarningsSection,
+    AuditSection, CredentialEntry, DomainPattern, GateEntry, LayerKind, LoadContext, PolicyError,
+    PolicyLayer, PolicyProvider, Provenance, Rule, TrustClass, Unknown, WarningsSection,
 };
 
 /// Called between the trust gate and canonicalization (POL-TRUST-009, CLI-SEED-001).
@@ -84,7 +86,11 @@ pub struct Resolver {
 }
 
 fn tokens(ctx: &LoadContext) -> Tokens {
-    Tokens { home: ctx.locations.home.clone(), project: ctx.project_root.clone(), tmp: ctx.tmp_dir.clone() }
+    Tokens {
+        home: ctx.locations.home.clone(),
+        project: ctx.project_root.clone(),
+        tmp: ctx.tmp_dir.clone(),
+    }
 }
 
 impl Resolver {
@@ -102,7 +108,12 @@ impl Resolver {
         {
             let t = tokens(ctx);
             let path = expand(&m.path, &t)?;
-            let write_grants = u.filesystem.write.iter().filter_map(|r| expand(&r.value, &t).ok()).collect();
+            let write_grants = u
+                .filesystem
+                .write
+                .iter()
+                .filter_map(|r| expand(&r.value, &t).ok())
+                .collect();
             v.push(Box::new(SignedFileProvider {
                 path,
                 pubkey: m.pubkey.clone(),
@@ -118,19 +129,30 @@ impl Resolver {
             col: None,
             message: format!("cannot open the trust store: {e}"),
         })?;
-        v.push(Box::new(ProjectFileProvider { store, reviewer: Mutex::new(reviewer) }));
+        v.push(Box::new(ProjectFileProvider {
+            store,
+            reviewer: Mutex::new(reviewer),
+        }));
         Ok(v)
     }
 
     // @spec POL-PROV-001, POL-PROV-003, POL-PROV-006, POL-TRUST-009
-    pub fn resolve(&self, ctx: &LoadContext, hooks: &mut dyn ResolveHooks) -> Result<ResolvedPolicy, PolicyError> {
+    pub fn resolve(
+        &self,
+        ctx: &LoadContext,
+        hooks: &mut dyn ResolveHooks,
+    ) -> Result<ResolvedPolicy, PolicyError> {
         let mut layers = vec![];
         let mut ids = vec![];
         for p in &self.providers {
             ids.push(p.id().to_string());
             for mut l in p.load(ctx)? {
                 if l.kind.is_none() {
-                    l.kind = Some(if p.trust() == TrustClass::Untrusted { LayerKind::Project } else { LayerKind::User });
+                    l.kind = Some(if p.trust() == TrustClass::Untrusted {
+                        LayerKind::Project
+                    } else {
+                        LayerKind::User
+                    });
                 }
                 layers.push(l);
             }
@@ -158,15 +180,32 @@ fn order(layers: &[PolicyLayer]) -> Vec<&PolicyLayer> {
 /// Presets named by `extends` in any layer, once each, in first-listed order.
 fn applied_presets(layers: &[&PolicyLayer]) -> Vec<String> {
     let mut seen = HashSet::new();
-    layers.iter().flat_map(|l| l.extends.iter()).map(|r| r.value.clone()).filter(|n| seen.insert(n.clone())).collect()
+    layers
+        .iter()
+        .flat_map(|l| l.extends.iter())
+        .map(|r| r.value.clone())
+        .filter(|n| seen.insert(n.clone()))
+        .collect()
 }
 
 fn at(spec: &'static str, prov: &Provenance, message: String) -> PolicyError {
-    PolicyError { spec, file: Some(PathBuf::from(&prov.source)), line: Some(prov.line), col: Some(prov.col), message }
+    PolicyError {
+        spec,
+        file: Some(PathBuf::from(&prov.source)),
+        line: Some(prov.line),
+        col: Some(prov.col),
+        message,
+    }
 }
 
 /// Merge a named entry with the collision rules (POL-MERGE-003).
-fn merge_named<T>(acc: &mut Vec<(LayerKind, Rule<T>)>, k: LayerKind, rule: Rule<T>, key: impl Fn(&T) -> String, what: &str) -> Result<(), PolicyError> {
+fn merge_named<T>(
+    acc: &mut Vec<(LayerKind, Rule<T>)>,
+    k: LayerKind,
+    rule: Rule<T>,
+    key: impl Fn(&T) -> String,
+    what: &str,
+) -> Result<(), PolicyError> {
     let name = key(&rule.value);
     match acc.iter().position(|(_, r)| key(&r.value) == name) {
         None => acc.push((k, rule)),
@@ -179,7 +218,10 @@ fn merge_named<T>(acc: &mut Vec<(LayerKind, Rule<T>)>, k: LayerKind, rule: Rule<
                 return Err(at(
                     "POL-MERGE-003",
                     &rule.prov,
-                    format!("{what} {name:?} is already defined by {} ({}:{}); only the user config may replace a built-in or preset entry", p.provider, p.source, p.line),
+                    format!(
+                        "{what} {name:?} is already defined by {} ({}:{}); only the user config may replace a built-in or preset entry",
+                        p.provider, p.source, p.line
+                    ),
                 ));
             }
         }
@@ -192,14 +234,29 @@ fn merge_named<T>(acc: &mut Vec<(LayerKind, Rule<T>)>, k: LayerKind, rule: Rule<
 /// `layers` must be in provider order; each layer's `kind` must be set.
 // @spec POL-MERGE-001, POL-MERGE-002, POL-MERGE-003, POL-MERGE-004, POL-MERGE-005, POL-MERGE-006, POL-MERGE-007
 // @spec POL-MERGE-008, POL-MERGE-009, POL-MERGE-010, POL-MERGE-011, POL-PATH-005, POL-PATH-007, POL-PROJ-005, POL-LOC-004
-pub fn merge_layers(layers: &[PolicyLayer], ctx: &LoadContext) -> Result<ResolvedPolicy, PolicyError> {
+pub fn merge_layers(
+    layers: &[PolicyLayer],
+    ctx: &LoadContext,
+) -> Result<ResolvedPolicy, PolicyError> {
     let given = order(layers);
     let presets = applied_presets(&given);
-    let preset_layers: Vec<PolicyLayer> = presets.iter().map(|n| preset_layer(n)).collect::<Result<_, _>>()?;
+    let preset_layers: Vec<PolicyLayer> = presets
+        .iter()
+        .map(|n| preset_layer(n))
+        .collect::<Result<_, _>>()?;
     // Built-ins, then presets (explicit and via `extends`), then the rest.
-    let mut all: Vec<&PolicyLayer> = given.iter().copied().filter(|l| kind(l) <= LayerKind::Preset).collect();
+    let mut all: Vec<&PolicyLayer> = given
+        .iter()
+        .copied()
+        .filter(|l| kind(l) <= LayerKind::Preset)
+        .collect();
     all.extend(preset_layers.iter());
-    all.extend(given.iter().copied().filter(|l| kind(l) > LayerKind::Preset));
+    all.extend(
+        given
+            .iter()
+            .copied()
+            .filter(|l| kind(l) > LayerKind::Preset),
+    );
 
     let t = tokens(ctx);
     let ci = volume_is_case_insensitive(&ctx.locations.home);
@@ -207,7 +264,11 @@ pub fn merge_layers(layers: &[PolicyLayer], ctx: &LoadContext) -> Result<Resolve
     let project = cache.borrow_mut().canonicalize(&ctx.project_root);
     let resolve_path = |r: &Rule<String>| -> Result<PathRule, PolicyError> {
         let literal = expand(&r.value, &t).map_err(|e| at(e.spec, &r.prov, e.message))?;
-        Ok(PathRule { path: cache.borrow_mut().canonicalize(&literal), literal, prov: r.prov.clone() })
+        Ok(PathRule {
+            path: cache.borrow_mut().canonicalize(&literal),
+            literal,
+            prov: r.prov.clone(),
+        })
     };
 
     let mut fs = super::resolve::ResolvedFs::default();
@@ -229,7 +290,11 @@ pub fn merge_layers(layers: &[PolicyLayer], ctx: &LoadContext) -> Result<Resolve
     let mut posix_shm = false;
     let mut provider_ids: Vec<String> = vec![];
 
-    fn union<T: Clone, K: PartialEq>(acc: &mut Vec<Rule<T>>, add: &[Rule<T>], key: impl Fn(&T) -> K) {
+    fn union<T: Clone, K: PartialEq>(
+        acc: &mut Vec<Rule<T>>,
+        add: &[Rule<T>],
+        key: impl Fn(&T) -> K,
+    ) {
         for r in add {
             if !acc.iter().any(|x| key(&x.value) == key(&r.value)) {
                 acc.push(r.clone());
@@ -263,14 +328,30 @@ pub fn merge_layers(layers: &[PolicyLayer], ctx: &LoadContext) -> Result<Resolve
                 sockets.push(p);
             }
         }
-        if l.network.unknown.as_ref().is_some_and(|u| u.value == Unknown::Deny) {
+        if l.network
+            .unknown
+            .as_ref()
+            .is_some_and(|u| u.value == Unknown::Deny)
+        {
             unknown = Unknown::Deny;
         }
         for c in &l.credentials {
-            merge_named(&mut creds, k, c.clone(), |v: &CredentialEntry| v.name.clone(), "credential")?;
+            merge_named(
+                &mut creds,
+                k,
+                c.clone(),
+                |v: &CredentialEntry| v.name.clone(),
+                "credential",
+            )?;
         }
         for g in &l.gates {
-            merge_named(&mut gates, k, g.clone(), |v: &GateEntry| v.id.clone(), "gate")?;
+            merge_named(
+                &mut gates,
+                k,
+                g.clone(),
+                |v: &GateEntry| v.id.clone(),
+                "gate",
+            )?;
         }
         union(&mut git_hosts, &l.gating.git_hosts, |v| v.clone());
         union(&mut protected_refs, &l.gating.protected_refs, |v| v.clone());
@@ -279,7 +360,8 @@ pub fn merge_layers(layers: &[PolicyLayer], ctx: &LoadContext) -> Result<Resolve
         if let Some(w) = &l.warnings {
             warnings.env_credential = w.env_credential.or(warnings.env_credential);
             warnings.ancestor_env = w.ancestor_env.or(warnings.ancestor_env);
-            warnings.agent_credential_files = w.agent_credential_files.or(warnings.agent_credential_files);
+            warnings.agent_credential_files =
+                w.agent_credential_files.or(warnings.agent_credential_files);
         }
         if let Some(p) = &l.gating.prompt_timeout {
             prompt_timeout = Some(p.value);
@@ -296,7 +378,14 @@ pub fn merge_layers(layers: &[PolicyLayer], ctx: &LoadContext) -> Result<Resolve
     // POL-MERGE-006: no denies inside {project}.
     for d in fs.deny.iter().chain(&fs.deny_write) {
         if is_within(&d.path, &project, ci) || is_within(&d.literal, &project, ci) {
-            return Err(at("POL-MERGE-006", &d.prov, format!("deny entries may not lie inside the project ({})", d.path.display())));
+            return Err(at(
+                "POL-MERGE-006",
+                &d.prov,
+                format!(
+                    "deny entries may not lie inside the project ({})",
+                    d.path.display()
+                ),
+            ));
         }
     }
     // POL-MERGE-004/005 (both forms of every deny, POL-PATH-005).
@@ -307,7 +396,9 @@ pub fn merge_layers(layers: &[PolicyLayer], ctx: &LoadContext) -> Result<Resolve
     let hits = |g: &Keys, list: &[PathRule], list_keys: &[Keys]| -> Option<PathBuf> {
         list_keys
             .iter()
-            .position(|d| keys_related(&g.0, &d.0) || keys_related(&g.0, &d.1) || keys_related(&g.1, &d.1))
+            .position(|d| {
+                keys_related(&g.0, &d.0) || keys_related(&g.0, &d.1) || keys_related(&g.1, &d.1)
+            })
             .map(|i| list[i].literal.clone())
     };
     for (is_write, g) in &grants {
@@ -316,12 +407,24 @@ pub fn merge_layers(layers: &[PolicyLayer], ctx: &LoadContext) -> Result<Resolve
             return Err(at(
                 "POL-MERGE-005",
                 &g.prov,
-                format!("write {} overlaps the persistence or deny_write path {}", g.literal.display(), d.display()),
+                format!(
+                    "write {} overlaps the persistence or deny_write path {}",
+                    g.literal.display(),
+                    d.display()
+                ),
             ));
         }
         if let Some(d) = hits(&gk, &fs.deny, &deny_keys) {
             let mode = if *is_write { "write" } else { "read" };
-            return Err(at("POL-MERGE-004", &g.prov, format!("{mode} {} overlaps the protected or denied path {}", g.literal.display(), d.display())));
+            return Err(at(
+                "POL-MERGE-004",
+                &g.prov,
+                format!(
+                    "{mode} {} overlaps the protected or denied path {}",
+                    g.literal.display(),
+                    d.display()
+                ),
+            ));
         }
     }
     // POL-PATH-007: missing grants are inert and listed as skipped.
@@ -338,11 +441,22 @@ pub fn merge_layers(layers: &[PolicyLayer], ctx: &LoadContext) -> Result<Resolve
         }
     }
     let write_paths: Vec<PathBuf> = fs.write.iter().map(|r| r.path.clone()).collect();
-    ctx.locations.check_placement_with(&ctx.project_root, &ctx.tmp_dir, &write_paths, &mut cache.borrow_mut(), Some(ci))?;
+    ctx.locations.check_placement_with(
+        &ctx.project_root,
+        &ctx.tmp_dir,
+        &write_paths,
+        &mut cache.borrow_mut(),
+        Some(ci),
+    )?;
 
     let mut r = ResolvedPolicy {
         filesystem: fs,
-        network: super::resolve::ResolvedNet { allow, loopback_ports: ports, unix_sockets: sockets, unknown },
+        network: super::resolve::ResolvedNet {
+            allow,
+            loopback_ports: ports,
+            unix_sockets: sockets,
+            unknown,
+        },
         credentials: creds.into_iter().map(|(_, r)| r).collect(),
         gates: gates.into_iter().map(|(_, r)| r).collect(),
         prompt_timeout,
@@ -425,7 +539,10 @@ fn policy_hash(r: &ResolvedPolicy) -> [u8; 32] {
     h.doms("allow", r.network.allow.iter().map(|x| &x.value));
     h.tag("loopback_ports");
     h.n(r.network.loopback_ports.len() as u64);
-    r.network.loopback_ports.iter().for_each(|p| h.n(p.value as u64));
+    r.network
+        .loopback_ports
+        .iter()
+        .for_each(|p| h.n(p.value as u64));
     h.paths("unix_sockets", &r.network.unix_sockets);
     h.tag("unknown");
     h.n(matches!(r.network.unknown, Unknown::Deny) as u64);
@@ -435,7 +552,10 @@ fn policy_hash(r: &ResolvedPolicy) -> [u8; 32] {
         let c = &c.value;
         h.str(&c.name);
         h.str(&c.source);
-        h.strs("placeholder_env", c.placeholder_env.iter().map(String::as_str));
+        h.strs(
+            "placeholder_env",
+            c.placeholder_env.iter().map(String::as_str),
+        );
         h.strs("prefix", c.prefix.iter().map(String::as_str));
         h.doms("destinations", c.destinations.iter());
         h.toml(&c.extra);
@@ -450,8 +570,14 @@ fn policy_hash(r: &ResolvedPolicy) -> [u8; 32] {
     h.tag("prompt_timeout");
     h.opt(r.prompt_timeout.map(u64::from));
     h.doms("git_hosts", r.git_hosts.iter().map(|x| &x.value));
-    h.strs("protected_refs", r.protected_refs.iter().map(|x| x.value.as_str()));
-    h.strs("review_paths", r.guard_review_paths.iter().map(|x| x.value.as_str()));
+    h.strs(
+        "protected_refs",
+        r.protected_refs.iter().map(|x| x.value.as_str()),
+    );
+    h.strs(
+        "review_paths",
+        r.guard_review_paths.iter().map(|x| x.value.as_str()),
+    );
     h.strs("env_pass", r.env_pass.iter().map(|x| x.value.as_str()));
     h.tag("warnings");
     let w = &r.warnings;

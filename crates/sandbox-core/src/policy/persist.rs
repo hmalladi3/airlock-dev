@@ -15,8 +15,14 @@ use super::{DomainPattern, DomainUsage, LayerKind};
 /// A `policy.persisted` audit event as POL reports it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum PersistEvent {
-    Written { file: PathBuf, entry: String, new_hash: [u8; 32] },
-    RefusedUntrustedChange { file: PathBuf },
+    Written {
+        file: PathBuf,
+        entry: String,
+        new_hash: [u8; 32],
+    },
+    RefusedUntrustedChange {
+        file: PathBuf,
+    },
 }
 
 /// Refusal carrying the diff against the trusted snapshot (POL-PERSIST-002).
@@ -51,22 +57,41 @@ pub struct PolicyWriter<'a> {
 }
 
 fn invalid(msg: impl Into<String>) -> PersistError {
-    PersistError::Io(std::io::Error::new(std::io::ErrorKind::InvalidData, msg.into()))
+    PersistError::Io(std::io::Error::new(
+        std::io::ErrorKind::InvalidData,
+        msg.into(),
+    ))
 }
 
 /// The comparison key for an allow entry: normalized when it parses, raw otherwise.
 fn allow_key(s: &str) -> String {
-    DomainPattern::parse(s, LayerKind::User, DomainUsage::NetworkAllow).map(|p| p.to_string()).unwrap_or_else(|_| s.to_string())
+    DomainPattern::parse(s, LayerKind::User, DomainUsage::NetworkAllow)
+        .map(|p| p.to_string())
+        .unwrap_or_else(|_| s.to_string())
 }
 
 fn push_unique(arr: &mut Array, host: &str) -> bool {
     let key = allow_key(host);
-    if arr.iter().any(|v| v.as_str().is_some_and(|s| allow_key(s) == key)) {
+    if arr
+        .iter()
+        .any(|v| v.as_str().is_some_and(|s| allow_key(s) == key))
+    {
         return false;
     }
-    let first_prefix = arr.get(0).and_then(|v| v.decor().prefix()).and_then(|p| p.as_str()).unwrap_or("").to_string();
+    let first_prefix = arr
+        .get(0)
+        .and_then(|v| v.decor().prefix())
+        .and_then(|p| p.as_str())
+        .unwrap_or("")
+        .to_string();
     // Everything between the last value and `]`, wherever toml_edit keeps it.
-    let last_suffix = arr.iter().last().and_then(|v| v.decor().suffix()).and_then(|s| s.as_str()).unwrap_or("").to_string();
+    let last_suffix = arr
+        .iter()
+        .last()
+        .and_then(|v| v.decor().suffix())
+        .and_then(|s| s.as_str())
+        .unwrap_or("")
+        .to_string();
     let tail = format!("{last_suffix}{}", arr.trailing().as_str().unwrap_or(""));
     let multiline = first_prefix.contains('\n') || tail.contains('\n');
     if multiline && let Some(last) = arr.len().checked_sub(1).and_then(|i| arr.get_mut(i)) {
@@ -79,7 +104,8 @@ fn push_unique(arr: &mut Array, host: &str) -> bool {
         let indent = first_prefix.rsplit('\n').next().unwrap_or("").to_string();
         let last = arr.len() - 1;
         if let Some(v) = arr.get_mut(last) {
-            v.decor_mut().set_prefix(format!("{}{indent}", &tail[..=nl]));
+            v.decor_mut()
+                .set_prefix(format!("{}{indent}", &tail[..=nl]));
         }
         arr.set_trailing(format!("\n{}", &tail[nl + 1..]));
         arr.set_trailing_comma(true);
@@ -91,7 +117,9 @@ fn push_unique(arr: &mut Array, host: &str) -> bool {
 /// `None` when the host is already listed.
 fn add_allow(original: &str, host: &str) -> Result<Option<String>, PersistError> {
     let crlf = original.contains("\r\n") && !original.replace("\r\n", "").contains('\n');
-    let mut doc: DocumentMut = original.parse().map_err(|e| invalid(format!("airlock.toml is not valid TOML: {e}")))?;
+    let mut doc: DocumentMut = original
+        .parse()
+        .map_err(|e| invalid(format!("airlock.toml is not valid TOML: {e}")))?;
     let changed = match doc.get_mut("network") {
         None => {
             let nl = if crlf { "\r\n" } else { "\n" };
@@ -104,7 +132,9 @@ fn add_allow(original: &str, host: &str) -> Result<Option<String>, PersistError>
         }
         Some(Item::Table(t)) => match t.get_mut("allow") {
             Some(item) => {
-                let arr = item.as_array_mut().ok_or_else(|| invalid("network.allow is not an array"))?;
+                let arr = item
+                    .as_array_mut()
+                    .ok_or_else(|| invalid("network.allow is not an array"))?;
                 push_unique(arr, host)
             }
             None => {
@@ -116,7 +146,9 @@ fn add_allow(original: &str, host: &str) -> Result<Option<String>, PersistError>
         },
         Some(Item::Value(Value::InlineTable(t))) => match t.get_mut("allow") {
             Some(v) => {
-                let arr = v.as_array_mut().ok_or_else(|| invalid("network.allow is not an array"))?;
+                let arr = v
+                    .as_array_mut()
+                    .ok_or_else(|| invalid("network.allow is not an array"))?;
                 push_unique(arr, host)
             }
             None => {
@@ -153,11 +185,17 @@ impl PolicyWriter<'_> {
             _ => false,
         };
         if !ok {
-            let old = entry.map(|e| String::from_utf8_lossy(&e.snapshot).into_owned()).unwrap_or_default();
-            let new = current.map(|f| String::from_utf8_lossy(&f.bytes).into_owned()).unwrap_or_default();
+            let old = entry
+                .map(|e| String::from_utf8_lossy(&e.snapshot).into_owned())
+                .unwrap_or_default();
+            let new = current
+                .map(|f| String::from_utf8_lossy(&f.bytes).into_owned())
+                .unwrap_or_default();
             let file = self.file();
             (self.audit)(PersistEvent::RefusedUntrustedChange { file });
-            return Err(PersistError::Refused(PersistRefusal { diff: line_diff(&old, &new) }));
+            return Err(PersistError::Refused(PersistRefusal {
+                diff: line_diff(&old, &new),
+            }));
         }
         Ok(current.map(|f| f.bytes))
     }
@@ -168,7 +206,8 @@ impl PolicyWriter<'_> {
         let current = self.verified_current()?;
         let content = match current {
             Some(bytes) => {
-                let text = String::from_utf8(bytes).map_err(|_| invalid("airlock.toml is not valid UTF-8"))?;
+                let text = String::from_utf8(bytes)
+                    .map_err(|_| invalid("airlock.toml is not valid UTF-8"))?;
                 match add_allow(&text, host)? {
                     Some(t) => t,
                     None => return Ok(()),
@@ -204,23 +243,37 @@ impl PolicyWriter<'_> {
         write_atomic_at(&dir, bytes)?;
         self.store.set(&self.project_root, bytes)?;
         let file = self.file();
-        (self.audit)(PersistEvent::Written { file, entry: entry.to_string(), new_hash: sha256(bytes) });
+        (self.audit)(PersistEvent::Written {
+            file,
+            entry: entry.to_string(),
+            new_hash: sha256(bytes),
+        });
         Ok(())
     }
 }
 
 fn cstr(p: &Path) -> std::io::Result<CString> {
-    CString::new(p.as_os_str().as_bytes()).map_err(|_| std::io::Error::new(std::io::ErrorKind::InvalidInput, "path contains NUL"))
+    CString::new(p.as_os_str().as_bytes())
+        .map_err(|_| std::io::Error::new(std::io::ErrorKind::InvalidInput, "path contains NUL"))
 }
 
 fn cvt(r: libc::c_int) -> std::io::Result<libc::c_int> {
-    if r < 0 { Err(std::io::Error::last_os_error()) } else { Ok(r) }
+    if r < 0 {
+        Err(std::io::Error::last_os_error())
+    } else {
+        Ok(r)
+    }
 }
 
 fn open_dir(path: &Path) -> std::io::Result<OwnedFd> {
     let c = cstr(path)?;
     // SAFETY: c is a valid path; the returned fd is owned below.
-    let fd = cvt(unsafe { libc::open(c.as_ptr(), libc::O_RDONLY | libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC) })?;
+    let fd = cvt(unsafe {
+        libc::open(
+            c.as_ptr(),
+            libc::O_RDONLY | libc::O_DIRECTORY | libc::O_NOFOLLOW | libc::O_CLOEXEC,
+        )
+    })?;
     Ok(unsafe { OwnedFd::from_raw_fd(fd) })
 }
 
@@ -233,13 +286,25 @@ fn write_atomic_at(dir: &OwnedFd, bytes: &[u8]) -> std::io::Result<()> {
     let target = CString::new("airlock.toml").unwrap();
     // SAFETY: valid dirfd and names.
     let fd = cvt(unsafe {
-        libc::openat(dir.as_raw_fd(), tmp.as_ptr(), libc::O_WRONLY | libc::O_CREAT | libc::O_EXCL | libc::O_NOFOLLOW | libc::O_CLOEXEC, 0o600 as libc::c_uint)
+        libc::openat(
+            dir.as_raw_fd(),
+            tmp.as_ptr(),
+            libc::O_WRONLY | libc::O_CREAT | libc::O_EXCL | libc::O_NOFOLLOW | libc::O_CLOEXEC,
+            0o600 as libc::c_uint,
+        )
     })?;
     let mut f = std::fs::File::from(unsafe { OwnedFd::from_raw_fd(fd) });
     let r = (|| {
         f.write_all(bytes)?;
         crate::sys::full_sync(&f)?;
-        cvt(unsafe { libc::renameat(dir.as_raw_fd(), tmp.as_ptr(), dir.as_raw_fd(), target.as_ptr()) })?;
+        cvt(unsafe {
+            libc::renameat(
+                dir.as_raw_fd(),
+                tmp.as_ptr(),
+                dir.as_raw_fd(),
+                target.as_ptr(),
+            )
+        })?;
         cvt(unsafe { libc::fsync(dir.as_raw_fd()) }).map(|_| ())
     })();
     if r.is_err() {
@@ -261,12 +326,36 @@ mod tests {
     // @spec POL-PERSIST-004
     #[test]
     fn multiline_array_gets_a_new_line_after_a_trailing_comment() {
-        let out = add_allow("[network]\nallow = [\n  \"a.example\", # main api\n]\n", "b.example").unwrap().unwrap();
-        assert_eq!(out, "[network]\nallow = [\n  \"a.example\", # main api\n  \"b.example\",\n]\n");
-        let out = add_allow("[network]\nallow = [\n    \"a.example\",\n    \"c.example\"\n]\n", "b.example").unwrap().unwrap();
-        assert!(out.contains("\"c.example\",") && out.contains("    \"b.example\""), "{out}");
+        let out = add_allow(
+            "[network]\nallow = [\n  \"a.example\", # main api\n]\n",
+            "b.example",
+        )
+        .unwrap()
+        .unwrap();
+        assert_eq!(
+            out,
+            "[network]\nallow = [\n  \"a.example\", # main api\n  \"b.example\",\n]\n"
+        );
+        let out = add_allow(
+            "[network]\nallow = [\n    \"a.example\",\n    \"c.example\"\n]\n",
+            "b.example",
+        )
+        .unwrap()
+        .unwrap();
+        assert!(
+            out.contains("\"c.example\",") && out.contains("    \"b.example\""),
+            "{out}"
+        );
         assert!(out.parse::<toml::Table>().is_ok(), "{out}");
-        let crlf = add_allow("[network]\r\nallow = [\r\n  \"a.example\",\r\n]\r\n", "b.example").unwrap().unwrap();
-        assert_eq!(crlf, "[network]\r\nallow = [\r\n  \"a.example\",\r\n  \"b.example\",\r\n]\r\n");
+        let crlf = add_allow(
+            "[network]\r\nallow = [\r\n  \"a.example\",\r\n]\r\n",
+            "b.example",
+        )
+        .unwrap()
+        .unwrap();
+        assert_eq!(
+            crlf,
+            "[network]\r\nallow = [\r\n  \"a.example\",\r\n  \"b.example\",\r\n]\r\n"
+        );
     }
 }

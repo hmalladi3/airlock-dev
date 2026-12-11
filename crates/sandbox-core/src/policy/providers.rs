@@ -13,13 +13,28 @@ pub(crate) fn load_user_layer(ctx: &LoadContext) -> Result<Option<PolicyLayer>, 
         Ok(b) => b,
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
         Err(e) => {
-            return Err(PolicyError { spec: "POL-PROV-003", file: Some(path), line: None, col: None, message: format!("cannot read the user config: {e}") });
+            return Err(PolicyError {
+                spec: "POL-PROV-003",
+                file: Some(path),
+                line: None,
+                col: None,
+                message: format!("cannot read the user config: {e}"),
+            });
         }
     };
     if bytes.len() > MAX_POLICY_BYTES {
-        return Err(PolicyError { spec: "POL-FILE-002", file: Some(path), line: None, col: None, message: "policy file is larger than 256 KiB".into() });
+        return Err(PolicyError {
+            spec: "POL-FILE-002",
+            file: Some(path),
+            line: None,
+            col: None,
+            message: "policy file is larger than 256 KiB".into(),
+        });
     }
-    let src = Source { provider: "user-file".into(), location: path.to_string_lossy().into_owned() };
+    let src = Source {
+        provider: "user-file".into(),
+        location: path.to_string_lossy().into_owned(),
+    };
     let mut l = parse_layer(&bytes, LayerKind::User, src)?;
     l.kind = Some(LayerKind::User);
     Ok(Some(l))
@@ -60,11 +75,20 @@ impl PolicyProvider for ProjectFileProvider {
         let file = ProjectFile::load(&ctx.project_root)?;
         {
             let mut reviewer = self.reviewer.lock().unwrap_or_else(|p| p.into_inner());
-            trust_gate(&self.store, &ctx.project_root, file.as_ref(), ctx.interactive, reviewer.as_mut())?;
+            trust_gate(
+                &self.store,
+                &ctx.project_root,
+                file.as_ref(),
+                ctx.interactive,
+                reviewer.as_mut(),
+            )?;
         }
         let Some(f) = file else { return Ok(vec![]) };
         // The same bytes that were reviewed and hashed are parsed (POL-TRUST-003).
-        let src = Source { provider: "project-file".into(), location: f.path.to_string_lossy().into_owned() };
+        let src = Source {
+            provider: "project-file".into(),
+            location: f.path.to_string_lossy().into_owned(),
+        };
         let mut l = parse_layer(&f.bytes, LayerKind::Project, src)?;
         l.kind = Some(LayerKind::Project);
         Ok(vec![l])

@@ -41,7 +41,15 @@ pub enum Applied {
 }
 
 /// The auth-carrying headers before the policy's `inject.header` names.
-const AUTH_HEADERS: [&str; 7] = ["authorization", "x-api-key", "api-key", "x-auth-token", "private-token", "job-token", "x-github-token"];
+const AUTH_HEADERS: [&str; 7] = [
+    "authorization",
+    "x-api-key",
+    "api-key",
+    "x-auth-token",
+    "private-token",
+    "job-token",
+    "x-github-token",
+];
 /// The auth-carrying query parameters.
 const AUTH_PARAMS: [&str; 4] = ["access_token", "private_token", "token", "api_key"];
 
@@ -61,7 +69,9 @@ pub struct Broker {
 }
 
 fn contains(hay: &[u8], needle: &[u8]) -> bool {
-    !needle.is_empty() && hay.len() >= needle.len() && hay.windows(needle.len()).any(|w| w == needle)
+    !needle.is_empty()
+        && hay.len() >= needle.len()
+        && hay.windows(needle.len()).any(|w| w == needle)
 }
 
 fn replace_all(hay: &[u8], needle: &[u8], with: &[u8]) -> Vec<u8> {
@@ -85,7 +95,9 @@ fn pct_decode(s: &str) -> Vec<u8> {
     let mut i = 0;
     while i < b.len() {
         if b[i] == b'%'
-            && let Some(v) = s.get(i + 1..i + 3).and_then(|h| u8::from_str_radix(h, 16).ok())
+            && let Some(v) = s
+                .get(i + 1..i + 3)
+                .and_then(|h| u8::from_str_radix(h, 16).ok())
         {
             out.push(v);
             i += 3;
@@ -109,17 +121,33 @@ fn basic_decoded(value: &[u8]) -> Option<Vec<u8>> {
 
 /// Query parameters that pre-sign a URL (CRED-SUB-004).
 fn presigned(req: &Request) -> bool {
-    let names: Vec<String> = req.query_params().iter().map(|(k, _)| k.to_ascii_lowercase()).collect();
+    let names: Vec<String> = req
+        .query_params()
+        .iter()
+        .map(|(k, _)| k.to_ascii_lowercase())
+        .collect();
     let has = |n: &str| names.iter().any(|k| k == n);
-    has("x-amz-signature") || has("x-goog-signature") || (has("signature") && has("expires")) || (has("sig") && has("se"))
+    has("x-amz-signature")
+        || has("x-goog-signature")
+        || (has("signature") && has("expires"))
+        || (has("sig") && has("se"))
 }
 
 fn deny(status: u16, reason: &str, body: String) -> Denial {
-    Denial { status, reason: reason.into(), body }
+    Denial {
+        status,
+        reason: reason.into(),
+        body,
+    }
 }
 
 impl Broker {
-    pub fn new(creds: Vec<Credential>, key: &PlaceholderKey, resolver: Arc<Resolver>, hooks: Arc<dyn BrokerHooks>) -> Broker {
+    pub fn new(
+        creds: Vec<Credential>,
+        key: &PlaceholderKey,
+        resolver: Arc<Resolver>,
+        hooks: Arc<dyn BrokerHooks>,
+    ) -> Broker {
         let mut auth_headers: Vec<String> = AUTH_HEADERS.iter().map(|s| s.to_string()).collect();
         for c in &creds {
             for d in &c.destinations {
@@ -132,11 +160,26 @@ impl Broker {
                 }
             }
         }
-        let creds = creds.into_iter().map(|c| Bound { placeholder: key.placeholder(&c.name, &c.prefix), cred: c }).collect();
-        Broker { creds, auth_headers, resolver, hooks, foreign: Mutex::new(Vec::new()) }
+        let creds = creds
+            .into_iter()
+            .map(|c| Bound {
+                placeholder: key.placeholder(&c.name, &c.prefix),
+                cred: c,
+            })
+            .collect();
+        Broker {
+            creds,
+            auth_headers,
+            resolver,
+            hooks,
+            foreign: Mutex::new(Vec::new()),
+        }
     }
     fn bound_creds(&self, host: &str, port: u16) -> Vec<&Bound> {
-        self.creds.iter().filter(|b| b.cred.destination_for(host, port).is_some()).collect()
+        self.creds
+            .iter()
+            .filter(|b| b.cred.destination_for(host, port).is_some())
+            .collect()
     }
     /// Whether `host:port` is auth-guarded (a bound host or a code-and-package host).
     pub fn auth_guarded(&self, host: &str, port: u16) -> bool {
@@ -144,29 +187,58 @@ impl Broker {
     }
     /// Whether a credential is bound to `host:port`.
     pub fn bound(&self, host: &str, port: u16) -> bool {
-        self.creds.iter().any(|b| b.cred.destination_for(host, port).is_some())
+        self.creds
+            .iter()
+            .any(|b| b.cred.destination_for(host, port).is_some())
     }
     fn is_auth_header(&self, name: &str) -> bool {
-        self.auth_headers.iter().any(|h| h.eq_ignore_ascii_case(name))
+        self.auth_headers
+            .iter()
+            .any(|h| h.eq_ignore_ascii_case(name))
     }
     fn withheld(&self, credential: &str, host: &str, reason: &str) {
-        self.hooks.audit(events::cred_withheld(time::now_ns(), credential, host, reason));
+        self.hooks.audit(events::cred_withheld(
+            time::now_ns(),
+            credential,
+            host,
+            reason,
+        ));
     }
     /// The 403 body and the summary hint for a foreign-credential denial (CRED-CHK-004).
     fn foreign_text(&self, host: &str, bound: &[&Bound]) -> (String, String) {
-        if host == "api.anthropic.com" && bound.iter().any(|b| b.cred.name == "anthropic" && b.cred.prov.provider == "builtin") {
-            return (format!("airlock: request to {host} denied (foreign_credential). {ANTHROPIC_HINT}\n"), ANTHROPIC_HINT.to_string());
+        if host == "api.anthropic.com"
+            && bound
+                .iter()
+                .any(|b| b.cred.name == "anthropic" && b.cred.prov.provider == "builtin")
+        {
+            return (
+                format!(
+                    "airlock: request to {host} denied (foreign_credential). {ANTHROPIC_HINT}\n"
+                ),
+                ANTHROPIC_HINT.to_string(),
+            );
         }
         let hint = match bound.first() {
             Some(b) => format!(
                 "credential {} ({}) is bound to {host}; send its placeholder{}, or bind a different credential for this host in airlock.toml [[credentials]]",
                 b.cred.name,
                 b.cred.source.describe(),
-                b.cred.placeholder_env.first().map(|e| format!(" (${e})")).unwrap_or_default()
+                b.cred
+                    .placeholder_env
+                    .first()
+                    .map(|e| format!(" (${e})"))
+                    .unwrap_or_default()
             ),
-            None => format!("{host} accepts only credentials bound by airlock; bind one in airlock.toml [[credentials]]"),
+            None => format!(
+                "{host} accepts only credentials bound by airlock; bind one in airlock.toml [[credentials]]"
+            ),
         };
-        (format!("airlock: request to {host} carried a credential airlock didn't issue (foreign_credential): {hint}\n"), hint)
+        (
+            format!(
+                "airlock: request to {host} carried a credential airlock didn't issue (foreign_credential): {hint}\n"
+            ),
+            hint,
+        )
     }
     /// The foreign-credential check, run before GATE (CRED-CHK-001).
     // @spec CRED-CHK-001, CRED-CHK-002, CRED-CHK-003, CRED-CHK-004
@@ -176,16 +248,24 @@ impl Broker {
         if self.auth_guarded(host, req.port) {
             let bound = self.bound_creds(host, req.port);
             let ours = |v: &[u8]| bound.iter().any(|b| contains(v, b.placeholder.as_bytes()));
-            let mut foreign = req.headers.iter().filter(|h| self.is_auth_header(&h.name)).any(|h| {
-                let v = &h.value;
-                !(ours(v) || basic_decoded(v).is_some_and(|d| ours(&d)))
+            let mut foreign = req
+                .headers
+                .iter()
+                .filter(|h| self.is_auth_header(&h.name))
+                .any(|h| {
+                    let v = &h.value;
+                    !(ours(v) || basic_decoded(v).is_some_and(|d| ours(&d)))
+                });
+            foreign |= req.query_params().iter().any(|(k, v)| {
+                AUTH_PARAMS.iter().any(|p| k.eq_ignore_ascii_case(p)) && !ours(&pct_decode(v))
             });
-            foreign |= req.query_params().iter().any(|(k, v)| AUTH_PARAMS.iter().any(|p| k.eq_ignore_ascii_case(p)) && !ours(&pct_decode(v)));
             if foreign {
                 let (body, hint) = self.foreign_text(host, &bound);
                 let name = bound.first().map(|b| b.cred.name.as_str()).unwrap_or("");
                 self.withheld(name, host, "foreign_credential");
-                self.hooks.gate(GateSignal::ForeignCredential { host: host.to_string() });
+                self.hooks.gate(GateSignal::ForeignCredential {
+                    host: host.to_string(),
+                });
                 let mut f = self.foreign.lock().unwrap_or_else(|e| e.into_inner());
                 if !f.iter().any(|(h, _)| h == host) {
                     f.push((host.to_string(), hint));
@@ -197,29 +277,55 @@ impl Broker {
         // Not guarded: a placeholder anywhere is forwarded as is, and recorded (CRED-CHK-003).
         for b in &self.creds {
             let p = b.placeholder.as_bytes();
-            let in_headers = req.headers.iter().any(|h| contains(&h.value, p) || basic_decoded(&h.value).is_some_and(|d| contains(&d, p)));
-            let in_url = contains(req.target.as_bytes(), p) || contains(&pct_decode(&req.target), p);
-            let in_body = req.body_prefix.as_ref().is_some_and(|bp| contains(&bp.bytes, p));
+            let in_headers = req.headers.iter().any(|h| {
+                contains(&h.value, p) || basic_decoded(&h.value).is_some_and(|d| contains(&d, p))
+            });
+            let in_url =
+                contains(req.target.as_bytes(), p) || contains(&pct_decode(&req.target), p);
+            let in_body = req
+                .body_prefix
+                .as_ref()
+                .is_some_and(|bp| contains(&bp.bytes, p));
             if in_headers || in_url || in_body {
                 self.withheld(&b.cred.name, host, "destination_mismatch");
-                self.hooks.gate(GateSignal::DestinationMismatch { host: host.to_string(), credential: b.cred.name.clone() });
+                self.hooks.gate(GateSignal::DestinationMismatch {
+                    host: host.to_string(),
+                    credential: b.cred.name.clone(),
+                });
             }
         }
         Ok(())
     }
     /// Substitute or inject after GATE allows. Returns the credentials applied.
     // @spec CRED-SUB-001, CRED-SUB-002, CRED-SUB-003, CRED-SUB-004, CRED-SUB-005, CRED-SUB-006, CRED-SUB-007, CRED-SUB-008, CRED-SUB-009
-    pub fn substitute(&self, req: &mut Request, transport: Transport, degraded: bool) -> Result<Vec<Applied>, Denial> {
+    pub fn substitute(
+        &self,
+        req: &mut Request,
+        transport: Transport,
+        degraded: bool,
+    ) -> Result<Vec<Applied>, Denial> {
         if degraded {
-            return Err(deny(503, "audit_degraded", "airlock: the audit log is unavailable; requests are denied (audit_degraded)\n".into()));
+            return Err(deny(
+                503,
+                "audit_degraded",
+                "airlock: the audit log is unavailable; requests are denied (audit_degraded)\n"
+                    .into(),
+            ));
         }
         let host = req.host.clone();
         if transport == Transport::Plaintext {
             // Bound to the host on any port: plain HTTP goes to port 80, destinations to 443.
-            let on_host = self.creds.iter().filter(|b| b.cred.destinations.iter().any(|d| d.host.matches(&host, d.host.port.unwrap_or(443))));
+            let on_host = self.creds.iter().filter(|b| {
+                b.cred
+                    .destinations
+                    .iter()
+                    .any(|d| d.host.matches(&host, d.host.port.unwrap_or(443)))
+            });
             for b in on_host {
                 let p = b.placeholder.as_bytes();
-                if req.headers.iter().any(|h| contains(&h.value, p)) || contains(req.target.as_bytes(), p) {
+                if req.headers.iter().any(|h| contains(&h.value, p))
+                    || contains(req.target.as_bytes(), p)
+                {
                     self.withheld(&b.cred.name, &host, "plaintext");
                 }
             }
@@ -230,15 +336,29 @@ impl Broker {
             return Ok(vec![]);
         }
         // Responses must be scrubbable (CRED-SUB-007).
-        req.headers.retain(|h| !h.name.eq_ignore_ascii_case("sec-websocket-extensions"));
-        match req.headers.iter_mut().find(|h| h.name.eq_ignore_ascii_case("accept-encoding")) {
+        req.headers
+            .retain(|h| !h.name.eq_ignore_ascii_case("sec-websocket-extensions"));
+        match req
+            .headers
+            .iter_mut()
+            .find(|h| h.name.eq_ignore_ascii_case("accept-encoding"))
+        {
             Some(h) => h.value = b"identity".to_vec(),
-            None => req.headers.push(Header { name: "Accept-Encoding".into(), value: b"identity".to_vec() }),
+            None => req.headers.push(Header {
+                name: "Accept-Encoding".into(),
+                value: b"identity".to_vec(),
+            }),
         }
         // Never in URLs or bodies (CRED-SUB-005).
         for b in &bound {
             let p = b.placeholder.as_bytes();
-            if contains(req.target.as_bytes(), p) || contains(&pct_decode(&req.target), p) || req.body_prefix.as_ref().is_some_and(|bp| contains(&bp.bytes, p)) {
+            if contains(req.target.as_bytes(), p)
+                || contains(&pct_decode(&req.target), p)
+                || req
+                    .body_prefix
+                    .as_ref()
+                    .is_some_and(|bp| contains(&bp.bytes, p))
+            {
                 self.withheld(&b.cred.name, &host, "position_not_header");
             }
         }
@@ -252,19 +372,32 @@ impl Broker {
                 let p = b.placeholder.as_bytes();
                 let value = req.headers[i].value.clone();
                 let direct = contains(&value, p);
-                let basic = if direct { None } else { basic_decoded(&value).filter(|d| contains(d, p)) };
+                let basic = if direct {
+                    None
+                } else {
+                    basic_decoded(&value).filter(|d| contains(d, p))
+                };
                 if !direct && basic.is_none() {
                     continue;
                 }
                 let secret = self.secret(b, &host)?;
                 req.headers[i].value = match basic {
-                    Some(d) => format!("Basic {}", STANDARD.encode(replace_all(&d, p, secret.expose()))).into_bytes(),
+                    Some(d) => format!(
+                        "Basic {}",
+                        STANDARD.encode(replace_all(&d, p, secret.expose()))
+                    )
+                    .into_bytes(),
                     None => replace_all(&value, p, secret.expose()),
                 };
                 substituted_any = true;
                 if !applied.contains(&Applied::Substituted(b.cred.name.clone())) {
                     applied.push(Applied::Substituted(b.cred.name.clone()));
-                    self.hooks.audit(events::cred_inject(time::now_ns(), &b.cred.name, &host, "substituted"));
+                    self.hooks.audit(events::cred_inject(
+                        time::now_ns(),
+                        &b.cred.name,
+                        &host,
+                        "substituted",
+                    ));
                 }
             }
         }
@@ -272,38 +405,81 @@ impl Broker {
             let git = is_git_smart_http(req.path(), req.query());
             let injector = bound.iter().find_map(|b| {
                 let d = b.cred.destination_for(&host, req.port)?;
-                let inj = if git { d.git_inject.as_ref() } else { d.inject.as_ref() }?;
+                let inj = if git {
+                    d.git_inject.as_ref()
+                } else {
+                    d.inject.as_ref()
+                }?;
                 Some((*b, inj.clone()))
             });
             if let Some((b, inj)) = injector {
                 let secret = self.secret(b, &host)?;
                 let s = String::from_utf8_lossy(secret.expose()).into_owned();
                 let (name, value) = match inj {
-                    Inject::Header { name, scheme: HeaderScheme::Bearer } => (name, format!("Bearer {s}")),
-                    Inject::Header { name, scheme: HeaderScheme::Token } => (name, format!("token {s}")),
-                    Inject::Header { name, scheme: HeaderScheme::Raw } => (name, s),
-                    Inject::Basic { user } => ("Authorization".to_string(), format!("Basic {}", STANDARD.encode(format!("{user}:{s}")))),
+                    Inject::Header {
+                        name,
+                        scheme: HeaderScheme::Bearer,
+                    } => (name, format!("Bearer {s}")),
+                    Inject::Header {
+                        name,
+                        scheme: HeaderScheme::Token,
+                    } => (name, format!("token {s}")),
+                    Inject::Header {
+                        name,
+                        scheme: HeaderScheme::Raw,
+                    } => (name, s),
+                    Inject::Basic { user } => (
+                        "Authorization".to_string(),
+                        format!("Basic {}", STANDARD.encode(format!("{user}:{s}"))),
+                    ),
                 };
                 req.headers.retain(|h| !h.name.eq_ignore_ascii_case(&name));
-                req.headers.push(Header { name, value: value.into_bytes() });
+                req.headers.push(Header {
+                    name,
+                    value: value.into_bytes(),
+                });
                 applied.push(Applied::Injected(b.cred.name.clone()));
-                self.hooks.audit(events::cred_inject(time::now_ns(), &b.cred.name, &host, "injected"));
+                self.hooks.audit(events::cred_inject(
+                    time::now_ns(),
+                    &b.cred.name,
+                    &host,
+                    "injected",
+                ));
             }
         }
         Ok(applied)
     }
     fn secret(&self, b: &Bound, host: &str) -> Result<Arc<Secret>, Denial> {
         self.resolver.get(&b.cred.name).map_err(|u| {
-            deny(403, u.reason(), format!("airlock: credential {} is unavailable for {host} ({})\n", b.cred.name, u.reason()))
+            deny(
+                403,
+                u.reason(),
+                format!(
+                    "airlock: credential {} is unavailable for {host} ({})\n",
+                    b.cred.name,
+                    u.reason()
+                ),
+            )
         })
     }
     /// Hosts with `foreign_credential` denials this session, with the hint (CRED-CHK-005).
     // @spec CRED-CHK-005
     pub fn foreign_summary(&self) -> Vec<(String, String)> {
-        self.foreign.lock().unwrap_or_else(|e| e.into_inner()).clone()
+        self.foreign
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
     }
     /// The (real value, placeholder) pairs bound to `host:port`, for response scrubbing.
     pub fn scrub_values(&self, host: &str, port: u16) -> Vec<(Arc<Secret>, String)> {
-        self.bound_creds(host, port).into_iter().filter_map(|b| self.resolver.get(&b.cred.name).ok().map(|s| (s, b.placeholder.clone()))).collect()
+        self.bound_creds(host, port)
+            .into_iter()
+            .filter_map(|b| {
+                self.resolver
+                    .get(&b.cred.name)
+                    .ok()
+                    .map(|s| (s, b.placeholder.clone()))
+            })
+            .collect()
     }
 }

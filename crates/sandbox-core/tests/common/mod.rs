@@ -8,7 +8,8 @@ use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
 
 use sandbox_core::policy::{
-    EnvSnapshot, LayerKind, LoadContext, Locations, Platform, PolicyError, PolicyLayer, Source, parse_layer,
+    EnvSnapshot, LayerKind, LoadContext, Locations, Platform, PolicyError, PolicyLayer, Source,
+    parse_layer,
 };
 
 pub fn source(kind: LayerKind) -> Source {
@@ -19,7 +20,10 @@ pub fn source(kind: LayerKind) -> Source {
         LayerKind::User => ("user-file", "/home/u/.config/airlock/config.toml"),
         LayerKind::Project => ("project-file", "/work/repo/airlock.toml"),
     };
-    Source { provider: provider.into(), location: location.into() }
+    Source {
+        provider: provider.into(),
+        location: location.into(),
+    }
 }
 
 pub fn parse(kind: LayerKind, toml: &str) -> Result<PolicyLayer, PolicyError> {
@@ -74,7 +78,13 @@ impl World {
             fs::create_dir_all(d).unwrap();
             fs::set_permissions(d, fs::Permissions::from_mode(0o700)).unwrap();
         }
-        World { _guard: guard, home, project, tmp, loc }
+        World {
+            _guard: guard,
+            home,
+            project,
+            tmp,
+            loc,
+        }
     }
 
     pub fn ctx(&self) -> LoadContext {

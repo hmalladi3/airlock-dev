@@ -29,7 +29,7 @@ Guiding principles:
 4. **Never weaken upstream TLS.** On intercepted connections, airlock verifies the upstream certificate at least as strictly as the client would.
 5. **Work on corporate networks.** An inherited mandatory proxy and inherited CA roots keep working, both for airlock's own upstream connections and for the agent's trust bundle.
 6. **Budgets:**
-   - startup share **≤ 150 µs**;
+   - startup share **≤ 150 µs on Linux** and **≤ 250 µs on macOS**, where the file-system calls that check the CA and trust files, and the listener thread spawn, cost two to three times as much;
    - added latency per request **≤ 1 ms at p99**, excluding upstream network time and TLS handshakes;
    - the whole airlock process **< 15 MB** RSS at idle.
 

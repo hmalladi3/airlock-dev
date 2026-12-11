@@ -12,7 +12,16 @@ pub fn sanitize(s: &str, cap: usize) -> String {
         c.is_control()
             || matches!(c, '\u{061c}' | '\u{200b}'..='\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2060}'..='\u{2069}' | '\u{feff}')
     };
-    let units: Vec<String> = s.chars().map(|c| if hidden(c) { format!("\\u{{{:x}}}", c as u32) } else { c.to_string() }).collect();
+    let units: Vec<String> = s
+        .chars()
+        .map(|c| {
+            if hidden(c) {
+                format!("\\u{{{:x}}}", c as u32)
+            } else {
+                c.to_string()
+            }
+        })
+        .collect();
     let width = |u: &[String]| u.iter().map(|x| x.chars().count()).sum::<usize>();
     if width(&units) <= cap {
         return units.concat();
@@ -98,7 +107,10 @@ pub fn render(view: &PromptView) -> Vec<String> {
 /// The box after `a`: the choice line becomes the confirmation (GATE-CH-002).
 pub fn render_confirm(view: &PromptView) -> Vec<String> {
     let mut body = body(view);
-    body.push(format!("press Enter to always allow {}, any other key to go back", sanitize(&view.host, HOST_CAP)));
+    body.push(format!(
+        "press Enter to always allow {}, any other key to go back",
+        sanitize(&view.host, HOST_CAP)
+    ));
     frame(&view.sigil, &body)
 }
 
@@ -122,10 +134,27 @@ fn body(view: &PromptView) -> Vec<String> {
         None => body.push(format!("{who} wants to reach  {host}:{}", view.port)),
         Some(a) => {
             body.push(format!("{who} on {host}:{}:", view.port));
-            body.push(format!("{}: {} {host}{}", class_name(a.class), sanitize(&a.method, 16), sanitize(&a.path, PATH_CAP)));
-            body.push(format!("rules: {}", a.rules.iter().map(|(id, _, _)| sanitize(id, 64)).collect::<Vec<_>>().join(", ")));
+            body.push(format!(
+                "{}: {} {host}{}",
+                class_name(a.class),
+                sanitize(&a.method, 16),
+                sanitize(&a.path, PATH_CAP)
+            ));
+            body.push(format!(
+                "rules: {}",
+                a.rules
+                    .iter()
+                    .map(|(id, _, _)| sanitize(id, 64))
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            ));
             for (id, layer, reason) in &a.rules {
-                body.push(format!("  {}: {} {}", sanitize(id, 64), provenance_tag(*layer), sanitize(reason, REASON_CAP)));
+                body.push(format!(
+                    "  {}: {} {}",
+                    sanitize(id, 64),
+                    provenance_tag(*layer),
+                    sanitize(reason, REASON_CAP)
+                ));
             }
         }
     }
@@ -133,7 +162,11 @@ fn body(view: &PromptView) -> Vec<String> {
         body.push(format!("resolves to a private network address ({ip})"));
     }
     if let Some((layer, reason)) = &view.reason {
-        body.push(format!("reason: {} {}", provenance_tag(*layer), sanitize(reason, REASON_CAP)));
+        body.push(format!(
+            "reason: {} {}",
+            provenance_tag(*layer),
+            sanitize(reason, REASON_CAP)
+        ));
     }
     body.push(String::new());
     body
@@ -141,11 +174,23 @@ fn body(view: &PromptView) -> Vec<String> {
 
 /// A framed box titled with the session sigil.
 pub fn frame(sigil: &str, body: &[String]) -> Vec<String> {
-    let inner = body.iter().map(|l| l.chars().count()).max().unwrap_or(0).max(40) + 2;
+    let inner = body
+        .iter()
+        .map(|l| l.chars().count())
+        .max()
+        .unwrap_or(0)
+        .max(40)
+        + 2;
     let title = format!("─ airlock [{sigil}] ");
-    let mut out = vec![format!("┌{title}{}┐", "─".repeat(inner.saturating_sub(title.chars().count())))];
+    let mut out = vec![format!(
+        "┌{title}{}┐",
+        "─".repeat(inner.saturating_sub(title.chars().count()))
+    )];
     for l in body {
-        out.push(format!("│ {l}{} │", " ".repeat(inner - 2 - l.chars().count())));
+        out.push(format!(
+            "│ {l}{} │",
+            " ".repeat(inner - 2 - l.chars().count())
+        ));
     }
     out.push(format!("└{}┘", "─".repeat(inner)));
     out
@@ -153,7 +198,8 @@ pub fn frame(sigil: &str, body: &[String]) -> Vec<String> {
 
 /// Bytes that draw `lines` at the bottom of the screen.
 pub fn draw(lines: &[String]) -> Vec<u8> {
-    let mut out = format!("\x1b[999;1H\x1b[{}A\r\x1b[J", lines.len().saturating_sub(1)).into_bytes();
+    let mut out =
+        format!("\x1b[999;1H\x1b[{}A\r\x1b[J", lines.len().saturating_sub(1)).into_bytes();
     for (i, l) in lines.iter().enumerate() {
         if i > 0 {
             out.extend_from_slice(b"\x1b[1B\r");

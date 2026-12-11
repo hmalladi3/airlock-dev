@@ -37,19 +37,38 @@ const ARGV_NAMES: [&str; 6] = ["token", "key", "secret", "passw", "auth", "cred"
 /// The audit token patterns (AUD-SCRUB-005): (kind, regex source). CRED reuses them for the
 /// secret heuristic and response scrubbing.
 pub const TOKEN_PATTERNS: [(&str, &str); 9] = [
-    ("private-key", r"-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----(?s:.*?)(?:-----END [A-Z0-9 ]*PRIVATE KEY-----|\z)"),
-    ("github", r"(?:gh[pousr]_[A-Za-z0-9]{36,}|github_pat_[A-Za-z0-9_]{22,})"),
+    (
+        "private-key",
+        r"-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----(?s:.*?)(?:-----END [A-Z0-9 ]*PRIVATE KEY-----|\z)",
+    ),
+    (
+        "github",
+        r"(?:gh[pousr]_[A-Za-z0-9]{36,}|github_pat_[A-Za-z0-9_]{22,})",
+    ),
     ("anthropic", r"\bsk-ant-[A-Za-z0-9_\-]{20,}"),
     ("api-key", r"\bsk-[A-Za-z0-9_\-]{20,}"),
     ("aws", r"\b(?:AKIA|ASIA)[A-Z0-9]{16}\b"),
     ("slack", r"\bxox[abpr]-[A-Za-z0-9\-]{10,}"),
-    ("jwt", r"\beyJ[A-Za-z0-9_\-]{4,}\.[A-Za-z0-9_\-]{4,}\.[A-Za-z0-9_\-]{4,}"),
-    ("slack-webhook", r"hooks\.slack\.com/services/[A-Za-z0-9_/\-]+"),
-    ("telegram-bot", r"api\.telegram\.org/bot[0-9]+:[A-Za-z0-9_\-]+"),
+    (
+        "jwt",
+        r"\beyJ[A-Za-z0-9_\-]{4,}\.[A-Za-z0-9_\-]{4,}\.[A-Za-z0-9_\-]{4,}",
+    ),
+    (
+        "slack-webhook",
+        r"hooks\.slack\.com/services/[A-Za-z0-9_/\-]+",
+    ),
+    (
+        "telegram-bot",
+        r"api\.telegram\.org/bot[0-9]+:[A-Za-z0-9_\-]+",
+    ),
 ];
 
-static PATTERNS: LazyLock<Vec<(&'static str, Regex)>> =
-    LazyLock::new(|| TOKEN_PATTERNS.iter().map(|(k, r)| (*k, Regex::new(r).expect("pattern compiles"))).collect());
+static PATTERNS: LazyLock<Vec<(&'static str, Regex)>> = LazyLock::new(|| {
+    TOKEN_PATTERNS
+        .iter()
+        .map(|(k, r)| (*k, Regex::new(r).expect("pattern compiles")))
+        .collect()
+});
 
 /// Whether `s` matches any audit token pattern.
 pub fn matches_token_pattern(s: &str) -> bool {
@@ -70,8 +89,18 @@ pub fn literal_variants(value: &[u8]) -> Vec<Vec<u8>> {
     }
     push(hex::encode(value).into_bytes());
     push(hex::encode_upper(value).into_bytes());
-    push(value.iter().flat_map(|b| format!("%{b:02X}").into_bytes()).collect());
-    push(value.iter().flat_map(|b| format!("%{b:02x}").into_bytes()).collect());
+    push(
+        value
+            .iter()
+            .flat_map(|b| format!("%{b:02X}").into_bytes())
+            .collect(),
+    );
+    push(
+        value
+            .iter()
+            .flat_map(|b| format!("%{b:02x}").into_bytes())
+            .collect(),
+    );
     out
 }
 
@@ -86,11 +115,17 @@ fn hex_val(b: u8) -> Option<u8> {
 }
 
 fn pct_view(s: &[u8]) -> View {
-    let mut v = View { bytes: Vec::with_capacity(s.len()), src: Vec::with_capacity(s.len()) };
+    let mut v = View {
+        bytes: Vec::with_capacity(s.len()),
+        src: Vec::with_capacity(s.len()),
+    };
     let mut i = 0;
     while i < s.len() {
         if s[i] == b'%'
-            && let (Some(h), Some(l)) = (s.get(i + 1).and_then(|b| hex_val(*b)), s.get(i + 2).and_then(|b| hex_val(*b)))
+            && let (Some(h), Some(l)) = (
+                s.get(i + 1).and_then(|b| hex_val(*b)),
+                s.get(i + 2).and_then(|b| hex_val(*b)),
+            )
         {
             v.bytes.push(h << 4 | l);
             v.src.push((i, i + 3));
@@ -114,7 +149,10 @@ fn hex4(s: &[u8], i: usize) -> Option<u16> {
 }
 
 fn json_view(s: &[u8]) -> View {
-    let mut v = View { bytes: Vec::with_capacity(s.len()), src: Vec::with_capacity(s.len()) };
+    let mut v = View {
+        bytes: Vec::with_capacity(s.len()),
+        src: Vec::with_capacity(s.len()),
+    };
     let push_char = |v: &mut View, c: char, span: (usize, usize)| {
         let mut buf = [0u8; 4];
         for b in c.encode_utf8(&mut buf).bytes() {
@@ -214,7 +252,12 @@ impl Scrubber {
     /// not matched by substring.
     // @spec AUD-SCRUB-002, AUD-SCRUB-003
     pub fn add_secret(&mut self, name: &str, value: &[u8]) {
-        if value.len() < MIN_SECRET_LEN || self.secrets.iter().any(|s| s.raw == value && s.name == name) {
+        if value.len() < MIN_SECRET_LEN
+            || self
+                .secrets
+                .iter()
+                .any(|s| s.raw == value && s.name == name)
+        {
             return;
         }
         self.secrets.push(Secret {
@@ -232,7 +275,9 @@ impl Scrubber {
         let mut out = redacted;
         for (kind, re) in PATTERNS.iter() {
             if re.is_match(&out) {
-                out = re.replace_all(&out, format!("[REDACTED:pattern:{kind}]").as_str()).into_owned();
+                out = re
+                    .replace_all(&out, format!("[REDACTED:pattern:{kind}]").as_str())
+                    .into_owned();
             }
         }
         out
@@ -253,9 +298,13 @@ impl Scrubber {
             for core in &sec.b64_cores {
                 find_all(b, core, |i| spans.push((i, i + core.len(), k)));
             }
-            find_all(&lower, &sec.hex_lower, |i| spans.push((i, i + sec.hex_lower.len(), k)));
+            find_all(&lower, &sec.hex_lower, |i| {
+                spans.push((i, i + sec.hex_lower.len(), k))
+            });
             for view in [&pct, &json].into_iter().flatten() {
-                find_all(&view.bytes, &sec.raw, |i| spans.push((view.src[i].0, view.src[i + sec.raw.len() - 1].1, k)));
+                find_all(&view.bytes, &sec.raw, |i| {
+                    spans.push((view.src[i].0, view.src[i + sec.raw.len() - 1].1, k))
+                });
             }
         }
         if spans.is_empty() {

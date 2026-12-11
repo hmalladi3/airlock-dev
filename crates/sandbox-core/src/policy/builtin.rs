@@ -5,14 +5,22 @@
 
 use std::path::Path;
 
-use super::{
-    EnvSnapshot, LayerKind, LoadContext, Locations, Platform, PolicyError, PolicyLayer, PolicyProvider, Provenance, Rule, Source,
-    TrustClass, Unknown,
-};
 use super::parse::parse_layer;
+use super::{
+    EnvSnapshot, LayerKind, LoadContext, Locations, Platform, PolicyError, PolicyLayer,
+    PolicyProvider, Provenance, Rule, Source, TrustClass, Unknown,
+};
 
 /// Names of every compiled-in preset.
-pub const PRESET_NAMES: &[&str] = &["claude-code", "codex", "cursor-agent", "rust", "node", "python", "go"];
+pub const PRESET_NAMES: &[&str] = &[
+    "claude-code",
+    "codex",
+    "cursor-agent",
+    "rust",
+    "node",
+    "python",
+    "go",
+];
 
 const CLAUDE_CODE: &str = r#"
 [filesystem]
@@ -100,16 +108,36 @@ pub(crate) fn preset_layer(name: &str) -> Result<PolicyLayer, PolicyError> {
         col: None,
         message: format!("unknown preset {name:?}"),
     })?;
-    parse_layer(src.as_bytes(), LayerKind::Preset, Source { provider: "builtin".into(), location: format!("builtin:preset:{name}") })
+    parse_layer(
+        src.as_bytes(),
+        LayerKind::Preset,
+        Source {
+            provider: "builtin".into(),
+            location: format!("builtin:preset:{name}"),
+        },
+    )
 }
 
 /// Protected (`deny`) paths of the built-in base layer, unexpanded (POL-PROT-001), for `platform`.
 // @spec POL-PROT-001
 pub fn protected_paths(platform: Platform) -> Vec<String> {
     let mut v: Vec<&str> = vec![
-        "~/.ssh", "~/.gnupg", "~/.aws", "~/.config/gcloud", "~/.azure", "~/.kube", "~/.docker/config.json", "~/.oci",
-        "~/.netrc", "~/.git-credentials", "~/.npmrc", "~/.pypirc", "~/.cargo/credentials.toml", "~/.config/gh",
-        "~/.password-store", "~/Library/Keychains",
+        "~/.ssh",
+        "~/.gnupg",
+        "~/.aws",
+        "~/.config/gcloud",
+        "~/.azure",
+        "~/.kube",
+        "~/.docker/config.json",
+        "~/.oci",
+        "~/.netrc",
+        "~/.git-credentials",
+        "~/.npmrc",
+        "~/.pypirc",
+        "~/.cargo/credentials.toml",
+        "~/.config/gh",
+        "~/.password-store",
+        "~/Library/Keychains",
     ];
     match platform {
         Platform::MacOs => v.extend([
@@ -119,7 +147,12 @@ pub fn protected_paths(platform: Platform) -> Vec<String> {
             "~/Library/Safari",
             "~/Library/Application Support/BraveSoftware",
         ]),
-        Platform::Linux => v.extend(["~/.config/google-chrome", "~/.config/chromium", "~/.mozilla", "~/.config/BraveSoftware"]),
+        Platform::Linux => v.extend([
+            "~/.config/google-chrome",
+            "~/.config/chromium",
+            "~/.mozilla",
+            "~/.config/BraveSoftware",
+        ]),
     }
     v.into_iter().map(String::from).collect()
 }
@@ -129,9 +162,25 @@ pub fn protected_paths(platform: Platform) -> Vec<String> {
 pub fn persistence_paths(platform: Platform) -> Vec<String> {
     let _ = platform;
     [
-        "~/.bashrc", "~/.bash_profile", "~/.bash_login", "~/.profile", "~/.zshrc", "~/.zshenv", "~/.zprofile", "~/.zlogin",
-        "~/.config/fish", "~/Library/LaunchAgents", "~/.config/systemd/user", "~/.config/autostart", "~/.local/bin",
-        "~/.cargo/bin", "~/go/bin", "/usr/local/bin", "/opt/homebrew/bin", "~/.gitconfig", "~/.config/git",
+        "~/.bashrc",
+        "~/.bash_profile",
+        "~/.bash_login",
+        "~/.profile",
+        "~/.zshrc",
+        "~/.zshenv",
+        "~/.zprofile",
+        "~/.zlogin",
+        "~/.config/fish",
+        "~/Library/LaunchAgents",
+        "~/.config/systemd/user",
+        "~/.config/autostart",
+        "~/.local/bin",
+        "~/.cargo/bin",
+        "~/go/bin",
+        "/usr/local/bin",
+        "/opt/homebrew/bin",
+        "~/.gitconfig",
+        "~/.config/git",
         "~/.local/share/direnv",
     ]
     .into_iter()
@@ -142,44 +191,71 @@ pub fn persistence_paths(platform: Platform) -> Vec<String> {
 /// The credential catalog (CRED-CAT-001): (source variables in order of preference, entry TOML
 /// without `source`).
 const CATALOG: &[(&[&str], &str)] = &[
-    (&["ANTHROPIC_API_KEY"], r#"name = "anthropic"
+    (
+        &["ANTHROPIC_API_KEY"],
+        r#"name = "anthropic"
 placeholder_env = ["ANTHROPIC_API_KEY"]
 prefix = "sk-ant-"
-destinations = ["api.anthropic.com"]"#),
-    (&["ANTHROPIC_AUTH_TOKEN"], r#"name = "anthropic-auth"
+destinations = ["api.anthropic.com"]"#,
+    ),
+    (
+        &["ANTHROPIC_AUTH_TOKEN"],
+        r#"name = "anthropic-auth"
 placeholder_env = ["ANTHROPIC_AUTH_TOKEN"]
-destinations = ["api.anthropic.com"]"#),
-    (&["CLAUDE_CODE_OAUTH_TOKEN"], r#"name = "claude-oauth"
+destinations = ["api.anthropic.com"]"#,
+    ),
+    (
+        &["CLAUDE_CODE_OAUTH_TOKEN"],
+        r#"name = "claude-oauth"
 placeholder_env = ["CLAUDE_CODE_OAUTH_TOKEN"]
 prefix = "sk-ant-oat01-"
-destinations = ["api.anthropic.com"]"#),
-    (&["OPENAI_API_KEY"], r#"name = "openai"
+destinations = ["api.anthropic.com"]"#,
+    ),
+    (
+        &["OPENAI_API_KEY"],
+        r#"name = "openai"
 placeholder_env = ["OPENAI_API_KEY"]
 prefix = "sk-"
-destinations = ["api.openai.com"]"#),
-    (&["GITHUB_TOKEN", "GH_TOKEN"], r#"name = "github"
+destinations = ["api.openai.com"]"#,
+    ),
+    (
+        &["GITHUB_TOKEN", "GH_TOKEN"],
+        r#"name = "github"
 placeholder_env = ["GITHUB_TOKEN", "GH_TOKEN"]
 destinations = [
   { host = "github.com", git_inject = { basic_user = "x-access-token" } },
   "api.github.com", "uploads.github.com", "codeload.github.com", "raw.githubusercontent.com",
 ]
-inject = { header = "Authorization", scheme = "bearer" }"#),
-    (&["GITLAB_TOKEN"], r#"name = "gitlab"
+inject = { header = "Authorization", scheme = "bearer" }"#,
+    ),
+    (
+        &["GITLAB_TOKEN"],
+        r#"name = "gitlab"
 placeholder_env = ["GITLAB_TOKEN"]
-destinations = [{ host = "gitlab.com", git_inject = { basic_user = "oauth2" }, inject = { header = "PRIVATE-TOKEN", scheme = "raw" } }]"#),
-    (&["NPM_TOKEN"], r#"name = "npm"
+destinations = [{ host = "gitlab.com", git_inject = { basic_user = "oauth2" }, inject = { header = "PRIVATE-TOKEN", scheme = "raw" } }]"#,
+    ),
+    (
+        &["NPM_TOKEN"],
+        r#"name = "npm"
 placeholder_env = ["NPM_TOKEN"]
 destinations = ["registry.npmjs.org"]
-inject = { header = "Authorization", scheme = "bearer" }"#),
-    (&["HF_TOKEN"], r#"name = "huggingface"
+inject = { header = "Authorization", scheme = "bearer" }"#,
+    ),
+    (
+        &["HF_TOKEN"],
+        r#"name = "huggingface"
 placeholder_env = ["HF_TOKEN"]
 destinations = ["huggingface.co"]
-inject = { header = "Authorization", scheme = "bearer" }"#),
+inject = { header = "Authorization", scheme = "bearer" }"#,
+    ),
 ];
 
 /// The source variables of catalog entry `name`, in order of preference (CRED-CAT-001).
 pub fn catalog_sources(name: &str) -> Option<&'static [&'static str]> {
-    CATALOG.iter().find(|(_, body)| body.starts_with(&format!("name = \"{name}\"\n"))).map(|(vars, _)| *vars)
+    CATALOG
+        .iter()
+        .find(|(_, body)| body.starts_with(&format!("name = \"{name}\"\n")))
+        .map(|(vars, _)| *vars)
 }
 
 fn quote(s: &str) -> String {
@@ -197,14 +273,35 @@ fn lossy(p: &Path) -> String {
 /// The fixed content is built directly rather than parsed, to stay inside the resolution budget
 /// (POL-PERF-001); each rule gets its own provenance line in `builtin:base`.
 // @spec POL-PROT-002, POL-PROT-004, POL-PROV-005, POL-PROV-007
-pub fn base_layer(loc: &Locations, platform: Platform, launch_env: &EnvSnapshot, preset_hint: Option<&str>) -> Result<PolicyLayer, PolicyError> {
-    let source = Source { provider: "builtin".into(), location: "builtin:base".into() };
+pub fn base_layer(
+    loc: &Locations,
+    platform: Platform,
+    launch_env: &EnvSnapshot,
+    preset_hint: Option<&str>,
+) -> Result<PolicyLayer, PolicyError> {
+    let source = Source {
+        provider: "builtin".into(),
+        location: "builtin:base".into(),
+    };
     let mut line = 0;
     let mut rule = |value: String| {
         line += 1;
-        Rule { value, prov: Provenance { provider: source.provider.clone(), source: source.location.clone(), line, col: 1 } }
+        Rule {
+            value,
+            prov: Provenance {
+                provider: source.provider.clone(),
+                source: source.location.clone(),
+                line,
+                col: 1,
+            },
+        }
     };
-    let mut layer = PolicyLayer { kind: Some(LayerKind::Builtin), source: Some(source.clone()), version: 1, ..Default::default() };
+    let mut layer = PolicyLayer {
+        kind: Some(LayerKind::Builtin),
+        source: Some(source.clone()),
+        version: 1,
+        ..Default::default()
+    };
     if let Some(h) = preset_hint {
         if !PRESET_NAMES.contains(&h) {
             return Err(PolicyError {
@@ -212,7 +309,10 @@ pub fn base_layer(loc: &Locations, platform: Platform, launch_env: &EnvSnapshot,
                 file: None,
                 line: None,
                 col: None,
-                message: format!("unknown preset {h:?}; known presets: {}", PRESET_NAMES.join(", ")),
+                message: format!(
+                    "unknown preset {h:?}; known presets: {}",
+                    PRESET_NAMES.join(", ")
+                ),
             });
         }
         layer.extends.push(rule(h.to_string()));
@@ -224,22 +324,34 @@ pub fn base_layer(loc: &Locations, platform: Platform, launch_env: &EnvSnapshot,
     deny_write.push(lossy(&loc.cache_dir));
     dedup(&mut deny);
     dedup(&mut deny_write);
-    layer.filesystem.read.push(rule(lossy(&loc.cache_dir.join("trust"))));
+    layer
+        .filesystem
+        .read
+        .push(rule(lossy(&loc.cache_dir.join("trust"))));
     layer.filesystem.write.push(rule("{project}".into()));
     layer.filesystem.write.push(rule("{tmp}".into()));
     layer.filesystem.deny = deny.into_iter().map(&mut rule).collect();
     layer.filesystem.deny_write = deny_write.into_iter().map(&mut rule).collect();
     let unknown = rule(String::new());
-    layer.network.unknown = Some(Rule { value: Unknown::Prompt, prov: unknown.prov });
+    layer.network.unknown = Some(Rule {
+        value: Unknown::Prompt,
+        prov: unknown.prov,
+    });
 
     let mut creds = String::new();
     for (vars, body) in CATALOG {
         if let Some(var) = vars.iter().find(|v| launch_env.get(v).is_some()) {
-            creds.push_str(&format!("[[credentials]]\nsource = {}\n{body}\n", quote(&format!("env:{var}"))));
+            creds.push_str(&format!(
+                "[[credentials]]\nsource = {}\n{body}\n",
+                quote(&format!("env:{var}"))
+            ));
         }
     }
     if !creds.is_empty() {
-        let src = Source { provider: "builtin".into(), location: "builtin:catalog".into() };
+        let src = Source {
+            provider: "builtin".into(),
+            location: "builtin:catalog".into(),
+        };
         layer.credentials = parse_layer(creds.as_bytes(), LayerKind::Builtin, src)?.credentials;
     }
     Ok(layer)
@@ -264,8 +376,18 @@ impl PolicyProvider for BuiltinProvider {
     }
     // @spec POL-PROV-002, POL-PROV-005
     fn load(&self, ctx: &LoadContext) -> Result<Vec<PolicyLayer>, PolicyError> {
-        let has_project_file = std::fs::symlink_metadata(ctx.project_root.join("airlock.toml")).is_ok();
-        let hint = if has_project_file { None } else { ctx.preset_hint.as_deref() };
-        Ok(vec![base_layer(&ctx.locations, ctx.platform, &ctx.launch_env, hint)?])
+        let has_project_file =
+            std::fs::symlink_metadata(ctx.project_root.join("airlock.toml")).is_ok();
+        let hint = if has_project_file {
+            None
+        } else {
+            ctx.preset_hint.as_deref()
+        };
+        Ok(vec![base_layer(
+            &ctx.locations,
+            ctx.platform,
+            &ctx.launch_env,
+            hint,
+        )?])
     }
 }

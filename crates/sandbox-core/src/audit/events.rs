@@ -12,7 +12,11 @@ pub const ARGV_CAP: usize = 16 * 1024;
 fn ev(ev_ns: u64, ty: EventType, data: Value) -> Event {
     match data {
         Value::Object(data) => Event { ev_ns, ty, data },
-        _ => Event { ev_ns, ty, data: Map::new() },
+        _ => Event {
+            ev_ns,
+            ty,
+            data: Map::new(),
+        },
     }
 }
 
@@ -41,7 +45,11 @@ fn argv_value(argv: &[Vec<u8>]) -> Value {
                 while !s.is_char_boundary(cut) {
                     cut -= 1;
                 }
-                out.push(Value::String(format!("{}…[+{} bytes]", &s[..cut], s.len() - cut)));
+                out.push(Value::String(format!(
+                    "{}…[+{} bytes]",
+                    &s[..cut],
+                    s.len() - cut
+                )));
             }
             let rest = argv.len() - i - 1;
             if rest > 0 {
@@ -53,7 +61,10 @@ fn argv_value(argv: &[Vec<u8>]) -> Value {
         out.push(v);
     }
     // Structural rules need neighbouring arguments (`--token X`), so apply them across argv.
-    let joined: Vec<String> = out.iter().map(|v| v.as_str().map(String::from).unwrap_or_default()).collect();
+    let joined: Vec<String> = out
+        .iter()
+        .map(|v| v.as_str().map(String::from).unwrap_or_default())
+        .collect();
     let scrubbed = scrubber.scrub_argv(&joined);
     Value::Array(
         out.into_iter()
@@ -77,7 +88,13 @@ impl Coverage {
     /// The coverage v1 provides on the host OS.
     // @spec AUD-EVT-003
     pub fn host() -> Coverage {
-        Coverage { network: true, direct_connect: cfg!(target_os = "linux"), filesystem: false, credential: true, gating: true }
+        Coverage {
+            network: true,
+            direct_connect: cfg!(target_os = "linux"),
+            filesystem: false,
+            credential: true,
+            gating: true,
+        }
     }
 }
 
@@ -152,13 +169,21 @@ impl AbortReason {
 
 // @spec AUD-EVT-005
 pub fn session_abort(ev_ns: u64, reason: AbortReason, detail: &str) -> Event {
-    ev(ev_ns, EventType::SessionAbort, json!({"reason": reason.as_str(), "detail": detail}))
+    ev(
+        ev_ns,
+        EventType::SessionAbort,
+        json!({"reason": reason.as_str(), "detail": detail}),
+    )
 }
 
 /// AUD-EVT-004. Counts and suppressed counts are filled in by the writer.
 // @spec AUD-EVT-004
 pub fn session_end(ev_ns: u64, exit_code: i32, duration_ns: u64) -> Event {
-    ev(ev_ns, EventType::SessionEnd, json!({"exit_code": exit_code, "duration_ns": u64_value(duration_ns)}))
+    ev(
+        ev_ns,
+        EventType::SessionEnd,
+        json!({"exit_code": exit_code, "duration_ns": u64_value(duration_ns)}),
+    )
 }
 
 /// The parts of a URL that may be recorded (AUD-EVT-006): no userinfo, query keys only.
@@ -172,7 +197,11 @@ pub(crate) struct SafeUrl {
 
 pub(crate) fn parse_url(url: &str) -> Option<SafeUrl> {
     let (scheme, rest) = url.split_once("://")?;
-    if scheme.is_empty() || !scheme.chars().all(|c| c.is_ascii_alphanumeric() || "+-.".contains(c)) {
+    if scheme.is_empty()
+        || !scheme
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || "+-.".contains(c))
+    {
         return None;
     }
     let rest = rest.split('#').next().unwrap_or("");
@@ -181,10 +210,15 @@ pub(crate) fn parse_url(url: &str) -> Option<SafeUrl> {
     let hostport = authority.rsplit_once('@').map_or(authority, |(_, h)| h);
     let (host, port) = if let Some(v6) = hostport.strip_prefix('[') {
         let (h, after) = v6.split_once(']')?;
-        (h.to_string(), after.strip_prefix(':').and_then(|p| p.parse().ok()))
+        (
+            h.to_string(),
+            after.strip_prefix(':').and_then(|p| p.parse().ok()),
+        )
     } else {
         match hostport.rsplit_once(':') {
-            Some((h, p)) if p.chars().all(|c| c.is_ascii_digit()) && !p.is_empty() => (h.to_string(), p.parse().ok()),
+            Some((h, p)) if p.chars().all(|c| c.is_ascii_digit()) && !p.is_empty() => {
+                (h.to_string(), p.parse().ok())
+            }
             _ => (hostport.to_string(), None),
         }
     };
@@ -193,17 +227,40 @@ pub(crate) fn parse_url(url: &str) -> Option<SafeUrl> {
         None => (tail, None),
     };
     let query_keys = query
-        .map(|q| q.split('&').filter(|kv| !kv.is_empty()).map(|kv| kv.split('=').next().unwrap_or("").to_string()).collect())
+        .map(|q| {
+            q.split('&')
+                .filter(|kv| !kv.is_empty())
+                .map(|kv| kv.split('=').next().unwrap_or("").to_string())
+                .collect()
+        })
         .unwrap_or_default();
-    Some(SafeUrl { scheme: scheme.to_ascii_lowercase(), host: host.to_ascii_lowercase(), port, path: if path.is_empty() { "/".into() } else { path.into() }, query_keys })
+    Some(SafeUrl {
+        scheme: scheme.to_ascii_lowercase(),
+        host: host.to_ascii_lowercase(),
+        port,
+        path: if path.is_empty() {
+            "/".into()
+        } else {
+            path.into()
+        },
+        query_keys,
+    })
 }
 
 impl SafeUrl {
     /// `scheme://host[:port]/path[?k&k2]`, without userinfo or query values.
     pub fn render(&self) -> String {
-        let host = if self.host.contains(':') { format!("[{}]", self.host) } else { self.host.clone() };
+        let host = if self.host.contains(':') {
+            format!("[{}]", self.host)
+        } else {
+            self.host.clone()
+        };
         let port = self.port.map(|p| format!(":{p}")).unwrap_or_default();
-        let q = if self.query_keys.is_empty() { String::new() } else { format!("?{}", self.query_keys.join("&")) };
+        let q = if self.query_keys.is_empty() {
+            String::new()
+        } else {
+            format!("?{}", self.query_keys.join("&"))
+        };
         format!("{}://{host}{port}{}{q}", self.scheme, self.path)
     }
 }
@@ -225,12 +282,20 @@ pub fn net_request(ev_ns: u64, method: &str, url: &str, decision: &str) -> Event
 /// AUD-EVT-007. Never takes a credential value.
 // @spec AUD-EVT-007
 pub fn cred_inject(ev_ns: u64, credential: &str, host: &str, decision: &str) -> Event {
-    ev(ev_ns, EventType::CredInject, json!({"credential": credential, "host": host, "decision": decision}))
+    ev(
+        ev_ns,
+        EventType::CredInject,
+        json!({"credential": credential, "host": host, "decision": decision}),
+    )
 }
 
 /// AUD-EVT-007.
 pub fn cred_withheld(ev_ns: u64, credential: &str, host: &str, reason: &str) -> Event {
-    ev(ev_ns, EventType::CredWithheld, json!({"credential": credential, "host": host, "reason": reason, "decision": "deny"}))
+    ev(
+        ev_ns,
+        EventType::CredWithheld,
+        json!({"credential": credential, "host": host, "reason": reason, "decision": "deny"}),
+    )
 }
 
 /// AUD-EVT-009: a quarantined hook, by path and hash.
@@ -251,5 +316,9 @@ pub fn guard_quarantine(ev_ns: u64, path: &[u8], content: &[u8], quarantine_path
 /// AUD-EVT-009: reverted config keys, by name only.
 pub fn guard_revert(ev_ns: u64, config_file: &[u8], keys: &[(&str, &str)], reason: &str) -> Event {
     let names: Vec<String> = keys.iter().map(|(k, _)| k.to_string()).collect();
-    ev(ev_ns, EventType::GuardRevert, json!({"config_file": bytes_value(config_file), "keys": strs(&names), "reason": reason}))
+    ev(
+        ev_ns,
+        EventType::GuardRevert,
+        json!({"config_file": bytes_value(config_file), "keys": strs(&names), "reason": reason}),
+    )
 }

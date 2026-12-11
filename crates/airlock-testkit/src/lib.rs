@@ -59,7 +59,11 @@ pub use libtest_mimic::{Arguments, Failed, Trial};
 pub fn main(tests: Vec<Trial>) -> ! {
     if std::env::var_os("AIRLOCK_PROBE").is_some() {
         let args: Vec<String> = std::env::args().collect();
-        let script = args.iter().position(|a| a == "--probe").map(|i| args[i + 1..].join(" ")).unwrap_or_default();
+        let script = args
+            .iter()
+            .position(|a| a == "--probe")
+            .map(|i| args[i + 1..].join(" "))
+            .unwrap_or_default();
         run_probe(&script);
         std::process::exit(0);
     }
@@ -96,7 +100,11 @@ fn errno() -> i32 {
 }
 
 fn res(r: libc::c_long) -> String {
-    if r < 0 { format!("errno {}", errno()) } else { "ok".into() }
+    if r < 0 {
+        format!("errno {}", errno())
+    } else {
+        "ok".into()
+    }
 }
 
 fn cs(s: &str) -> CString {
@@ -104,11 +112,19 @@ fn cs(s: &str) -> CString {
 }
 
 fn num(s: &str) -> i64 {
-    if let Some(h) = s.strip_prefix("0x") { u64::from_str_radix(h, 16).unwrap() as i64 } else { s.parse().unwrap() }
+    if let Some(h) = s.strip_prefix("0x") {
+        u64::from_str_radix(h, 16).unwrap() as i64
+    } else {
+        s.parse().unwrap()
+    }
 }
 
 fn unescape(s: &str) -> Vec<u8> {
-    s.replace("\\e", "\x1b").replace("\\n", "\n").replace("\\r", "\r").replace("\\s", " ").into_bytes()
+    s.replace("\\e", "\x1b")
+        .replace("\\n", "\n")
+        .replace("\\r", "\r")
+        .replace("\\s", " ")
+        .into_bytes()
 }
 
 struct SockAddr {
@@ -126,7 +142,11 @@ fn sockaddr(spec: &str) -> SockAddr {
         {
             storage.ss_len = len as u8;
         }
-    } else if let Some(p) = spec.strip_prefix("unix:").map(|p| (p, false)).or(spec.strip_prefix("abstract:").map(|p| (p, true))) {
+    } else if let Some(p) = spec
+        .strip_prefix("unix:")
+        .map(|p| (p, false))
+        .or(spec.strip_prefix("abstract:").map(|p| (p, true)))
+    {
         let (path, abs) = p;
         let un = unsafe { &mut *(&mut storage as *mut _ as *mut libc::sockaddr_un) };
         un.sun_family = libc::AF_UNIX as _;
@@ -134,7 +154,8 @@ fn sockaddr(spec: &str) -> SockAddr {
         for (i, b) in path.bytes().enumerate() {
             un.sun_path[i + off] = b as libc::c_char;
         }
-        len = (std::mem::size_of::<libc::sa_family_t>() + off + path.len() + usize::from(!abs)) as libc::socklen_t;
+        len = (std::mem::size_of::<libc::sa_family_t>() + off + path.len() + usize::from(!abs))
+            as libc::socklen_t;
         #[cfg(target_os = "macos")]
         {
             un.sun_len = len as u8;
@@ -174,16 +195,33 @@ fn fmt_addr(s: &libc::sockaddr_storage, len: libc::socklen_t) -> String {
     match s.ss_family as i32 {
         libc::AF_INET => {
             let a = unsafe { &*(s as *const _ as *const libc::sockaddr_in) };
-            format!("{}:{}", std::net::Ipv4Addr::from(u32::from_be(a.sin_addr.s_addr)), u16::from_be(a.sin_port))
+            format!(
+                "{}:{}",
+                std::net::Ipv4Addr::from(u32::from_be(a.sin_addr.s_addr)),
+                u16::from_be(a.sin_port)
+            )
         }
         libc::AF_INET6 => {
             let a = unsafe { &*(s as *const _ as *const libc::sockaddr_in6) };
-            format!("[{}]:{}", std::net::Ipv6Addr::from(a.sin6_addr.s6_addr), u16::from_be(a.sin6_port))
+            format!(
+                "[{}]:{}",
+                std::net::Ipv6Addr::from(a.sin6_addr.s6_addr),
+                u16::from_be(a.sin6_port)
+            )
         }
         libc::AF_UNIX => {
             let a = unsafe { &*(s as *const _ as *const libc::sockaddr_un) };
-            let n = (len as usize).saturating_sub(std::mem::size_of::<libc::sa_family_t>() + if cfg!(target_os = "macos") { 1 } else { 0 });
-            let bytes: Vec<u8> = a.sun_path.iter().take(n).map(|c| *c as u8).take_while(|b| *b != 0).collect();
+            let n = (len as usize).saturating_sub(
+                std::mem::size_of::<libc::sa_family_t>()
+                    + if cfg!(target_os = "macos") { 1 } else { 0 },
+            );
+            let bytes: Vec<u8> = a
+                .sun_path
+                .iter()
+                .take(n)
+                .map(|c| *c as u8)
+                .take_while(|b| *b != 0)
+                .collect();
             format!("unix:{}", String::from_utf8_lossy(&bytes))
         }
         f => format!("family {f}"),
@@ -201,7 +239,11 @@ fn open_res(path: &str, flags: i32) -> String {
 }
 
 fn signal_list(set: &libc::sigset_t) -> String {
-    (1..32).filter(|s| unsafe { libc::sigismember(set, *s) } == 1).map(|s| s.to_string()).collect::<Vec<_>>().join(",")
+    (1..32)
+        .filter(|s| unsafe { libc::sigismember(set, *s) } == 1)
+        .map(|s| s.to_string())
+        .collect::<Vec<_>>()
+        .join(",")
 }
 
 /// Run one probe script, printing one result line per op.
@@ -229,7 +271,11 @@ pub fn run_probe(script: &str) {
 fn emit(file: Option<&std::ffi::OsStr>, line: &str) {
     match file {
         Some(f) => {
-            if let Ok(mut fh) = std::fs::OpenOptions::new().append(true).create(true).open(f) {
+            if let Ok(mut fh) = std::fs::OpenOptions::new()
+                .append(true)
+                .create(true)
+                .open(f)
+            {
                 let _ = writeln!(fh, "{line}");
             }
         }
@@ -243,7 +289,9 @@ fn emit(file: Option<&std::ffi::OsStr>, line: &str) {
 
 /// Read the results a probe wrote to `path` (see `AIRLOCK_PROBE_OUT`).
 pub fn read_results(path: &std::path::Path) -> Vec<String> {
-    std::fs::read_to_string(path).map(|s| results(&s)).unwrap_or_default()
+    std::fs::read_to_string(path)
+        .map(|s| results(&s))
+        .unwrap_or_default()
 }
 
 static LAST_CHILD: std::sync::atomic::AtomicI32 = std::sync::atomic::AtomicI32::new(0);
@@ -252,7 +300,10 @@ static RECEIVER_TID: std::sync::atomic::AtomicI32 = std::sync::atomic::AtomicI32
 
 #[cfg(target_os = "linux")]
 extern "C" fn record_receiver(_: libc::c_int) {
-    RECEIVER_TID.store(unsafe { libc::gettid() }, std::sync::atomic::Ordering::SeqCst);
+    RECEIVER_TID.store(
+        unsafe { libc::gettid() },
+        std::sync::atomic::Ordering::SeqCst,
+    );
 }
 
 fn run_op(w: &[&str], sock: &mut libc::c_int) -> String {
@@ -280,9 +331,18 @@ fn run_op(w: &[&str], sock: &mut libc::c_int) -> String {
                 format!("errno {}", errno())
             }
             "syscall" => {
-                let a: Vec<i64> = w[1..].iter().map(|x| num(x)).chain(std::iter::repeat(0)).take(7).collect();
+                let a: Vec<i64> = w[1..]
+                    .iter()
+                    .map(|x| num(x))
+                    .chain(std::iter::repeat(0))
+                    .take(7)
+                    .collect();
                 let r = libc::syscall(a[0] as _, a[1], a[2], a[3], a[4], a[5], a[6]);
-                if r < 0 { format!("errno {}", errno()) } else { format!("ok {r}") }
+                if r < 0 {
+                    format!("errno {}", errno())
+                } else {
+                    format!("ok {r}")
+                }
             }
             "socket" => {
                 let fd = libc::socket(num(w[1]) as i32, num(w[2]) as i32, num(w[3]) as i32);
@@ -295,22 +355,42 @@ fn run_op(w: &[&str], sock: &mut libc::c_int) -> String {
             }
             "connect" => {
                 let a = sockaddr(w[1]);
-                res(libc::connect(*sock, &a.storage as *const _ as *const libc::sockaddr, a.len) as _)
+                res(libc::connect(
+                    *sock,
+                    &a.storage as *const _ as *const libc::sockaddr,
+                    a.len,
+                ) as _)
             }
             "bind" => {
                 let a = sockaddr(w[1]);
-                res(libc::bind(*sock, &a.storage as *const _ as *const libc::sockaddr, a.len) as _)
+                res(libc::bind(
+                    *sock,
+                    &a.storage as *const _ as *const libc::sockaddr,
+                    a.len,
+                ) as _)
             }
             "listen" => res(libc::listen(*sock, 16) as _),
             "name" | "peer" => {
                 let mut s: libc::sockaddr_storage = std::mem::zeroed();
                 let mut len = std::mem::size_of::<libc::sockaddr_storage>() as libc::socklen_t;
                 let p = &mut s as *mut _ as *mut libc::sockaddr;
-                let r = if w[0] == "name" { libc::getsockname(*sock, p, &mut len) } else { libc::getpeername(*sock, p, &mut len) };
-                if r < 0 { format!("errno {}", errno()) } else { format!("ok {}", fmt_addr(&s, len)) }
+                let r = if w[0] == "name" {
+                    libc::getsockname(*sock, p, &mut len)
+                } else {
+                    libc::getpeername(*sock, p, &mut len)
+                };
+                if r < 0 {
+                    format!("errno {}", errno())
+                } else {
+                    format!("ok {}", fmt_addr(&s, len))
+                }
             }
             "kill" => {
-                let pid = if w[1] == "ppid" { libc::getppid() } else { num(w[1]) as i32 };
+                let pid = if w[1] == "ppid" {
+                    libc::getppid()
+                } else {
+                    num(w[1]) as i32
+                };
                 res(libc::kill(pid, num(w[2]) as i32) as _)
             }
             "env" => match std::env::var_os(w[1]) {
@@ -318,7 +398,10 @@ fn run_op(w: &[&str], sock: &mut libc::c_int) -> String {
                 None => "errno 0".into(),
             },
             "fds" => {
-                let fds: Vec<String> = (0..1024).filter(|fd| libc::fcntl(*fd, libc::F_GETFD) >= 0).map(|fd| fd.to_string()).collect();
+                let fds: Vec<String> = (0..1024)
+                    .filter(|fd| libc::fcntl(*fd, libc::F_GETFD) >= 0)
+                    .map(|fd| fd.to_string())
+                    .collect();
                 format!("ok {}", fds.join(","))
             }
             "sigmask" => {
@@ -338,7 +421,13 @@ fn run_op(w: &[&str], sock: &mut libc::c_int) -> String {
                     .collect();
                 format!("ok {}", v.join(","))
             }
-            "ids" => format!("ok {},{},{},{}", libc::getpid(), libc::getppid(), libc::getpgrp(), libc::getsid(0)),
+            "ids" => format!(
+                "ok {},{},{},{}",
+                libc::getpid(),
+                libc::getppid(),
+                libc::getpgrp(),
+                libc::getsid(0)
+            ),
             "tty" => format!(
                 "ok {},{},{},{}",
                 libc::isatty(0),
@@ -393,17 +482,35 @@ fn run_op(w: &[&str], sock: &mut libc::c_int) -> String {
             "read_stdin" => {
                 let mut b = vec![0u8; num(w[1]) as usize];
                 let n = libc::read(0, b.as_mut_ptr() as *mut libc::c_void, b.len());
-                if n < 0 { format!("errno {}", errno()) } else { format!("ok {}", String::from_utf8_lossy(&b[..n as usize])) }
+                if n < 0 {
+                    format!("errno {}", errno())
+                } else {
+                    format!("ok {}", String::from_utf8_lossy(&b[..n as usize]))
+                }
             }
-            "cwd" => format!("ok {}", std::env::current_dir().map(|p| p.display().to_string()).unwrap_or_default()),
+            "cwd" => format!(
+                "ok {}",
+                std::env::current_dir()
+                    .map(|p| p.display().to_string())
+                    .unwrap_or_default()
+            ),
             "chdir" => res(libc::chdir(cs(w[1]).as_ptr()) as _),
             #[cfg(target_os = "macos")]
             "mach" => mach_lookup(w[1]),
             "v6only" => {
                 let v: libc::c_int = num(w[1]) as i32;
-                res(libc::setsockopt(*sock, libc::IPPROTO_IPV6, libc::IPV6_V6ONLY, &v as *const _ as *const libc::c_void, 4) as _)
+                res(libc::setsockopt(
+                    *sock,
+                    libc::IPPROTO_IPV6,
+                    libc::IPV6_V6ONLY,
+                    &v as *const _ as *const libc::c_void,
+                    4,
+                ) as _)
             }
-            "kill_last" => res(libc::kill(LAST_CHILD.load(std::sync::atomic::Ordering::SeqCst), num(w[1]) as i32) as _),
+            "kill_last" => res(libc::kill(
+                LAST_CHILD.load(std::sync::atomic::Ordering::SeqCst),
+                num(w[1]) as i32,
+            ) as _),
             "ignore" => {
                 libc::signal(num(w[1]) as i32, libc::SIG_IGN);
                 "ok".into()
@@ -418,7 +525,10 @@ fn run_op(w: &[&str], sock: &mut libc::c_int) -> String {
             #[cfg(target_os = "linux")]
             "status_field" => {
                 let s = std::fs::read_to_string("/proc/self/status").unwrap_or_default();
-                match s.lines().find_map(|l| l.strip_prefix(&format!("{}:", w[1]))) {
+                match s
+                    .lines()
+                    .find_map(|l| l.strip_prefix(&format!("{}:", w[1])))
+                {
                     Some(v) => format!("ok {}", v.trim()),
                     None => "errno 0".into(),
                 }
@@ -432,7 +542,9 @@ fn run_op(w: &[&str], sock: &mut libc::c_int) -> String {
                 let h = std::thread::spawn(move || {
                     tx.send(libc::gettid()).unwrap();
                     let end = std::time::Instant::now() + std::time::Duration::from_secs(2);
-                    while RECEIVER_TID.load(std::sync::atomic::Ordering::SeqCst) == 0 && std::time::Instant::now() < end {
+                    while RECEIVER_TID.load(std::sync::atomic::Ordering::SeqCst) == 0
+                        && std::time::Instant::now() < end
+                    {
                         std::thread::sleep(std::time::Duration::from_millis(1));
                     }
                 });
@@ -452,8 +564,13 @@ fn run_op(w: &[&str], sock: &mut libc::c_int) -> String {
             "sysctl" => {
                 let mut buf = [0u8; 256];
                 let mut len = buf.len();
-                res(libc::sysctlbyname(cs(w[1]).as_ptr(), buf.as_mut_ptr() as *mut libc::c_void, &mut len, std::ptr::null_mut(), 0)
-                    as _)
+                res(libc::sysctlbyname(
+                    cs(w[1]).as_ptr(),
+                    buf.as_mut_ptr() as *mut libc::c_void,
+                    &mut len,
+                    std::ptr::null_mut(),
+                    0,
+                ) as _)
             }
             other => format!("bad op {other}"),
         }
@@ -464,11 +581,19 @@ fn run_op(w: &[&str], sock: &mut libc::c_int) -> String {
 fn mach_lookup(name: &str) -> String {
     unsafe extern "C" {
         static bootstrap_port: libc::mach_port_t;
-        fn bootstrap_look_up(bp: libc::mach_port_t, name: *const libc::c_char, sp: *mut libc::mach_port_t) -> libc::c_int;
+        fn bootstrap_look_up(
+            bp: libc::mach_port_t,
+            name: *const libc::c_char,
+            sp: *mut libc::mach_port_t,
+        ) -> libc::c_int;
     }
     let mut port: libc::mach_port_t = 0;
     let r = unsafe { bootstrap_look_up(bootstrap_port, cs(name).as_ptr(), &mut port) };
-    if r == 0 { "ok".into() } else { format!("errno {r}") }
+    if r == 0 {
+        "ok".into()
+    } else {
+        format!("errno {r}")
+    }
 }
 
 /// `CStr` view helper for tests.

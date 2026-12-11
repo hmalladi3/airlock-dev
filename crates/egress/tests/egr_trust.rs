@@ -18,7 +18,10 @@ fn ca(dir: &Path) -> Ca {
 }
 
 fn cert_pem(cn: &str) -> (String, Vec<u8>) {
-    let c = rcgen::CertificateParams::new(vec![format!("{cn}.test")]).unwrap().self_signed(&rcgen::KeyPair::generate().unwrap()).unwrap();
+    let c = rcgen::CertificateParams::new(vec![format!("{cn}.test")])
+        .unwrap()
+        .self_signed(&rcgen::KeyPair::generate().unwrap())
+        .unwrap();
     (c.pem(), c.der().to_vec())
 }
 
@@ -32,14 +35,23 @@ fn ca_001_generated() {
     let c = ca(d.path());
     let der = c.cert_der();
     let (_, x) = X509Certificate::from_der(&der).unwrap();
-    assert_eq!(x.subject().to_string(), "CN=airlock local interception CA (dev@box.local)");
+    assert_eq!(
+        x.subject().to_string(),
+        "CN=airlock local interception CA (dev@box.local)"
+    );
     let bc = x.basic_constraints().unwrap().unwrap().value;
     assert!(bc.ca);
     assert_eq!(bc.path_len_constraint, Some(0));
     let ku = x.key_usage().unwrap().unwrap().value;
     assert!(ku.key_cert_sign() && ku.crl_sign() && !ku.digital_signature());
-    assert!(x.extensions().iter().any(|e| matches!(e.parsed_extension(), ParsedExtension::SubjectKeyIdentifier(_))));
-    assert_eq!(x.public_key().algorithm.algorithm, oid_registry::OID_KEY_TYPE_EC_PUBLIC_KEY);
+    assert!(x.extensions().iter().any(|e| matches!(
+        e.parsed_extension(),
+        ParsedExtension::SubjectKeyIdentifier(_)
+    )));
+    assert_eq!(
+        x.public_key().algorithm.algorithm,
+        oid_registry::OID_KEY_TYPE_EC_PUBLIC_KEY
+    );
     let v = x.validity();
     let years = (v.not_after.timestamp() - v.not_before.timestamp()) / (365 * 86400);
     assert_eq!(years, 10);
@@ -54,13 +66,21 @@ fn ca_002_key_storage() {
     let d = tempfile::tempdir().unwrap();
     let _ = ca(d.path());
     let key = d.path().join("ca/ca.key");
-    assert_eq!(fs::metadata(&key).unwrap().permissions().mode() & 0o777, 0o600);
+    assert_eq!(
+        fs::metadata(&key).unwrap().permissions().mode() & 0o777,
+        0o600
+    );
     let key_bytes = fs::read(&key).unwrap();
     // Nothing else under the state dir holds the key.
     for e in walk(d.path()) {
         if e != key {
             let b = fs::read(&e).unwrap();
-            assert!(!b.windows(32).any(|w| key_bytes.windows(32).next() == Some(w)), "{}", e.display());
+            assert!(
+                !b.windows(32)
+                    .any(|w| key_bytes.windows(32).next() == Some(w)),
+                "{}",
+                e.display()
+            );
         }
     }
 }
@@ -95,19 +115,38 @@ fn tls_001_leaf_shape() {
         let (_, x) = X509Certificate::from_der(&leaf.chain_der[0]).unwrap();
         let san = x.subject_alternative_name().unwrap().unwrap().value;
         if ip {
-            assert!(matches!(san.general_names[0], GeneralName::IPAddress(b) if b == [93, 184, 216, 34]));
+            assert!(
+                matches!(san.general_names[0], GeneralName::IPAddress(b) if b == [93, 184, 216, 34])
+            );
         } else {
-            assert!(matches!(san.general_names[0], GeneralName::DNSName("api.example.com")));
+            assert!(matches!(
+                san.general_names[0],
+                GeneralName::DNSName("api.example.com")
+            ));
         }
         assert!(!x.basic_constraints().unwrap().unwrap().value.ca);
         let ku = x.key_usage().unwrap().unwrap().value;
         assert!(ku.digital_signature() && !ku.key_cert_sign());
         assert!(x.extended_key_usage().unwrap().unwrap().value.server_auth);
-        let has = |f: fn(&ParsedExtension) -> bool| x.extensions().iter().any(|e| f(e.parsed_extension()));
-        assert!(has(|e| matches!(e, ParsedExtension::SubjectKeyIdentifier(_))));
-        assert!(has(|e| matches!(e, ParsedExtension::AuthorityKeyIdentifier(_))));
-        assert_eq!(x.public_key().algorithm.algorithm, oid_registry::OID_KEY_TYPE_EC_PUBLIC_KEY);
-        let t = now.duration_since(SystemTime::UNIX_EPOCH).unwrap().as_secs() as i64;
+        let has = |f: fn(&ParsedExtension) -> bool| {
+            x.extensions().iter().any(|e| f(e.parsed_extension()))
+        };
+        assert!(has(|e| matches!(
+            e,
+            ParsedExtension::SubjectKeyIdentifier(_)
+        )));
+        assert!(has(|e| matches!(
+            e,
+            ParsedExtension::AuthorityKeyIdentifier(_)
+        )));
+        assert_eq!(
+            x.public_key().algorithm.algorithm,
+            oid_registry::OID_KEY_TYPE_EC_PUBLIC_KEY
+        );
+        let t = now
+            .duration_since(SystemTime::UNIX_EPOCH)
+            .unwrap()
+            .as_secs() as i64;
         let nb = x.validity().not_before.timestamp();
         let na = x.validity().not_after.timestamp();
         assert!((nb - (t - 3600)).abs() <= 2, "1 h before");
@@ -154,7 +193,11 @@ fn tls_002_leaf_cache() {
 // Trust files
 
 fn env(pairs: &[(&str, &Path)]) -> EnvSnapshot {
-    EnvSnapshot::from_pairs(pairs.iter().map(|(k, v)| (k.to_string(), v.as_os_str().to_owned())))
+    EnvSnapshot::from_pairs(
+        pairs
+            .iter()
+            .map(|(k, v)| (k.to_string(), v.as_os_str().to_owned())),
+    )
 }
 
 // @spec EGR-TRUST-001, EGR-TRUST-005
@@ -163,9 +206,17 @@ fn trust_001_005_files() {
     let (inh, inh_der) = cert_pem("inherited");
     let (plat, plat_der) = cert_pem("platform");
     let (_, ca_der) = cert_pem("airlock");
-    let (b, e, c) = trust::render(&[inh_der.clone(), plat_der.clone()], &[plat_der.clone(), inh_der.clone()], &ca_der);
+    let (b, e, c) = trust::render(
+        &[inh_der.clone(), plat_der.clone()],
+        &[plat_der.clone(), inh_der.clone()],
+        &ca_der,
+    );
     let ders = |s: &str| trust::pem_certs(s.as_bytes());
-    assert_eq!(ders(&b), [inh_der.clone(), plat_der.clone(), ca_der.clone()], "dedup, inherited, platform, CA");
+    assert_eq!(
+        ders(&b),
+        [inh_der.clone(), plat_der.clone(), ca_der.clone()],
+        "dedup, inherited, platform, CA"
+    );
     assert_eq!(ders(&e), [inh_der.clone(), plat_der, ca_der.clone()]);
     assert_eq!(ders(&c), std::slice::from_ref(&ca_der));
     for t in [&b, &e, &c] {
@@ -189,11 +240,22 @@ fn trust_002_atomic_writes() {
     trust::write_atomic(d.path(), "bundle.pem", b"one").unwrap();
     let p = d.path().join("bundle.pem");
     assert_eq!(fs::read(&p).unwrap(), b"one");
-    assert_eq!(fs::metadata(&p).unwrap().permissions().mode() & 0o777, 0o644);
+    assert_eq!(
+        fs::metadata(&p).unwrap().permissions().mode() & 0o777,
+        0o644
+    );
     let ino = fs::metadata(&p).unwrap().ino();
     trust::write_atomic(d.path(), "bundle.pem", b"two").unwrap();
-    assert_ne!(fs::metadata(&p).unwrap().ino(), ino, "renamed into place, not rewritten");
-    assert_eq!(fs::read_dir(d.path()).unwrap().count(), 1, "no temp files left");
+    assert_ne!(
+        fs::metadata(&p).unwrap().ino(),
+        ino,
+        "renamed into place, not rewritten"
+    );
+    assert_eq!(
+        fs::read_dir(d.path()).unwrap().count(),
+        1,
+        "no temp files left"
+    );
     // A planted symlink at the final name is replaced, never followed.
     let victim = d.path().join("victim");
     fs::write(&victim, "v").unwrap();
@@ -227,7 +289,11 @@ fn trust_003_inherited() {
         ("UNRELATED", &d.path().join("corp.pem")),
     ]);
     let src = trust::inherited_sources(&e);
-    assert!(src.contains(&d.path().join("corp.pem")) && src.contains(&dir.join("x.crt")) && src.contains(&dir.join("abcd1234.0")));
+    assert!(
+        src.contains(&d.path().join("corp.pem"))
+            && src.contains(&dir.join("x.crt"))
+            && src.contains(&dir.join("abcd1234.0"))
+    );
     assert!(!src.contains(&dir.join("readme.txt")));
     let mut notices = vec![];
     let certs = trust::collect_inherited(&src, &mut |n| notices.push(n));
@@ -238,7 +304,11 @@ fn trust_003_inherited() {
     assert_eq!(notices.len(), 2, "oversized and unreadable: {notices:?}");
     for v in trust::CA_FILE_VARS {
         let e = env(&[(v, &d.path().join("corp.pem"))]);
-        assert_eq!(trust::inherited_sources(&e), [d.path().join("corp.pem")], "{v}");
+        assert_eq!(
+            trust::inherited_sources(&e),
+            [d.path().join("corp.pem")],
+            "{v}"
+        );
     }
 }
 
@@ -253,7 +323,10 @@ fn trust_004_platform_roots() {
     fs::write(&a, "x").unwrap();
     assert_eq!(trust::linux_bundle(&[&a, &b]), Some(a));
     assert_eq!(trust::linux_bundle(&[&d.path().join("none")]), None);
-    assert_eq!(trust::LINUX_BUNDLES[0], "/etc/ssl/certs/ca-certificates.crt");
+    assert_eq!(
+        trust::LINUX_BUNDLES[0],
+        "/etc/ssl/certs/ca-certificates.crt"
+    );
     let roots = trust::platform_roots();
     assert!(roots.len() > 50, "the host's roots: {}", roots.len());
     for r in &roots {
@@ -269,24 +342,50 @@ fn trust_006_cache_key() {
     fs::write(&src, cert_pem("x").0).unwrap();
     let now = SystemTime::now();
     let k1 = CacheKey::compute(std::slice::from_ref(&src), None, "fp1", now);
-    assert_eq!(k1, CacheKey::compute(std::slice::from_ref(&src), None, "fp1", now));
-    assert_ne!(k1, CacheKey::compute(std::slice::from_ref(&src), None, "fp2", now), "CA fingerprint");
+    assert_eq!(
+        k1,
+        CacheKey::compute(std::slice::from_ref(&src), None, "fp1", now)
+    );
+    assert_ne!(
+        k1,
+        CacheKey::compute(std::slice::from_ref(&src), None, "fp2", now),
+        "CA fingerprint"
+    );
     fs::write(&src, format!("{}\n", cert_pem("x").0)).unwrap();
-    assert_ne!(k1, CacheKey::compute(std::slice::from_ref(&src), None, "fp1", now), "size");
+    assert_ne!(
+        k1,
+        CacheKey::compute(std::slice::from_ref(&src), None, "fp1", now),
+        "size"
+    );
     if cfg!(target_os = "macos") {
         let k = CacheKey::compute(&[], None, "fp1", now);
-        assert_ne!(k, CacheKey::compute(&[], None, "fp1", now + Duration::from_secs(25 * 3600)), "24 h age limit");
+        assert_ne!(
+            k,
+            CacheKey::compute(&[], None, "fp1", now + Duration::from_secs(25 * 3600)),
+            "24 h age limit"
+        );
     }
 
     let t = d.path().join("trust");
     fs::create_dir(&t).unwrap();
     let key = CacheKey::compute(&[], None, "fp1", now);
-    assert_eq!(trust::startup(&t, &key, "fp1"), Startup::RebuildNow, "no files");
+    assert_eq!(
+        trust::startup(&t, &key, "fp1"),
+        Startup::RebuildNow,
+        "no files"
+    );
     trust::rebuild(&t, &[], &[], &cert_pem("ca").1, &key).unwrap();
     assert_eq!(trust::startup(&t, &key, "fp1"), Startup::UpToDate);
     let other = CacheKey("different".into());
-    assert_eq!(trust::startup(&t, &other, "fp1"), Startup::RebuildInBackground);
-    assert_eq!(trust::startup(&t, &other, "fp2"), Startup::RebuildNow, "CA changed");
+    assert_eq!(
+        trust::startup(&t, &other, "fp1"),
+        Startup::RebuildInBackground
+    );
+    assert_eq!(
+        trust::startup(&t, &other, "fp2"),
+        Startup::RebuildNow,
+        "CA changed"
+    );
 }
 
 // @spec EGR-TRUST-007
@@ -297,8 +396,18 @@ fn trust_007_refresh_rebuilds() {
     let (_, first) = cert_pem("first");
     trust::rebuild(d.path(), &[first], &[], &cert_pem("ca").1, &key).unwrap();
     let (_, second) = cert_pem("second");
-    trust::rebuild(d.path(), std::slice::from_ref(&second), &[], &cert_pem("ca").1, &key).unwrap();
-    assert!(trust::pem_certs(&fs::read(d.path().join(trust::BUNDLE)).unwrap()).contains(&second), "rebuilt even with the same key");
+    trust::rebuild(
+        d.path(),
+        std::slice::from_ref(&second),
+        &[],
+        &cert_pem("ca").1,
+        &key,
+    )
+    .unwrap();
+    assert!(
+        trust::pem_certs(&fs::read(d.path().join(trust::BUNDLE)).unwrap()).contains(&second),
+        "rebuilt even with the same key"
+    );
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -340,23 +449,35 @@ fn cmd_001_004_install_uninstall() {
     let c = ca(d.path());
     let pem = d.path().join("airlock-ca.pem");
     fs::write(&pem, c.cert_pem()).unwrap();
-    let kc = Kc { gui: true, ..Kc::default() };
+    let kc = Kc {
+        gui: true,
+        ..Kc::default()
+    };
     if cfg!(target_os = "macos") {
         trust_cmd::install(&pem, &kc).unwrap();
         let runs = kc.runs.lock().unwrap().clone();
-        let add = runs.iter().find(|r| r.get(1).map(String::as_str) == Some("add-trusted-cert")).unwrap();
+        let add = runs
+            .iter()
+            .find(|r| r.get(1).map(String::as_str) == Some("add-trusted-cert"))
+            .unwrap();
         assert_eq!(add[0], "/usr/bin/security");
         for w in ["-r", "trustRoot", "-p", "ssl", "-k"] {
             assert!(add.contains(&w.to_string()), "{w}: {add:?}");
         }
-        assert!(add.iter().any(|a| a.ends_with("Library/Keychains/login.keychain-db")));
+        assert!(
+            add.iter()
+                .any(|a| a.ends_with("Library/Keychains/login.keychain-db"))
+        );
         assert!(!add.contains(&"-d".to_string()), "user domain, not admin");
         assert_eq!(add.last().unwrap(), &pem.display().to_string());
         assert!(trust_cmd::installed(&c.cert_der(), &kc));
 
         trust_cmd::uninstall(&c.cert_der(), &kc).unwrap();
         let runs = kc.runs.lock().unwrap().clone();
-        let del = runs.iter().find(|r| r.get(1).map(String::as_str) == Some("delete-certificate")).unwrap();
+        let del = runs
+            .iter()
+            .find(|r| r.get(1).map(String::as_str) == Some("delete-certificate"))
+            .unwrap();
         // SHA-1 of the DER, hex, as `security -Z` expects.
         let sha1 = &del[del.iter().position(|a| a == "-Z").unwrap() + 1];
         assert_eq!(sha1.len(), 40);
@@ -365,7 +486,14 @@ fn cmd_001_004_install_uninstall() {
         let headless = Kc::default();
         let e = trust_cmd::install(&pem, &headless).unwrap_err();
         assert!(e.contains("GUI"), "{e}");
-        assert!(headless.runs.lock().unwrap().iter().all(|r| r.get(1).map(String::as_str) != Some("add-trusted-cert")));
+        assert!(
+            headless
+                .runs
+                .lock()
+                .unwrap()
+                .iter()
+                .all(|r| r.get(1).map(String::as_str) != Some("add-trusted-cert"))
+        );
     } else {
         let m = trust_cmd::install(&pem, &kc).unwrap();
         assert!(m.contains("no installation is needed"), "{m}");
@@ -383,18 +511,44 @@ fn ca_003_rotate() {
     fs::create_dir_all(&state).unwrap();
     fs::create_dir_all(&t).unwrap();
     let old = Ca::load_or_create(&state, "dev", "box").unwrap();
-    let kc = Kc { gui: true, ..Kc::default() };
+    let kc = Kc {
+        gui: true,
+        ..Kc::default()
+    };
     *kc.present.lock().unwrap() = true;
     trust_cmd::rotate(&state, &t, "dev", "box", &kc).unwrap();
     let new = Ca::load_or_create(&state, "dev", "box").unwrap();
     assert_ne!(old.fingerprint(), new.fingerprint());
-    assert_eq!(trust::pem_certs(&fs::read(t.join(trust::CA_FILE)).unwrap()), [new.cert_der()], "trust dir rebuilt");
+    assert_eq!(
+        trust::pem_certs(&fs::read(t.join(trust::CA_FILE)).unwrap()),
+        [new.cert_der()],
+        "trust dir rebuilt"
+    );
     if cfg!(target_os = "macos") {
-        let runs: Vec<String> = kc.runs.lock().unwrap().iter().map(|r| r[1].clone()).collect();
-        assert!(runs.contains(&"delete-certificate".to_string()) && runs.contains(&"add-trusted-cert".to_string()), "{runs:?}");
+        let runs: Vec<String> = kc
+            .runs
+            .lock()
+            .unwrap()
+            .iter()
+            .map(|r| r[1].clone())
+            .collect();
+        assert!(
+            runs.contains(&"delete-certificate".to_string())
+                && runs.contains(&"add-trusted-cert".to_string()),
+            "{runs:?}"
+        );
         // Not installed before: not installed after.
-        let kc2 = Kc { gui: true, ..Kc::default() };
+        let kc2 = Kc {
+            gui: true,
+            ..Kc::default()
+        };
         trust_cmd::rotate(&state, &t, "dev", "box", &kc2).unwrap();
-        assert!(kc2.runs.lock().unwrap().iter().all(|r| r[1] != "add-trusted-cert"));
+        assert!(
+            kc2.runs
+                .lock()
+                .unwrap()
+                .iter()
+                .all(|r| r[1] != "add-trusted-cert")
+        );
     }
 }

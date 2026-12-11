@@ -81,20 +81,36 @@ struct ProcInfo {
 }
 
 fn cstr_field(b: &[c_char]) -> String {
-    let bytes: Vec<u8> = b.iter().take_while(|c| **c != 0).map(|c| *c as u8).collect();
+    let bytes: Vec<u8> = b
+        .iter()
+        .take_while(|c| **c != 0)
+        .map(|c| *c as u8)
+        .collect();
     String::from_utf8_lossy(&bytes).into_owned()
 }
 
 fn info(pid: Pid) -> Option<ProcInfo> {
     let mut i: BsdInfoWithUniqId = unsafe { std::mem::zeroed() };
     let sz = std::mem::size_of::<BsdInfoWithUniqId>() as c_int;
-    let n = unsafe { libc::proc_pidinfo(pid, PROC_PIDT_BSDINFOWITHUNIQID, 0, (&mut i as *mut BsdInfoWithUniqId).cast(), sz) };
+    let n = unsafe {
+        libc::proc_pidinfo(
+            pid,
+            PROC_PIDT_BSDINFOWITHUNIQID,
+            0,
+            (&mut i as *mut BsdInfoWithUniqId).cast(),
+            sz,
+        )
+    };
     if n != sz {
         return None;
     }
     let name = {
         let n = cstr_field(&i.bsd.pbi_name);
-        if n.is_empty() { cstr_field(&i.bsd.pbi_comm) } else { n }
+        if n.is_empty() {
+            cstr_field(&i.bsd.pbi_comm)
+        } else {
+            n
+        }
     };
     Some(ProcInfo {
         pid,
@@ -121,7 +137,8 @@ fn all_pids() -> Vec<Pid> {
 fn child_pids(pid: Pid) -> Vec<Pid> {
     let mut v: Vec<Pid> = vec![0; 256];
     loop {
-        let got = unsafe { libc::proc_listchildpids(pid, v.as_mut_ptr().cast(), (v.len() * 4) as c_int) };
+        let got =
+            unsafe { libc::proc_listchildpids(pid, v.as_mut_ptr().cast(), (v.len() * 4) as c_int) };
         if got < 0 {
             return vec![];
         }
@@ -144,16 +161,33 @@ fn listening_ports(pid: Pid) -> Vec<u16> {
         return vec![];
     }
     let mut fds: Vec<libc::proc_fdinfo> = vec![unsafe { std::mem::zeroed() }; n as usize / sz + 16];
-    let got = unsafe { libc::proc_pidinfo(pid, libc::PROC_PIDLISTFDS, 0, fds.as_mut_ptr().cast(), (fds.len() * sz) as c_int) };
+    let got = unsafe {
+        libc::proc_pidinfo(
+            pid,
+            libc::PROC_PIDLISTFDS,
+            0,
+            fds.as_mut_ptr().cast(),
+            (fds.len() * sz) as c_int,
+        )
+    };
     if got <= 0 {
         return vec![];
     }
     fds.truncate(got as usize / sz);
     let mut ports = vec![];
     let mut buf = vec![0u8; SOCKET_FDINFO_SIZE];
-    for f in fds.iter().filter(|f| f.proc_fdtype == libc::PROX_FDTYPE_SOCKET as u32) {
+    for f in fds
+        .iter()
+        .filter(|f| f.proc_fdtype == libc::PROX_FDTYPE_SOCKET as u32)
+    {
         let r = unsafe {
-            libc::proc_pidfdinfo(pid, f.proc_fd, PROC_PIDFDSOCKETINFO, buf.as_mut_ptr().cast(), SOCKET_FDINFO_SIZE as c_int)
+            libc::proc_pidfdinfo(
+                pid,
+                f.proc_fd,
+                PROC_PIDFDSOCKETINFO,
+                buf.as_mut_ptr().cast(),
+                SOCKET_FDINFO_SIZE as c_int,
+            )
         };
         if r as usize != SOCKET_FDINFO_SIZE {
             continue;
@@ -177,18 +211,37 @@ unsafe extern "C" {
 }
 
 fn may_read(pid: Pid, path: &CString) -> bool {
-    unsafe { sandbox_check(pid, c"file-read-data".as_ptr(), SANDBOX_FILTER_PATH | SANDBOX_CHECK_NO_REPORT, path.as_ptr()) == 0 }
+    unsafe {
+        sandbox_check(
+            pid,
+            c"file-read-data".as_ptr(),
+            SANDBOX_FILTER_PATH | SANDBOX_CHECK_NO_REPORT,
+            path.as_ptr(),
+        ) == 0
+    }
 }
 
 /// Whether `pid`'s sandbox allows reading `marker` (`sandbox_check`). Unsandboxed processes,
 /// and sandboxes that also allow reading the slot's control file, are not marked.
 pub fn slot_marked(pid: Pid, marker: &Path) -> bool {
-    let sandboxed = unsafe { sandbox_check(pid, std::ptr::null(), SANDBOX_FILTER_NONE | SANDBOX_CHECK_NO_REPORT) } != 0;
+    let sandboxed = unsafe {
+        sandbox_check(
+            pid,
+            std::ptr::null(),
+            SANDBOX_FILTER_NONE | SANDBOX_CHECK_NO_REPORT,
+        )
+    } != 0;
     if !sandboxed {
         return false;
     }
-    let Ok(m) = CString::new(marker.as_os_str().as_encoded_bytes()) else { return false };
-    let Ok(control) = CString::new(crate::slots::control_path(marker).into_os_string().into_encoded_bytes()) else {
+    let Ok(m) = CString::new(marker.as_os_str().as_encoded_bytes()) else {
+        return false;
+    };
+    let Ok(control) = CString::new(
+        crate::slots::control_path(marker)
+            .into_os_string()
+            .into_encoded_bytes(),
+    ) else {
         return false;
     };
     may_read(pid, &m) && !may_read(pid, &control)
@@ -232,14 +285,20 @@ pub struct MacTracker {
 }
 
 fn us_since_epoch(t: SystemTime) -> u64 {
-    t.duration_since(UNIX_EPOCH).map(|d| d.as_micros() as u64).unwrap_or(0)
+    t.duration_since(UNIX_EPOCH)
+        .map(|d| d.as_micros() as u64)
+        .unwrap_or(0)
 }
 
 impl MacTracker {
     /// Track `agent` and its descendants. `marker` is the slot marker path; `session_start`
     /// bounds the escape search.
     // @spec PROC-TRACK-003
-    pub fn new(agent: Pid, marker: PathBuf, session_start: SystemTime) -> std::io::Result<MacTracker> {
+    pub fn new(
+        agent: Pid,
+        marker: PathBuf,
+        session_start: SystemTime,
+    ) -> std::io::Result<MacTracker> {
         let kq = unsafe { libc::kqueue() };
         if kq < 0 {
             return Err(io::Error::last_os_error());
@@ -277,7 +336,16 @@ impl MacTracker {
             data: 0,
             udata: std::ptr::null_mut(),
         };
-        let r = unsafe { libc::kevent(self.kq.as_raw_fd(), &ev, 1, std::ptr::null_mut(), 0, std::ptr::null()) };
+        let r = unsafe {
+            libc::kevent(
+                self.kq.as_raw_fd(),
+                &ev,
+                1,
+                std::ptr::null_mut(),
+                0,
+                std::ptr::null(),
+            )
+        };
         if r < 0 {
             // ESRCH: already exited (PROC-TRACK-004).
             return false;
@@ -326,7 +394,10 @@ impl MacTracker {
                     continue;
                 }
                 let Some(i) = info(c) else { continue };
-                if i.start_us >= self.session_start_us && self.known.contains(&i.puniqueid) && self.register(&i) {
+                if i.start_us >= self.session_start_us
+                    && self.known.contains(&i.puniqueid)
+                    && self.register(&i)
+                {
                     added += 1;
                     for g in child_pids(c) {
                         if let Some(gi) = info(g) {
@@ -345,7 +416,11 @@ impl MacTracker {
         for (pid, start_us) in pids {
             for port in listening_ports(pid) {
                 if !self.ledger.iter().any(|l| l.port == port && l.pid == pid) {
-                    self.ledger.push(Listener { port, pid, start_us });
+                    self.ledger.push(Listener {
+                        port,
+                        pid,
+                        start_us,
+                    });
                 }
             }
         }
@@ -356,13 +431,28 @@ impl MacTracker {
     // @spec PROC-TRACK-003, PROC-TRACK-004, PROC-TRACK-005, PROC-TRACK-006
     pub fn poll(&mut self, timeout: std::time::Duration) -> std::io::Result<()> {
         let mut evs: [libc::kevent; 64] = unsafe { std::mem::zeroed() };
-        let mut wait = Some(libc::timespec { tv_sec: timeout.as_secs() as libc::time_t, tv_nsec: timeout.subsec_nanos() as libc::c_long });
-        let zero = libc::timespec { tv_sec: 0, tv_nsec: 0 };
+        let mut wait = Some(libc::timespec {
+            tv_sec: timeout.as_secs() as libc::time_t,
+            tv_nsec: timeout.subsec_nanos() as libc::c_long,
+        });
+        let zero = libc::timespec {
+            tv_sec: 0,
+            tv_nsec: 0,
+        };
         let (mut forked, mut execed) = (false, false);
         // Drain everything pending: forks seen in this iteration share one enumeration.
         loop {
             let ts = wait.take().unwrap_or(zero);
-            let n = unsafe { libc::kevent(self.kq.as_raw_fd(), std::ptr::null(), 0, evs.as_mut_ptr(), evs.len() as c_int, &ts) };
+            let n = unsafe {
+                libc::kevent(
+                    self.kq.as_raw_fd(),
+                    std::ptr::null(),
+                    0,
+                    evs.as_mut_ptr(),
+                    evs.len() as c_int,
+                    &ts,
+                )
+            };
             if n < 0 {
                 let e = io::Error::last_os_error();
                 if e.kind() == io::ErrorKind::Interrupted {
@@ -402,7 +492,11 @@ impl MacTracker {
     }
     /// Tracked, live pids.
     pub fn tracked(&self) -> Vec<Pid> {
-        self.tracked.keys().copied().filter(|p| info(*p).is_some()).collect()
+        self.tracked
+            .keys()
+            .copied()
+            .filter(|p| info(*p).is_some())
+            .collect()
     }
     /// The listener ledger (PROC-TRACK-006).
     pub fn ledger(&self) -> Vec<Listener> {
@@ -432,7 +526,12 @@ impl Tracker for MacTracker {
     fn descendants(&mut self) -> Vec<Pid> {
         self.orphans_possible = true;
         self.enumerate();
-        let live: Vec<Pid> = self.tracked.keys().copied().filter(|p| info(*p).is_some()).collect();
+        let live: Vec<Pid> = self
+            .tracked
+            .keys()
+            .copied()
+            .filter(|p| info(*p).is_some())
+            .collect();
         self.tracked.retain(|p, _| live.contains(p));
         live
     }
@@ -458,7 +557,11 @@ impl Tracker for MacTracker {
         self.agent_status.is_some()
     }
     fn name(&self, pid: Pid) -> String {
-        self.names.get(&pid).cloned().or_else(|| info(pid).map(|i| i.name)).unwrap_or_default()
+        self.names
+            .get(&pid)
+            .cloned()
+            .or_else(|| info(pid).map(|i| i.name))
+            .unwrap_or_default()
     }
     // @spec PROC-STOP-007
     fn sweep(&mut self, report: &mut CleanupReport) {
@@ -476,7 +579,11 @@ impl Tracker for MacTracker {
             }
             let reason = if i.ppid == 1 {
                 "reparented_to_launchd"
-            } else if !ledger_ports.is_empty() && listening_ports(pid).iter().any(|p| ledger_ports.contains(p)) {
+            } else if !ledger_ports.is_empty()
+                && listening_ports(pid)
+                    .iter()
+                    .any(|p| ledger_ports.contains(p))
+            {
                 "holds_ledger_port"
             } else {
                 continue;
@@ -486,20 +593,39 @@ impl Tracker for MacTracker {
             }
         }
         for (i, reason) in &found {
-            report.escaped.push(Escaped { pid: i.pid, name: i.name.clone(), reason: (*reason).into() });
+            report.escaped.push(Escaped {
+                pid: i.pid,
+                name: i.name.clone(),
+                reason: (*reason).into(),
+            });
             if self.signal(i.pid, libc::SIGTERM, None) {
-                report.signalled.push(Signalled { pid: i.pid, name: i.name.clone(), signal: libc::SIGTERM, phase: Phase::Sweep });
+                report.signalled.push(Signalled {
+                    pid: i.pid,
+                    name: i.name.clone(),
+                    signal: libc::SIGTERM,
+                    phase: Phase::Sweep,
+                });
             }
         }
         let deadline = Instant::now() + SWEEP_GRACE;
-        while Instant::now() < deadline && found.iter().any(|(i, _)| info(i.pid).is_some_and(|n| n.uniqueid == i.uniqueid)) {
+        while Instant::now() < deadline
+            && found
+                .iter()
+                .any(|(i, _)| info(i.pid).is_some_and(|n| n.uniqueid == i.uniqueid))
+        {
             std::thread::sleep(Duration::from_millis(10));
         }
         for (i, _) in &found {
-            if info(i.pid).is_some_and(|n| n.uniqueid == i.uniqueid) && self.signal(i.pid, libc::SIGKILL, None) {
-                report.signalled.push(Signalled { pid: i.pid, name: i.name.clone(), signal: libc::SIGKILL, phase: Phase::Sweep });
+            if info(i.pid).is_some_and(|n| n.uniqueid == i.uniqueid)
+                && self.signal(i.pid, libc::SIGKILL, None)
+            {
+                report.signalled.push(Signalled {
+                    pid: i.pid,
+                    name: i.name.clone(),
+                    signal: libc::SIGKILL,
+                    phase: Phase::Sweep,
+                });
             }
         }
     }
 }
-

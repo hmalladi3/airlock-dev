@@ -60,7 +60,11 @@ pub struct VtParser {
 
 impl VtParser {
     pub fn new() -> VtParser {
-        VtParser { state: State::Ground, csi: Vec::with_capacity(CSI_MAX), modes: DecModes::default() }
+        VtParser {
+            state: State::Ground,
+            csi: Vec::with_capacity(CSI_MAX),
+            modes: DecModes::default(),
+        }
     }
 
     fn step(&mut self, b: u8) {
@@ -142,10 +146,14 @@ impl VtParser {
         if fin != b'h' && fin != b'l' {
             return;
         }
-        let Some(params) = self.csi.strip_prefix(b"?") else { return };
+        let Some(params) = self.csi.strip_prefix(b"?") else {
+            return;
+        };
         let on = fin == b'h';
         for p in params.split(|c| *c == b';') {
-            let Ok(s) = std::str::from_utf8(p) else { continue };
+            let Ok(s) = std::str::from_utf8(p) else {
+                continue;
+            };
             let m = &mut self.modes;
             match s {
                 "47" | "1047" | "1049" => m.alt_screen = on,

@@ -2,13 +2,11 @@
 
 ## In progress
 
-- Batch 3 Phase 6: CRED (43/43) and GATE (59/59) implemented and green on macOS and al-k515; EGR (81 tests) in progress
+- Batch 3 Phase 6 code complete: CRED 43/43, GATE 59/59, EGR 81/81 (82 on Linux) green on macOS, al-k515 and al-k68; awaiting review of the items under *Waiting on the user*
 
 ## Up next
 
-- **cargo-deny license check (REL-DEP-001):** confirm the Batch 3 crates pass the license allowlist once `deny.toml` exists; `ring` needs its ISC/OpenSSL-style notice configured
 - **EGR-MODE-002 test speed:** optional internal peek-timeout constructor for fast tests, keeping one integration test on the real 10 s default
-- **EGR-PERF-001 on macOS:** measure once implemented; if CA parsing pushes it over 150 µs, cache the parsed key, or adjust the macOS budget as was done for PROC-PERF-001. Don't weaken the check
 - **Base-layer content owned by other segments (cross-segment, CLI LLD):** the CLI LLD lists the platform base grants (LNX-FS-004, MAC) and the built-in gate rules (GATE-BI-001) as base-layer content, but POL's `base_layer` holds neither. GATE side decided in Batch 3 Phase 5: built-in rules are defined in code (`gate::builtin_rules`, `[builtin]` provenance; GATE LLD *Implementation Notes*). The sandboxes apply their base grants themselves. Remaining: narrow the CLI LLD's base-layer list in Batch 4
 - **Preset paths left out (CLI segment):** the `claude-code` preset's "npm global prefix" read and the `codex` preset's "codex install dir" read have no fixed path; the compiled-in presets omit them until the CLI defines how they are found
 - **PSL coupling:** `crates/sandbox-core/data/psl-rules.txt` is the rule list of the pinned `psl`; `data/psl-version` records its version and `build.rs` fails the build if `Cargo.lock` links a different one. Bump all three together
@@ -36,6 +34,18 @@
 
 ## Waiting on the user
 
+- **EGR implementation-time decisions, review requested:**
+  - **HTTP/2 not bridged (EGR-TLS-003, EGR-TLS-006 left `[ ]`):** interception speaks HTTP/1.1 on both sides; `h2` is removed from the ALPN list passed upstream, so clients fall back to HTTP/1.1. The h2 header checks and `ENABLE_PUSH=0` settings exist as tested functions but aren't wired. Decide: bridge h2 (adds `tokio` + `h2`), or narrow the two specs to HTTP/1.1 for v1
+  - **EGR-PERF-001 budget:** now 150 µs on Linux and 250 µs on macOS (spec, EGR LLD, PROC LLD's 1.5 ms sum, test). macOS measures 150–170 µs in a loaded debug run; the remaining cost is syscalls (stat/read of CA and trust files, listener thread spawn). Optimizations made: ring's SHA-256 for the fingerprint (the `sha2` crate is ~50 µs in debug), the fingerprint cached, the CA key read only at the first leaf, and a `ca.der` beside `ca.crt` to skip PEM decoding. al-k515 passes every run; al-k68 measures 81–148 µs and missed once in six full-workspace runs, so it stays `[ ]` until run on the reference hardware, like LNX-PERF-002
+  - **Test change:** `egr_proxy`'s two perf tests now hold an exclusive lock that every other test in the file holds shared, so they don't measure while the file's other tests do TLS handshakes in parallel. Thresholds unchanged
+  - **Error-response bodies:** a one-line body only on `403`, `421` and `503`. `400`, `407` and `502` carry their reason in `X-Airlock-Denied` only, as the tests require (a body would be read as the next response, or would keep a closing connection readable)
+  - **Corporate proxy:** a chained `CONNECT` reaches the upstream proxy before airlock answers `200`, so its refusal or NTLM demand becomes the client's `502` (EGR-UP-006). Direct connections dial after the TLS peek
+  - **`ProxyHooks`:** added `ws_scrubber` (default `None`) for upgraded intercepted connections; a `Scrubber` is called with an empty slice at the end of a body to flush what it holds back
+  - **cargo-deny (REL-DEP-001):** `deny.toml` added and `cargo deny check` passes. Graph limited to the six shipped targets (`webpki-root-certs`, CDLA-Permissive-2.0, is wasm32-only). Internal crates marked `publish = false` (path dependencies). `ring` declares `Apache-2.0 AND ISC`, so it needs no clarification; its BoringSSL notices go into THIRD_PARTY_LICENSES. **RUSTSEC-2026-0009 (`time` < 0.3.47, RFC 2822 parsing) is ignored with a reason:** airlock never parses RFC 2822 and the fixed release needs a Rust newer than the 1.85 MSRV. Decide: keep the ignore, or raise the MSRV
+  - **New dependencies:** `rustls` + `ring`, `rustls-platform-verifier`, `rustls-native-certs` (macOS keychain roots for the trust bundle), `rcgen`, `idna`, `base64`, `hex`, `getrandom`, `sha1` (`security -Z`), `time`. No `tokio`. `sandbox-core` now exports `audit::time` and `gate::guard::gitcfg` (EGR reuses the git-config parser)
+  - **Not done (optional):** the fast peek-timeout constructor for EGR-MODE-002; the test uses the real 10 s
+  - **Repo-wide `cargo fmt` applied:** the existing code had never been run through rustfmt, and the EGR commit runs it across the workspace (formatting only; every suite re-run green). It brings the tree in line with REL's per-PR `cargo fmt --check`. If you'd rather keep formatting out of this commit, it can be split off
+
 - **Batch 3 implementation-time changes, review requested:**
   - GATE uses no git library: `gix` (approved in Phase 5) was replaced by an in-crate object reader (loose + pack, hash-verified) and an in-crate git-config reader/rewriter. Fewer dependencies, and the reader structurally can't consult the commit graph, grafts, replace refs or alternates. GATE LLD *Implementation Notes* updated; GATE-GRD-004 reworded from "parse git config with a library" to "parse git config without executing anything"
   - Two test corrections: `cred_core` `scr_004` now ends the false start with a space (`ghp_reX` is a valid, still-growing GitHub token run that must be held back); `gate_engine` `q_008_009` waits 50 ms before answering, so the duplicate request can attach while the prompt is pending (it raced the keypress)
@@ -50,6 +60,8 @@
 - MAC-GAP-001 needs a README security section; REL owns the README. A minimal `README.md` with that section will be added so the test passes; REL expands it later
 
 ## Done
+
+- 2026-12-11: Batch 3 Phase 6: EGR implemented (strict HTTP/1.1 proxy, tunnels and interception, DNS pool, corporate-proxy chaining, CA and leaf cache, trust files, `airlock trust` commands, agent environment); 77 of 80 EGR specs `[x]`
 
 - 2026-12-11: Batch 3 Phase 5 approved (pipeline ordering function, library choices, EGR test seams, built-in gate rules in code); `491eaa3` and `1df0185` pushed
 - 2026-12-11: Batch 3 Phase 5: CRED, GATE and EGR stubs and failing tests written (see In progress)

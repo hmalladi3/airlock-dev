@@ -9,9 +9,20 @@ use crate::http::{Request, Transport};
 /// Run the check, GATE and substitution in order; the first denial wins and later steps don't
 /// run. On allow, `req` carries the substituted credentials.
 // @spec CRED-CHK-001, GATE-RULE-005
-pub fn evaluate(broker: &Broker, gate: &Gate, req: &mut Request, transport: Transport, facts: &Facts, cancel: &Cancel, degraded: bool) -> Verdict {
+pub fn evaluate(
+    broker: &Broker,
+    gate: &Gate,
+    req: &mut Request,
+    transport: Transport,
+    facts: &Facts,
+    cancel: &Cancel,
+    degraded: bool,
+) -> Verdict {
     if let Err(d) = broker.check(req, transport) {
-        return Verdict::Deny { reason: d.reason, body: d.body };
+        return Verdict::Deny {
+            reason: d.reason,
+            body: d.body,
+        };
     }
     let v = gate.evaluate(req, facts, cancel);
     if let Verdict::Deny { .. } = v {
@@ -19,6 +30,9 @@ pub fn evaluate(broker: &Broker, gate: &Gate, req: &mut Request, transport: Tran
     }
     match broker.substitute(req, transport, degraded) {
         Ok(_) => v,
-        Err(d) => Verdict::Deny { reason: d.reason, body: d.body },
+        Err(d) => Verdict::Deny {
+            reason: d.reason,
+            body: d.body,
+        },
     }
 }

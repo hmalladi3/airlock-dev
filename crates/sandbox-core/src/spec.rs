@@ -39,7 +39,12 @@ pub struct SandboxSpec {
 
 impl SandboxSpec {
     /// Map a resolved policy and session values to a spec.
-    pub fn from_policy(p: &ResolvedPolicy, proxy_port: u16, tmp_dir: PathBuf, pty_slave: Option<PathBuf>) -> SandboxSpec {
+    pub fn from_policy(
+        p: &ResolvedPolicy,
+        proxy_port: u16,
+        tmp_dir: PathBuf,
+        pty_slave: Option<PathBuf>,
+    ) -> SandboxSpec {
         let both = |v: &[crate::policy::resolve::PathRule]| {
             let mut out = vec![];
             for r in v {
@@ -55,9 +60,19 @@ impl SandboxSpec {
             write: p.filesystem.write.iter().map(|r| r.path.clone()).collect(),
             deny: both(&p.filesystem.deny),
             deny_write: both(&p.filesystem.deny_write),
-            skipped: p.filesystem.skipped.iter().map(|r| r.path.clone()).collect(),
+            skipped: p
+                .filesystem
+                .skipped
+                .iter()
+                .map(|r| r.path.clone())
+                .collect(),
             loopback_ports: p.network.loopback_ports.iter().map(|r| r.value).collect(),
-            unix_sockets: p.network.unix_sockets.iter().map(|r| r.path.clone()).collect(),
+            unix_sockets: p
+                .network
+                .unix_sockets
+                .iter()
+                .map(|r| r.path.clone())
+                .collect(),
             posix_shm: p.posix_shm,
             proxy_port,
             tmp_dir,
@@ -69,7 +84,9 @@ impl SandboxSpec {
 }
 
 fn provenance(p: &ResolvedPolicy) -> std::collections::BTreeMap<String, String> {
-    let fmt = |pr: &crate::policy::Provenance| format!("{}:{}:{}:{}", pr.provider, pr.source, pr.line, pr.col);
+    let fmt = |pr: &crate::policy::Provenance| {
+        format!("{}:{}:{}:{}", pr.provider, pr.source, pr.line, pr.col)
+    };
     let mut m = std::collections::BTreeMap::new();
     for r in &p.network.loopback_ports {
         m.insert(format!("loopback_ports:{}", r.value), fmt(&r.prov));
@@ -101,11 +118,20 @@ impl Applied {
         data.insert("mechanisms".into(), json!(self.mechanisms));
         data.insert(
             "skipped".into(),
-            Value::Array(self.skipped.iter().map(|p| Value::String(p.display().to_string())).collect()),
+            Value::Array(
+                self.skipped
+                    .iter()
+                    .map(|p| Value::String(p.display().to_string()))
+                    .collect(),
+            ),
         );
         data.insert("warnings".into(), json!(self.warnings));
         data.insert("lost".into(), json!(self.lost));
-        Event { ev_ns, ty: EventType::SandboxApplied, data }
+        Event {
+            ev_ns,
+            ty: EventType::SandboxApplied,
+            data,
+        }
     }
 }
 

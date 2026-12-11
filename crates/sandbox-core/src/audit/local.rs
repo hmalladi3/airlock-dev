@@ -34,7 +34,9 @@ pub struct LocalFileSink {
 }
 
 fn io_err(path: &Path, e: impl std::fmt::Display) -> AuditError {
-    AuditError { message: format!("{}: {e}", path.display()) }
+    AuditError {
+        message: format!("{}: {e}", path.display()),
+    }
 }
 
 impl LocalFileSink {
@@ -52,7 +54,9 @@ impl LocalFileSink {
 
     fn file(&mut self) -> Result<&mut File, AuditError> {
         let path = self.path.clone();
-        self.file.as_mut().ok_or_else(|| io_err(&path, "log is not open"))
+        self.file
+            .as_mut()
+            .ok_or_else(|| io_err(&path, "log is not open"))
     }
 
     /// One `write(2)` of every record, each followed by a newline (AUD-WR-004).

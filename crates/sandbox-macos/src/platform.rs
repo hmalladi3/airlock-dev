@@ -8,11 +8,29 @@ pub const MIN_MAJOR: u32 = 13;
 pub(crate) fn sysctl_string(name: &str) -> Option<String> {
     let n = std::ffi::CString::new(name).ok()?;
     let mut len = 0usize;
-    if unsafe { libc::sysctlbyname(n.as_ptr(), std::ptr::null_mut(), &mut len, std::ptr::null_mut(), 0) } != 0 {
+    if unsafe {
+        libc::sysctlbyname(
+            n.as_ptr(),
+            std::ptr::null_mut(),
+            &mut len,
+            std::ptr::null_mut(),
+            0,
+        )
+    } != 0
+    {
         return None;
     }
     let mut buf = vec![0u8; len];
-    if unsafe { libc::sysctlbyname(n.as_ptr(), buf.as_mut_ptr().cast(), &mut len, std::ptr::null_mut(), 0) } != 0 {
+    if unsafe {
+        libc::sysctlbyname(
+            n.as_ptr(),
+            buf.as_mut_ptr().cast(),
+            &mut len,
+            std::ptr::null_mut(),
+            0,
+        )
+    } != 0
+    {
         return None;
     }
     buf.truncate(len);
@@ -42,6 +60,9 @@ pub fn check_version(version: (u32, u32)) -> Result<(), SandboxError> {
     }
     Err(SandboxError {
         spec: "MAC-PLAT-001",
-        message: format!("airlock requires macOS {MIN_MAJOR} or later; this is macOS {}.{}", version.0, version.1),
+        message: format!(
+            "airlock requires macOS {MIN_MAJOR} or later; this is macOS {}.{}",
+            version.0, version.1
+        ),
     })
 }

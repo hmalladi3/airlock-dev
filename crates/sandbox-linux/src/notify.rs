@@ -99,11 +99,18 @@ const RESOLVE_NO_MAGICLINKS: u64 = 0x02;
 const ADDR_MAX: usize = 128;
 
 fn errno() -> i32 {
-    io::Error::last_os_error().raw_os_error().unwrap_or(libc::EIO)
+    io::Error::last_os_error()
+        .raw_os_error()
+        .unwrap_or(libc::EIO)
 }
 
 fn reply(fd: RawFd, id: u64, error: i32, flags: u32) {
-    let mut r = Resp { id, val: 0, error: if error == 0 { 0 } else { -error }, flags };
+    let mut r = Resp {
+        id,
+        val: 0,
+        error: if error == 0 { 0 } else { -error },
+        flags,
+    };
     // ENOENT: the caller died or was interrupted; nothing to answer.
     unsafe { libc::ioctl(fd, IOCTL_NOTIF_SEND as _, &mut r) };
 }
@@ -120,7 +127,12 @@ fn resolve_caller(tid: Pid) -> Option<(Pid, OwnedFd)> {
     }
     // Not a thread-group leader: map through /proc/<tid>/status.
     let s = std::fs::read_to_string(format!("/proc/{tid}/status")).ok()?;
-    let tgid: Pid = s.lines().find_map(|l| l.strip_prefix("Tgid:"))?.trim().parse().ok()?;
+    let tgid: Pid = s
+        .lines()
+        .find_map(|l| l.strip_prefix("Tgid:"))?
+        .trim()
+        .parse()
+        .ok()?;
     Some((tgid, pidfd_open(tgid)?))
 }
 
@@ -130,8 +142,14 @@ fn read_mem(pid: Pid, addr: u64, len: usize) -> Option<Vec<u8>> {
     if len == 0 {
         return Some(buf);
     }
-    let local = libc::iovec { iov_base: buf.as_mut_ptr().cast(), iov_len: len };
-    let remote = libc::iovec { iov_base: addr as *mut libc::c_void, iov_len: len };
+    let local = libc::iovec {
+        iov_base: buf.as_mut_ptr().cast(),
+        iov_len: len,
+    };
+    let remote = libc::iovec {
+        iov_base: addr as *mut libc::c_void,
+        iov_len: len,
+    };
     let n = unsafe { libc::process_vm_readv(pid, &local, 1, &remote, 1, 0) };
     (n == len as isize).then_some(buf)
 }
@@ -144,7 +162,8 @@ fn getfd(pidfd: &OwnedFd, fd: i32) -> Option<OwnedFd> {
 fn sockopt_int(fd: RawFd, level: i32, name: i32) -> Option<i32> {
     let mut v: i32 = 0;
     let mut l = 4 as libc::socklen_t;
-    (unsafe { libc::getsockopt(fd, level, name, (&mut v as *mut i32).cast(), &mut l) } == 0).then_some(v)
+    (unsafe { libc::getsockopt(fd, level, name, (&mut v as *mut i32).cast(), &mut l) } == 0)
+        .then_some(v)
 }
 
 fn family(buf: &[u8]) -> i32 {
@@ -155,14 +174,22 @@ fn parse_inet(buf: &[u8]) -> Option<SocketAddr> {
     match family(buf) {
         libc::AF_INET if buf.len() >= 16 => {
             let port = u16::from_be_bytes([buf[2], buf[3]]);
-            Some(SocketAddr::V4(SocketAddrV4::new(Ipv4Addr::new(buf[4], buf[5], buf[6], buf[7]), port)))
+            Some(SocketAddr::V4(SocketAddrV4::new(
+                Ipv4Addr::new(buf[4], buf[5], buf[6], buf[7]),
+                port,
+            )))
         }
         libc::AF_INET6 if buf.len() >= 28 => {
             let port = u16::from_be_bytes([buf[2], buf[3]]);
             let flow = u32::from_be_bytes(buf[4..8].try_into().unwrap());
             let ip: [u8; 16] = buf[8..24].try_into().unwrap();
             let scope = u32::from_ne_bytes(buf[24..28].try_into().unwrap());
-            Some(SocketAddr::V6(SocketAddrV6::new(Ipv6Addr::from(ip), port, flow, scope)))
+            Some(SocketAddr::V6(SocketAddrV6::new(
+                Ipv6Addr::from(ip),
+                port,
+                flow,
+                scope,
+            )))
         }
         _ => None,
     }
@@ -177,7 +204,13 @@ fn encode_inet(sa: SocketAddr, domain: i32) -> Vec<u8> {
         s.sin6_flowinfo = flow.to_be();
         s.sin6_addr.s6_addr = ip.octets();
         s.sin6_scope_id = scope;
-        unsafe { std::slice::from_raw_parts((&s as *const libc::sockaddr_in6).cast::<u8>(), std::mem::size_of_val(&s)) }.to_vec()
+        unsafe {
+            std::slice::from_raw_parts(
+                (&s as *const libc::sockaddr_in6).cast::<u8>(),
+                std::mem::size_of_val(&s),
+            )
+        }
+        .to_vec()
     };
     match (sa, domain) {
         (SocketAddr::V4(a), libc::AF_INET6) => v6(a.ip().to_ipv6_mapped(), a.port(), 0, 0),
@@ -186,7 +219,13 @@ fn encode_inet(sa: SocketAddr, domain: i32) -> Vec<u8> {
             s.sin_family = libc::AF_INET as u16;
             s.sin_port = a.port().to_be();
             s.sin_addr.s_addr = u32::from_ne_bytes(a.ip().octets());
-            unsafe { std::slice::from_raw_parts((&s as *const libc::sockaddr_in).cast::<u8>(), std::mem::size_of_val(&s)) }.to_vec()
+            unsafe {
+                std::slice::from_raw_parts(
+                    (&s as *const libc::sockaddr_in).cast::<u8>(),
+                    std::mem::size_of_val(&s),
+                )
+            }
+            .to_vec()
         }
         (SocketAddr::V6(a), _) => v6(*a.ip(), a.port(), a.flowinfo(), a.scope_id()),
     }
@@ -196,11 +235,22 @@ fn sock_name(fd: RawFd, peer: bool) -> Option<SocketAddr> {
     let mut ss: libc::sockaddr_storage = unsafe { std::mem::zeroed() };
     let mut l = std::mem::size_of_val(&ss) as libc::socklen_t;
     let p = (&mut ss as *mut libc::sockaddr_storage).cast();
-    let r = unsafe { if peer { libc::getpeername(fd, p, &mut l) } else { libc::getsockname(fd, p, &mut l) } };
+    let r = unsafe {
+        if peer {
+            libc::getpeername(fd, p, &mut l)
+        } else {
+            libc::getsockname(fd, p, &mut l)
+        }
+    };
     if r != 0 {
         return None;
     }
-    let b = unsafe { std::slice::from_raw_parts((&ss as *const libc::sockaddr_storage).cast::<u8>(), l as usize) };
+    let b = unsafe {
+        std::slice::from_raw_parts(
+            (&ss as *const libc::sockaddr_storage).cast::<u8>(),
+            l as usize,
+        )
+    };
     parse_inet(b)
 }
 
@@ -214,7 +264,10 @@ fn unix_addr(path: &[u8]) -> Option<Vec<u8>> {
         *d = *c as libc::c_char;
     }
     let len = 2 + path.len() + 1;
-    Some(unsafe { std::slice::from_raw_parts((&s as *const libc::sockaddr_un).cast::<u8>(), len) }.to_vec())
+    Some(
+        unsafe { std::slice::from_raw_parts((&s as *const libc::sockaddr_un).cast::<u8>(), len) }
+            .to_vec(),
+    )
 }
 
 fn sys_connect(fd: RawFd, addr: &[u8]) -> i32 {
@@ -236,20 +289,38 @@ fn resolve_once(tgid: Pid, path: &[u8], extra_flags: u64) -> Result<(OwnedFd, Pa
         libc::AT_FDCWD
     } else {
         let c = std::ffi::CString::new(format!("/proc/{tgid}/cwd")).unwrap();
-        let fd = unsafe { libc::open(c.as_ptr(), libc::O_PATH | libc::O_DIRECTORY | libc::O_CLOEXEC) };
+        let fd = unsafe {
+            libc::open(
+                c.as_ptr(),
+                libc::O_PATH | libc::O_DIRECTORY | libc::O_CLOEXEC,
+            )
+        };
         if fd < 0 {
             return Err(errno());
         }
         cwd = unsafe { OwnedFd::from_raw_fd(fd) };
         cwd.as_raw_fd()
     };
-    let how = OpenHow { flags: (libc::O_PATH | libc::O_CLOEXEC) as u64 | extra_flags, mode: 0, resolve: RESOLVE_NO_MAGICLINKS };
-    let fd = unsafe { libc::syscall(libc::SYS_openat2, dirfd, p.as_ptr(), &how as *const OpenHow, std::mem::size_of::<OpenHow>()) };
+    let how = OpenHow {
+        flags: (libc::O_PATH | libc::O_CLOEXEC) as u64 | extra_flags,
+        mode: 0,
+        resolve: RESOLVE_NO_MAGICLINKS,
+    };
+    let fd = unsafe {
+        libc::syscall(
+            libc::SYS_openat2,
+            dirfd,
+            p.as_ptr(),
+            &how as *const OpenHow,
+            std::mem::size_of::<OpenHow>(),
+        )
+    };
     if fd < 0 {
         return Err(errno());
     }
     let fd = unsafe { OwnedFd::from_raw_fd(fd as i32) };
-    let canon = std::fs::read_link(format!("/proc/self/fd/{}", fd.as_raw_fd())).map_err(|e| e.raw_os_error().unwrap_or(libc::EIO))?;
+    let canon = std::fs::read_link(format!("/proc/self/fd/{}", fd.as_raw_fd()))
+        .map_err(|e| e.raw_os_error().unwrap_or(libc::EIO))?;
     Ok((fd, canon))
 }
 
@@ -266,7 +337,14 @@ struct Shared {
 }
 
 impl Shared {
-    fn audit(&self, pid: Pid, dest: String, decision: &str, rule: Option<String>, reason: Option<&str>) {
+    fn audit(
+        &self,
+        pid: Pid,
+        dest: String,
+        decision: &str,
+        rule: Option<String>,
+        reason: Option<&str>,
+    ) {
         let Some(a) = &self.cfg.audit else { return };
         let mut d = Map::new();
         d.insert("pid".into(), json!(pid));
@@ -278,7 +356,11 @@ impl Shared {
         if let Some(r) = reason {
             d.insert("reason".into(), Value::String(r.into()));
         }
-        a(Event { ev_ns: self.start.elapsed().as_nanos() as u64, ty: EventType::NetConnect, data: d });
+        a(Event {
+            ev_ns: self.start.elapsed().as_nanos() as u64,
+            ty: EventType::NetConnect,
+            data: d,
+        });
     }
     fn rule(&self, key: String, label: String) -> String {
         match self.cfg.provenance.get(&key) {
@@ -357,9 +439,17 @@ impl Supervisor {
         let mut threads = vec![];
         for i in 0..WORKERS {
             let (l, sh) = (listener.clone(), shared.clone());
-            threads.push(std::thread::Builder::new().name(format!("airlock-notify-{i}")).spawn(move || serve(&l, &sh))?);
+            threads.push(
+                std::thread::Builder::new()
+                    .name(format!("airlock-notify-{i}"))
+                    .spawn(move || serve(&l, &sh))?,
+            );
         }
-        Ok(Supervisor { listener: Some(listener), shared, threads })
+        Ok(Supervisor {
+            listener: Some(listener),
+            shared,
+            threads,
+        })
     }
     /// Degraded audit: deny every connect except `AF_UNSPEC` (LNX-NET-007).
     // @spec LNX-NET-007
@@ -411,12 +501,31 @@ fn perform_connect(job: &Connect, sh: &Shared) -> i32 {
     let mut ours_fired = false;
     if !nonblocking {
         let mut l = std::mem::size_of::<libc::timeval>() as libc::socklen_t;
-        unsafe { libc::getsockopt(fd, libc::SOL_SOCKET, libc::SO_SNDTIMEO, (&mut saved as *mut libc::timeval).cast(), &mut l) };
+        unsafe {
+            libc::getsockopt(
+                fd,
+                libc::SOL_SOCKET,
+                libc::SO_SNDTIMEO,
+                (&mut saved as *mut libc::timeval).cast(),
+                &mut l,
+            )
+        };
         let agent_us = saved.tv_sec as u128 * 1_000_000 + saved.tv_usec as u128;
         if agent_us == 0 || agent_us > CONNECT_TIMEOUT.as_micros() {
             ours_fired = true;
-            let t = libc::timeval { tv_sec: CONNECT_TIMEOUT.as_secs() as _, tv_usec: 0 };
-            unsafe { libc::setsockopt(fd, libc::SOL_SOCKET, libc::SO_SNDTIMEO, (&t as *const libc::timeval).cast(), l) };
+            let t = libc::timeval {
+                tv_sec: CONNECT_TIMEOUT.as_secs() as _,
+                tv_usec: 0,
+            };
+            unsafe {
+                libc::setsockopt(
+                    fd,
+                    libc::SOL_SOCKET,
+                    libc::SO_SNDTIMEO,
+                    (&t as *const libc::timeval).cast(),
+                    l,
+                )
+            };
         }
     }
     let mut err = sys_connect(fd, &job.addr);
@@ -429,11 +538,36 @@ fn perform_connect(job: &Connect, sh: &Shared) -> i32 {
     if !nonblocking {
         if ours_fired {
             let l = std::mem::size_of::<libc::timeval>() as libc::socklen_t;
-            unsafe { libc::setsockopt(fd, libc::SOL_SOCKET, libc::SO_SNDTIMEO, (&saved as *const libc::timeval).cast(), l) };
+            unsafe {
+                libc::setsockopt(
+                    fd,
+                    libc::SOL_SOCKET,
+                    libc::SO_SNDTIMEO,
+                    (&saved as *const libc::timeval).cast(),
+                    l,
+                )
+            };
         }
         if err == libc::EINPROGRESS && ours_fired {
             // Our timeout fired: abandon the attempt (LNX-NOTIF-005).
-            let unspec = [libc::AF_UNSPEC as u8, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0];
+            let unspec = [
+                libc::AF_UNSPEC as u8,
+                0,
+                0,
+                0,
+                0,
+                0,
+                0,
+                0,
+                0,
+                0,
+                0,
+                0,
+                0,
+                0,
+                0,
+                0,
+            ];
             sys_connect(fd, &unspec);
             err = libc::ETIMEDOUT;
         }
@@ -502,9 +636,13 @@ struct Call {
 }
 
 fn inspect(lfd: RawFd, n: &Notif) -> Result<Option<Call>, ()> {
-    let Some((tgid, pidfd)) = resolve_caller(n.pid as Pid) else { return Err(()) };
+    let Some((tgid, pidfd)) = resolve_caller(n.pid as Pid) else {
+        return Err(());
+    };
     let len = (n.data.args[2] as u32 as usize).min(ADDR_MAX);
-    let Some(addr) = read_mem(tgid, n.data.args[1], len) else { return Err(()) };
+    let Some(addr) = read_mem(tgid, n.data.args[1], len) else {
+        return Err(());
+    };
     if !still_valid(lfd, n.id) {
         return Ok(None);
     }
@@ -524,7 +662,9 @@ fn describe(addr: &[u8]) -> String {
             let p = &addr[2..];
             match p.first() {
                 Some(0) => format!("abstract:{}", String::from_utf8_lossy(&p[1..])),
-                Some(_) => String::from_utf8_lossy(p.split(|c| *c == 0).next().unwrap()).into_owned(),
+                Some(_) => {
+                    String::from_utf8_lossy(p.split(|c| *c == 0).next().unwrap()).into_owned()
+                }
                 None => "unnamed".into(),
             }
         }
@@ -539,7 +679,13 @@ fn on_connect(lfd: RawFd, sh: &Shared, n: &Notif) {
         Ok(None) => return,
         Err(()) => {
             reply(lfd, n.id, libc::EACCES, 0);
-            sh.audit(caller, "unknown".into(), "deny", None, Some("supervisor_cannot_inspect"));
+            sh.audit(
+                caller,
+                "unknown".into(),
+                "deny",
+                None,
+                Some("supervisor_cannot_inspect"),
+            );
             return;
         }
     };
@@ -553,7 +699,13 @@ fn on_connect(lfd: RawFd, sh: &Shared, n: &Notif) {
     let dup = || getfd(&call.pidfd, sockfd);
     let cannot_inspect = |dest: String| {
         reply(lfd, n.id, libc::EACCES, 0);
-        sh.audit(call.tgid, dest, "deny", None, Some("supervisor_cannot_inspect"));
+        sh.audit(
+            call.tgid,
+            dest,
+            "deny",
+            None,
+            Some("supervisor_cannot_inspect"),
+        );
     };
 
     // AF_UNSPEC dissolves an association: performed, never audited (LNX-NET-006).
@@ -567,7 +719,13 @@ fn on_connect(lfd: RawFd, sh: &Shared, n: &Notif) {
     let dest = describe(addr);
     let deny = |reason: &str, rule: Option<String>| {
         reply(lfd, n.id, libc::EACCES, 0);
-        sh.audit(call.tgid, dest.clone(), &format!("deny: {reason}"), rule, Some(reason));
+        sh.audit(
+            call.tgid,
+            dest.clone(),
+            &format!("deny: {reason}"),
+            rule,
+            Some(reason),
+        );
     };
     if sh.degraded.load(Ordering::SeqCst) {
         return deny("audit_degraded", None);
@@ -585,7 +743,13 @@ fn on_connect(lfd: RawFd, sh: &Shared, n: &Notif) {
             let dest = target.to_string();
             let deny = |reason: &str| {
                 reply(lfd, n.id, libc::EACCES, 0);
-                sh.audit(call.tgid, dest.clone(), &format!("deny: {reason}"), None, Some(reason));
+                sh.audit(
+                    call.tgid,
+                    dest.clone(),
+                    &format!("deny: {reason}"),
+                    None,
+                    Some(reason),
+                );
             };
             if classify(target.ip()) != Class::Loopback {
                 return deny("non_loopback_destination");
@@ -594,19 +758,34 @@ fn on_connect(lfd: RawFd, sh: &Shared, n: &Notif) {
             let (rule, publish) = if p == sh.cfg.proxy_port {
                 ("proxy".to_string(), true)
             } else if sh.cfg.loopback_ports.contains(&p) {
-                (sh.rule(format!("loopback_ports:{p}"), format!("network.loopback_ports {p}")), false)
+                (
+                    sh.rule(
+                        format!("loopback_ports:{p}"),
+                        format!("network.loopback_ports {p}"),
+                    ),
+                    false,
+                )
             } else {
                 return deny("loopback_port_not_listed");
             };
-            let Some(sock) = dup() else { return cannot_inspect(dest) };
-            let domain = sockopt_int(sock.as_raw_fd(), libc::SOL_SOCKET, libc::SO_DOMAIN).unwrap_or(-1);
+            let Some(sock) = dup() else {
+                return cannot_inspect(dest);
+            };
+            let domain =
+                sockopt_int(sock.as_raw_fd(), libc::SOL_SOCKET, libc::SO_DOMAIN).unwrap_or(-1);
             if domain != fam {
                 reply(lfd, n.id, libc::EINVAL, 0);
                 return;
             }
             sh.audit(call.tgid, dest, "allow", Some(rule), None);
             let addr = encode_inet(target, domain);
-            let c = Connect { sock, addr, publish, peer: Some(target), _keep: None };
+            let c = Connect {
+                sock,
+                addr,
+                publish,
+                peer: Some(target),
+                _keep: None,
+            };
             reply(lfd, n.id, perform_connect(&c, sh), 0);
         }
         libc::AF_UNIX => {
@@ -624,22 +803,44 @@ fn on_connect(lfd: RawFd, sh: &Shared, n: &Notif) {
                 Ok(x) => x,
                 Err(e) => {
                     reply(lfd, n.id, e, 0);
-                    sh.audit(call.tgid, dest, "deny: unresolvable", None, Some("unresolvable"));
+                    sh.audit(
+                        call.tgid,
+                        dest,
+                        "deny: unresolvable",
+                        None,
+                        Some("unresolvable"),
+                    );
                     return;
                 }
             };
             let cdest = canon.display().to_string();
             let rule = if sh.cfg.unix_sockets.contains(&canon) {
-                sh.rule(format!("unix_sockets:{}", canon.display()), format!("network.unix_sockets {}", canon.display()))
+                sh.rule(
+                    format!("unix_sockets:{}", canon.display()),
+                    format!("network.unix_sockets {}", canon.display()),
+                )
             } else if let Some(g) = sh.write_grant(&canon) {
-                sh.rule(format!("write:{}", g.display()), format!("filesystem.write {}", g.display()))
+                sh.rule(
+                    format!("write:{}", g.display()),
+                    format!("filesystem.write {}", g.display()),
+                )
             } else {
                 reply(lfd, n.id, libc::EACCES, 0);
-                sh.audit(call.tgid, cdest, "deny: unix_socket_not_granted", None, Some("unix_socket_not_granted"));
+                sh.audit(
+                    call.tgid,
+                    cdest,
+                    "deny: unix_socket_not_granted",
+                    None,
+                    Some("unix_socket_not_granted"),
+                );
                 return;
             };
-            let Some(sock) = dup() else { return cannot_inspect(cdest) };
-            if sockopt_int(sock.as_raw_fd(), libc::SOL_SOCKET, libc::SO_DOMAIN) != Some(libc::AF_UNIX) {
+            let Some(sock) = dup() else {
+                return cannot_inspect(cdest);
+            };
+            if sockopt_int(sock.as_raw_fd(), libc::SOL_SOCKET, libc::SO_DOMAIN)
+                != Some(libc::AF_UNIX)
+            {
                 reply(lfd, n.id, libc::EINVAL, 0);
                 return;
             }
@@ -649,7 +850,13 @@ fn on_connect(lfd: RawFd, sh: &Shared, n: &Notif) {
                 return;
             };
             sh.audit(call.tgid, cdest, "allow", Some(rule), None);
-            let c = Connect { sock, addr, publish: false, peer: None, _keep: Some(handle) };
+            let c = Connect {
+                sock,
+                addr,
+                publish: false,
+                peer: None,
+                _keep: Some(handle),
+            };
             reply(lfd, n.id, perform_connect(&c, sh), 0);
         }
         _ => {
@@ -672,12 +879,16 @@ fn on_bind(lfd: RawFd, sh: &Shared, n: &Notif) {
     if addr.len() < 2 {
         return reply(lfd, n.id, libc::EINVAL, 0);
     }
-    let Some(sock) = getfd(&call.pidfd, n.data.args[0] as u32 as i32) else { return reply(lfd, n.id, libc::EACCES, 0) };
+    let Some(sock) = getfd(&call.pidfd, n.data.args[0] as u32 as i32) else {
+        return reply(lfd, n.id, libc::EACCES, 0);
+    };
     let fd = sock.as_raw_fd();
     let fam = family(addr);
     match fam {
         libc::AF_INET | libc::AF_INET6 => {
-            let Some(sa) = parse_inet(addr) else { return reply(lfd, n.id, libc::EINVAL, 0) };
+            let Some(sa) = parse_inet(addr) else {
+                return reply(lfd, n.id, libc::EINVAL, 0);
+            };
             let domain = sockopt_int(fd, libc::SOL_SOCKET, libc::SO_DOMAIN).unwrap_or(-1);
             if domain != fam {
                 return reply(lfd, n.id, libc::EINVAL, 0);
@@ -721,7 +932,9 @@ fn on_bind(lfd: RawFd, sh: &Shared, n: &Notif) {
             }
             let path = addr[2..].split(|c| *c == 0).next().unwrap_or(&[]);
             let p = Path::new(OsStr::from_bytes(path));
-            let Some(name) = p.file_name() else { return reply(lfd, n.id, libc::EINVAL, 0) };
+            let Some(name) = p.file_name() else {
+                return reply(lfd, n.id, libc::EINVAL, 0);
+            };
             if path.ends_with(b"/") {
                 return reply(lfd, n.id, libc::EINVAL, 0);
             }
@@ -738,7 +951,9 @@ fn on_bind(lfd: RawFd, sh: &Shared, n: &Notif) {
             }
             let mut via = format!("/proc/self/fd/{}/", dir.as_raw_fd()).into_bytes();
             via.extend_from_slice(name.as_bytes());
-            let Some(a) = unix_addr(&via) else { return reply(lfd, n.id, libc::ENAMETOOLONG, 0) };
+            let Some(a) = unix_addr(&via) else {
+                return reply(lfd, n.id, libc::ENAMETOOLONG, 0);
+            };
             reply(lfd, n.id, sys_bind(fd, &a), 0);
         }
         _ => reply(lfd, n.id, sys_bind(fd, addr), 0),
@@ -746,11 +961,15 @@ fn on_bind(lfd: RawFd, sh: &Shared, n: &Notif) {
 }
 
 fn on_listen(lfd: RawFd, sh: &Shared, n: &Notif) {
-    let Some((_tgid, pidfd)) = resolve_caller(n.pid as Pid) else { return reply(lfd, n.id, libc::EACCES, 0) };
+    let Some((_tgid, pidfd)) = resolve_caller(n.pid as Pid) else {
+        return reply(lfd, n.id, libc::EACCES, 0);
+    };
     if !still_valid(lfd, n.id) {
         return;
     }
-    let Some(sock) = getfd(&pidfd, n.data.args[0] as u32 as i32) else { return reply(lfd, n.id, libc::EACCES, 0) };
+    let Some(sock) = getfd(&pidfd, n.data.args[0] as u32 as i32) else {
+        return reply(lfd, n.id, libc::EACCES, 0);
+    };
     let fd = sock.as_raw_fd();
     let backlog = n.data.args[1] as u32 as i32;
     let domain = sockopt_int(fd, libc::SOL_SOCKET, libc::SO_DOMAIN).unwrap_or(-1);
@@ -758,7 +977,11 @@ fn on_listen(lfd: RawFd, sh: &Shared, n: &Notif) {
         match sock_name(fd, false) {
             // Not yet bound: bind loopback first (LNX-BIND-006).
             Some(local) if local.port() == 0 => {
-                let lo = if domain == libc::AF_INET { IpAddr::V4(Ipv4Addr::LOCALHOST) } else { IpAddr::V6(Ipv6Addr::LOCALHOST) };
+                let lo = if domain == libc::AF_INET {
+                    IpAddr::V4(Ipv4Addr::LOCALHOST)
+                } else {
+                    IpAddr::V6(Ipv6Addr::LOCALHOST)
+                };
                 let err = sys_bind(fd, &encode_inet(SocketAddr::new(lo, 0), domain));
                 if err != 0 {
                     return reply(lfd, n.id, err, 0);
@@ -779,12 +1002,18 @@ fn on_listen(lfd: RawFd, sh: &Shared, n: &Notif) {
 /// The thread-group id of thread `tid`.
 fn tgid_of(tid: Pid) -> Option<Pid> {
     let s = std::fs::read_to_string(format!("/proc/{tid}/status")).ok()?;
-    s.lines().find_map(|l| l.strip_prefix("Tgid:"))?.trim().parse().ok()
+    s.lines()
+        .find_map(|l| l.strip_prefix("Tgid:"))?
+        .trim()
+        .parse()
+        .ok()
 }
 
 /// Deliver `sig` to process `pid` if it is a session member.
 fn signal_process(sh: &Shared, pid: Pid, sig: i32) -> i32 {
-    let Some(fd) = pidfd_open(pid) else { return libc::ESRCH };
+    let Some(fd) = pidfd_open(pid) else {
+        return libc::ESRCH;
+    };
     if !is_session_member(pid, sh.agent) {
         return libc::EPERM;
     }
@@ -806,7 +1035,10 @@ fn signal_group(sh: &Shared, pgid: Pid, sig: i32) -> i32 {
     if members.is_empty() {
         return libc::ESRCH;
     }
-    if members.iter().any(|(p, _)| !is_session_member(*p, sh.agent)) {
+    if members
+        .iter()
+        .any(|(p, _)| !is_session_member(*p, sh.agent))
+    {
         return libc::EPERM;
     }
     for (_, fd) in &members {
@@ -817,7 +1049,9 @@ fn signal_group(sh: &Shared, pgid: Pid, sig: i32) -> i32 {
 
 // @spec LNX-SIG-001, LNX-SIG-002
 fn on_signal(lfd: RawFd, sh: &Shared, n: &Notif) {
-    let Some((caller, _pidfd)) = resolve_caller(n.pid as Pid) else { return reply(lfd, n.id, libc::EPERM, 0) };
+    let Some((caller, _pidfd)) = resolve_caller(n.pid as Pid) else {
+        return reply(lfd, n.id, libc::EPERM, 0);
+    };
     if !still_valid(lfd, n.id) {
         return;
     }

@@ -17,7 +17,9 @@ pub enum VerifyStatus {
     Unsealed,
     InProgress,
     /// The first record that fails verification.
-    Broken { seq: u64 },
+    Broken {
+        seq: u64,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -46,8 +48,13 @@ fn hex32(v: &Value) -> Option<[u8; 32]> {
 
 /// Whether a line parses as a record header: an object with `seq`, `prev` and `hash`.
 fn header_ok(line: &[u8]) -> bool {
-    let Ok(v) = serde_json::from_slice::<Value>(line) else { return false };
-    v.is_object() && v.get("seq").is_some_and(Value::is_string) && hex32(&v["prev"]).is_some() && v.get("hash").is_some()
+    let Ok(v) = serde_json::from_slice::<Value>(line) else {
+        return false;
+    };
+    v.is_object()
+        && v.get("seq").is_some_and(Value::is_string)
+        && hex32(&v["prev"]).is_some()
+        && v.get("hash").is_some()
 }
 
 /// Check one complete line against its position and predecessor; `Some(hash)` when intact.
@@ -74,7 +81,15 @@ fn check(line: &[u8], index: u64, prev: Option<[u8; 32]>) -> Option<([u8; 32], S
     h.update(p);
     h.update(canonicalize(&Value::Object(without)).as_bytes());
     let got: [u8; 32] = h.finalize().into();
-    (got == stored).then(|| (got, obj.get("type").and_then(Value::as_str).unwrap_or("").to_string()))
+    (got == stored).then(|| {
+        (
+            got,
+            obj.get("type")
+                .and_then(Value::as_str)
+                .unwrap_or("")
+                .to_string(),
+        )
+    })
 }
 
 /// Verify log bytes: chain, JCS form, duplicate keys, seal (AUD-VERIFY-002 to AUD-VERIFY-004).
@@ -85,7 +100,13 @@ pub fn verify_bytes(log: &[u8]) -> Result<VerifyStatus, VerifyError> {
         Some(h) if header_ok(h) => {}
         Some(_) => return Err(verr("unparseable header")),
         None if !partial.is_empty() && header_ok(partial) => return Ok(VerifyStatus::Unsealed),
-        None => return Err(verr(if log.is_empty() { "empty log" } else { "unparseable header" })),
+        None => {
+            return Err(verr(if log.is_empty() {
+                "empty log"
+            } else {
+                "unparseable header"
+            }));
+        }
     }
     let mut prev = None;
     let mut sealed = false;
@@ -102,7 +123,11 @@ pub fn verify_bytes(log: &[u8]) -> Result<VerifyStatus, VerifyError> {
             None => return Ok(VerifyStatus::Broken { seq: i }),
         }
     }
-    if !partial.is_empty() || !sealed { Ok(VerifyStatus::Unsealed) } else { Ok(VerifyStatus::IntactSealed) }
+    if !partial.is_empty() || !sealed {
+        Ok(VerifyStatus::Unsealed)
+    } else {
+        Ok(VerifyStatus::IntactSealed)
+    }
 }
 
 /// Read a log file and report whether a live session holds its lock (AUD-STORE-004).
@@ -125,7 +150,11 @@ pub(crate) fn read_log(path: &Path) -> Result<(Vec<u8>, bool), VerifyError> {
 // @spec AUD-VERIFY-001
 pub fn verify_file(path: &Path) -> Result<VerifyStatus, VerifyError> {
     let (bytes, locked) = read_log(path)?;
-    if locked { Ok(VerifyStatus::InProgress) } else { verify_bytes(&bytes) }
+    if locked {
+        Ok(VerifyStatus::InProgress)
+    } else {
+        verify_bytes(&bytes)
+    }
 }
 
 /// `airlock verify` exit code (AUD-VERIFY-001).

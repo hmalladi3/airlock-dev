@@ -60,7 +60,12 @@ pub struct WriterConfig {
 
 impl WriterConfig {
     // @spec AUD-WR-002, AUD-WR-007, AUD-FLOOD-001, AUD-FLOOD-002
-    pub fn new(session_id: String, sessions_dir: PathBuf, start_wall: SystemTime, nonce: [u8; 32]) -> WriterConfig {
+    pub fn new(
+        session_id: String,
+        sessions_dir: PathBuf,
+        start_wall: SystemTime,
+        nonce: [u8; 32],
+    ) -> WriterConfig {
         WriterConfig {
             session_id,
             sessions_dir,
@@ -115,7 +120,11 @@ impl AuditHandle {
             }
             Err(SendTimeoutError::Disconnected(_)) => return Err(Degraded),
         }
-        if self.is_degraded() { Err(Degraded) } else { Ok(()) }
+        if self.is_degraded() {
+            Err(Degraded)
+        } else {
+            Ok(())
+        }
     }
 
     /// Register a credential value with the scrubber (AUD-SCRUB-003). It travels through the
@@ -205,17 +214,32 @@ struct State {
 }
 
 fn decision(data: &Map<String, Value>) -> String {
-    data.get("decision").and_then(Value::as_str).unwrap_or("none").to_string()
+    data.get("decision")
+        .and_then(Value::as_str)
+        .unwrap_or("none")
+        .to_string()
 }
 
 fn bump(c: &mut Counts, ty: &str, decision: &str, n: u64) {
-    *c.entry(ty.to_string()).or_default().entry(decision.to_string()).or_default() += n;
+    *c.entry(ty.to_string())
+        .or_default()
+        .entry(decision.to_string())
+        .or_default() += n;
 }
 
 fn counts_value(c: &Counts) -> Value {
     Value::Object(
         c.iter()
-            .map(|(t, m)| (t.clone(), Value::Object(m.iter().map(|(d, n)| (d.clone(), Value::String(n.to_string()))).collect())))
+            .map(|(t, m)| {
+                (
+                    t.clone(),
+                    Value::Object(
+                        m.iter()
+                            .map(|(d, n)| (d.clone(), Value::String(n.to_string())))
+                            .collect(),
+                    ),
+                )
+            })
             .collect(),
     )
 }
@@ -265,7 +289,12 @@ impl State {
         h.update(canonicalize(&rec).as_bytes());
         let hash: [u8; 32] = h.finalize().into();
         rec["hash"] = Value::String(hex::encode(hash));
-        SealedRecord { seq: self.seq, ty: ev.ty.as_str().to_string(), line: canonicalize(&rec).into_bytes(), hash }
+        SealedRecord {
+            seq: self.seq,
+            ty: ev.ty.as_str().to_string(),
+            line: canonicalize(&rec).into_bytes(),
+            hash,
+        }
     }
 
     fn commit(&mut self, r: SealedRecord) {
@@ -278,9 +307,13 @@ impl State {
     /// Write a record, honoring the size cap (AUD-FLOOD-002). `as_counted` says what a
     /// suppressed record stands for in the suppressed counts.
     fn emit(&mut self, ev: Event, as_counted: Option<(&str, &str, u64)>) {
-        let exempt = ev.ty.is_seal() || ev.ty == EventType::AuditDegraded || ev.ty == EventType::AuditCapReached;
+        let exempt = ev.ty.is_seal()
+            || ev.ty == EventType::AuditDegraded
+            || ev.ty == EventType::AuditCapReached;
         let suppress = |st: &mut State, ev: &Event| {
-            let (t, d, n) = as_counted.map(|(t, d, n)| (t.to_string(), d.to_string(), n)).unwrap_or_else(|| (ev.ty.as_str().to_string(), decision(&ev.data), 1));
+            let (t, d, n) = as_counted
+                .map(|(t, d, n)| (t.to_string(), d.to_string(), n))
+                .unwrap_or_else(|| (ev.ty.as_str().to_string(), decision(&ev.data), 1));
             bump(&mut st.suppressed, &t, &d, n);
         };
         if self.capped && !exempt {
@@ -290,7 +323,14 @@ impl State {
         let r = self.make(&ev);
         if !exempt && self.bytes + r.line.len() as u64 + 1 > self.cap_bytes {
             self.capped = true;
-            let cap = Event { ev_ns: ev.ev_ns, ty: EventType::AuditCapReached, data: json!({"cap_bytes": self.cap_bytes.to_string()}).as_object().unwrap().clone() };
+            let cap = Event {
+                ev_ns: ev.ev_ns,
+                ty: EventType::AuditCapReached,
+                data: json!({"cap_bytes": self.cap_bytes.to_string()})
+                    .as_object()
+                    .unwrap()
+                    .clone(),
+            };
             let c = self.make(&cap);
             self.commit(c);
             suppress(self, &ev);
@@ -311,7 +351,11 @@ impl State {
             "type": ty.as_str(), "dest": dest, "decision": dec, "count": run.count.to_string(),
             "first_ev_ns": run.first_ev_ns.to_string(), "last_ev_ns": run.last_ev_ns.to_string(),
         });
-        let ev = Event { ev_ns: run.last_ev_ns, ty: EventType::AuditCoalesced, data: data.as_object().unwrap().clone() };
+        let ev = Event {
+            ev_ns: run.last_ev_ns,
+            ty: EventType::AuditCoalesced,
+            data: data.as_object().unwrap().clone(),
+        };
         let (t, d) = (ty.as_str().to_string(), dec.clone());
         self.emit(ev, Some((&t, &d, run.count)));
     }
@@ -320,9 +364,15 @@ impl State {
     fn on_event(&mut self, ev: Event) {
         let dec = decision(&ev.data);
         bump(&mut self.counts, ev.ty.as_str(), &dec, 1);
-        let dest = ev.data.get("dest").or_else(|| ev.data.get("host")).and_then(Value::as_str);
+        let dest = ev
+            .data
+            .get("dest")
+            .or_else(|| ev.data.get("host"))
+            .and_then(Value::as_str);
         let key = match dest {
-            Some(d) if dec.starts_with("deny") && !self.capped => Some((ev.ty, d.to_string(), dec.clone())),
+            Some(d) if dec.starts_with("deny") && !self.capped => {
+                Some((ev.ty, d.to_string(), dec.clone()))
+            }
             _ => None,
         };
         if let Some(key) = key {
@@ -336,7 +386,14 @@ impl State {
                 return;
             }
             self.close_run();
-            self.run = Some(Run { key, first_ev_ns: ev.ev_ns, last_ev_ns: ev.ev_ns, first: ev, count: 1, deadline: Instant::now() + self.window });
+            self.run = Some(Run {
+                key,
+                first_ev_ns: ev.ev_ns,
+                last_ev_ns: ev.ev_ns,
+                first: ev,
+                count: 1,
+                deadline: Instant::now() + self.window,
+            });
         } else {
             self.close_run();
             self.emit(ev, None);
@@ -344,7 +401,11 @@ impl State {
     }
 
     /// Run one sink call under the watchdog (AUD-WR-007).
-    fn call(&mut self, i: usize, f: impl FnOnce(&mut dyn AuditSink) -> Result<(), AuditError>) -> Result<(), AuditError> {
+    fn call(
+        &mut self,
+        i: usize,
+        f: impl FnOnce(&mut dyn AuditSink) -> Result<(), AuditError>,
+    ) -> Result<(), AuditError> {
         let required = self.sinks[i].sink.required();
         if required {
             *self.watch.busy.lock().unwrap() = Some(Instant::now());
@@ -352,7 +413,9 @@ impl State {
         let r = f(self.sinks[i].sink.as_mut());
         *self.watch.busy.lock().unwrap() = None;
         if required && self.watch.fired.swap(false, Ordering::SeqCst) {
-            return Err(AuditError { message: format!("call took longer than {:?}", self.watchdog) });
+            return Err(AuditError {
+                message: format!("call took longer than {:?}", self.watchdog),
+            });
         }
         r
     }
@@ -378,7 +441,11 @@ impl State {
             self.notice(format!("airlock: optional audit sink \"{id}\" failed ({reason}) and was disabled; {lost} records were not persisted to it."));
         }
         let data = json!({"sink": id, "required": required, "reason": reason, "lost": lost.to_string(), "degraded": required});
-        Event { ev_ns: 0, ty: EventType::AuditDegraded, data: data.as_object().unwrap().clone() }
+        Event {
+            ev_ns: 0,
+            ty: EventType::AuditDegraded,
+            data: data.as_object().unwrap().clone(),
+        }
     }
 
     /// Hand every pending record to each live sink (AUD-WR-004), then report any failures to
@@ -412,7 +479,14 @@ impl State {
                 );
                 let data = json!({"sink": "queue", "required": true, "reason": "enqueue_timeout", "degraded": true});
                 self.close_run();
-                self.emit(Event { ev_ns: 0, ty: EventType::AuditDegraded, data: data.as_object().unwrap().clone() }, None);
+                self.emit(
+                    Event {
+                        ev_ns: 0,
+                        ty: EventType::AuditDegraded,
+                        data: data.as_object().unwrap().clone(),
+                    },
+                    None,
+                );
             }
             self.timeouts_noted = n;
         }
@@ -433,9 +507,13 @@ impl State {
         self.check_timeouts();
         self.flush();
         if seal.ty == EventType::SessionEnd {
-            seal.data.insert("counts".into(), counts_value(&self.counts));
-            seal.data.insert("suppressed".into(), counts_value(&self.suppressed));
-            seal.data.entry("duration_ns").or_insert_with(|| Value::String(seal.ev_ns.to_string()));
+            seal.data
+                .insert("counts".into(), counts_value(&self.counts));
+            seal.data
+                .insert("suppressed".into(), counts_value(&self.suppressed));
+            seal.data
+                .entry("duration_ns")
+                .or_insert_with(|| Value::String(seal.ev_ns.to_string()));
         }
         let r = self.make(&seal);
         self.seq += 1;
@@ -450,13 +528,19 @@ impl State {
                 if self.sinks[i].sink.required() {
                     failed = true;
                 }
-                self.notice(format!("airlock: failed to seal the audit log in sink \"{id}\": {}", e.message));
+                self.notice(format!(
+                    "airlock: failed to seal the audit log in sink \"{id}\": {}",
+                    e.message
+                ));
             }
         }
         if failed && self.sinks[0].live {
             // The local log itself sealed; the failure was in another required sink.
         } else if !self.sinks[0].live {
-            self.notice(format!("airlock: the audit log for session {} could not be sealed", self.session_id));
+            self.notice(format!(
+                "airlock: the audit log for session {} could not be sealed",
+                self.session_id
+            ));
         }
         let status = if failed {
             SealStatus::SealFailed
@@ -465,12 +549,31 @@ impl State {
         } else {
             SealStatus::Sealed
         };
-        let entry = IndexEntry { session_id: self.session_id.clone(), start: self.start_wall, end: SystemTime::now(), status, final_hash: r.hash };
+        let entry = IndexEntry {
+            session_id: self.session_id.clone(),
+            start: self.start_wall,
+            end: SystemTime::now(),
+            status,
+            final_hash: r.hash,
+        };
         if let Err(e) = append_index(&self.sessions_dir, &entry) {
-            self.notice(format!("airlock: could not record the session in the index: {}", e.message));
+            self.notice(format!(
+                "airlock: could not record the session in the index: {}",
+                e.message
+            ));
         }
-        let anchor_line = (status != SealStatus::SealFailed).then(|| format!("airlock: session {} sealed {}", self.session_id, &hex::encode(r.hash)[..16]));
-        SealOutcome { status, final_hash: r.hash, anchor_line }
+        let anchor_line = (status != SealStatus::SealFailed).then(|| {
+            format!(
+                "airlock: session {} sealed {}",
+                self.session_id,
+                &hex::encode(r.hash)[..16]
+            )
+        });
+        SealOutcome {
+            status,
+            final_hash: r.hash,
+            anchor_line,
+        }
     }
 
     fn run(mut self, rx: Receiver<Msg>) {
@@ -478,7 +581,10 @@ impl State {
         const TICK: Duration = Duration::from_millis(25);
         loop {
             let wait = match &self.run {
-                Some(r) => r.deadline.saturating_duration_since(Instant::now()).min(TICK),
+                Some(r) => r
+                    .deadline
+                    .saturating_duration_since(Instant::now())
+                    .min(TICK),
                 None => TICK,
             };
             let first = match rx.recv_timeout(wait) {
@@ -503,7 +609,11 @@ impl State {
                     }
                 }
             }
-            if self.run.as_ref().is_some_and(|r| Instant::now() >= r.deadline) {
+            if self
+                .run
+                .as_ref()
+                .is_some_and(|r| Instant::now() >= r.deadline)
+            {
                 self.close_run();
             }
             self.check_timeouts();
@@ -528,10 +638,21 @@ impl AuditWriter {
     /// thread. A required sink that fails to open aborts: `session.abort` (`sink_open_failed`)
     /// goes to the sinks that opened (AUD-FAIL-001).
     // @spec AUD-WR-001, AUD-SINK-001, AUD-SINK-002, AUD-SINK-003, AUD-FAIL-001
-    pub fn start(cfg: WriterConfig, extra_sinks: Vec<Box<dyn AuditSink>>, header: Event) -> Result<(AuditWriter, AuditHandle), AuditError> {
+    pub fn start(
+        cfg: WriterConfig,
+        extra_sinks: Vec<Box<dyn AuditSink>>,
+        header: Event,
+    ) -> Result<(AuditWriter, AuditHandle), AuditError> {
         check_sessions_dir(&cfg.sessions_dir)?;
-        let mut sinks: Vec<Slot> = vec![Slot { sink: Box::new(LocalFileSink::new(&cfg.sessions_dir, &cfg.session_id)), live: true }];
-        sinks.extend(extra_sinks.into_iter().map(|sink| Slot { sink, live: true }));
+        let mut sinks: Vec<Slot> = vec![Slot {
+            sink: Box::new(LocalFileSink::new(&cfg.sessions_dir, &cfg.session_id)),
+            live: true,
+        }];
+        sinks.extend(
+            extra_sinks
+                .into_iter()
+                .map(|sink| Slot { sink, live: true }),
+        );
         let shared = Arc::new(Shared::default());
         let watch = Arc::new(Watch::default());
         let mut st = State {
@@ -568,22 +689,37 @@ impl AuditWriter {
                 st.sinks[i].live = false;
                 let id = st.sinks[i].sink.id().to_string();
                 if st.sinks[i].sink.required() {
-                    abort = Some(format!("required audit sink \"{id}\" failed to open: {}", e.message));
+                    abort = Some(format!(
+                        "required audit sink \"{id}\" failed to open: {}",
+                        e.message
+                    ));
                     break;
                 }
                 open_failures.push((i, e.message));
             }
         }
         if let Some(detail) = abort {
-            let r = st.make(&session_abort(header.ev_ns, AbortReason::SinkOpenFailed, &detail));
+            let r = st.make(&session_abort(
+                header.ev_ns,
+                AbortReason::SinkOpenFailed,
+                &detail,
+            ));
             for slot in st.sinks.iter_mut().filter(|s| s.live) {
                 let _ = slot.sink.close(&r);
             }
             if st.sinks[0].live || st.sinks.len() > 1 {
-                let entry = IndexEntry { session_id: st.session_id.clone(), start: st.start_wall, end: SystemTime::now(), status: SealStatus::Aborted, final_hash: r.hash };
+                let entry = IndexEntry {
+                    session_id: st.session_id.clone(),
+                    start: st.start_wall,
+                    end: SystemTime::now(),
+                    status: SealStatus::Aborted,
+                    final_hash: r.hash,
+                };
                 let _ = append_index(&st.sessions_dir, &entry);
             }
-            return Err(AuditError { message: format!("sink_open_failed: {detail}") });
+            return Err(AuditError {
+                message: format!("sink_open_failed: {detail}"),
+            });
         }
         for (i, why) in open_failures {
             st.sinks[i].live = true;
@@ -611,14 +747,29 @@ impl AuditWriter {
                         }
                     }
                 })
-                .map_err(|e| AuditError { message: e.to_string() })?
+                .map_err(|e| AuditError {
+                    message: e.to_string(),
+                })?
         };
         let thread = thread::Builder::new()
             .name("airlock-audit-writer".into())
             .spawn(move || st.run(rx))
-            .map_err(|e| AuditError { message: e.to_string() })?;
-        let handle = AuditHandle { tx: tx.clone(), shared, timeout: cfg.enqueue_timeout };
-        Ok((AuditWriter { tx, thread: Some(thread), watchdog: Some((watch, wd)) }, handle))
+            .map_err(|e| AuditError {
+                message: e.to_string(),
+            })?;
+        let handle = AuditHandle {
+            tx: tx.clone(),
+            shared,
+            timeout: cfg.enqueue_timeout,
+        };
+        Ok((
+            AuditWriter {
+                tx,
+                thread: Some(thread),
+                watchdog: Some((watch, wd)),
+            },
+            handle,
+        ))
     }
 
     /// Drain the queue, write `seal` (a `session.end` or `session.abort`) and close the sinks.
@@ -633,7 +784,11 @@ impl AuditWriter {
         }
         let out = if sent { reply_rx.recv().ok() } else { None };
         self.shutdown();
-        out.unwrap_or(SealOutcome { status: SealStatus::SealFailed, final_hash: [0; 32], anchor_line: None })
+        out.unwrap_or(SealOutcome {
+            status: SealStatus::SealFailed,
+            final_hash: [0; 32],
+            anchor_line: None,
+        })
     }
 
     fn shutdown(&mut self) {

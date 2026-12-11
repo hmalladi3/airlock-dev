@@ -76,7 +76,11 @@ pub enum Platform {
 
 impl Platform {
     pub fn host() -> Platform {
-        if cfg!(target_os = "macos") { Platform::MacOs } else { Platform::Linux }
+        if cfg!(target_os = "macos") {
+            Platform::MacOs
+        } else {
+            Platform::Linux
+        }
     }
 }
 
@@ -109,8 +113,15 @@ pub struct Source {
 pub struct EnvSnapshot(pub BTreeMap<OsString, OsString>);
 
 impl EnvSnapshot {
-    pub fn from_pairs<K: Into<OsString>, V: Into<OsString>>(pairs: impl IntoIterator<Item = (K, V)>) -> Self {
-        EnvSnapshot(pairs.into_iter().map(|(k, v)| (k.into(), v.into())).collect())
+    pub fn from_pairs<K: Into<OsString>, V: Into<OsString>>(
+        pairs: impl IntoIterator<Item = (K, V)>,
+    ) -> Self {
+        EnvSnapshot(
+            pairs
+                .into_iter()
+                .map(|(k, v)| (k.into(), v.into()))
+                .collect(),
+        )
     }
     pub fn get(&self, key: impl AsRef<OsStr>) -> Option<&OsStr> {
         self.0.get(key.as_ref()).map(|v| v.as_os_str())
@@ -148,10 +159,25 @@ impl AccessMode {
     /// For `Read`/`Write`: the rights granted. For `Deny`/`DenyWrite`: the rights removed.
     // @spec POL-PATH-006
     pub fn rights(self) -> Access {
-        let all = Access { read: true, execute: true, write: true, create: true, delete: true, rename: true };
-        let write_only = Access { read: false, execute: false, ..all };
+        let all = Access {
+            read: true,
+            execute: true,
+            write: true,
+            create: true,
+            delete: true,
+            rename: true,
+        };
+        let write_only = Access {
+            read: false,
+            execute: false,
+            ..all
+        };
         match self {
-            AccessMode::Read => Access { read: true, execute: true, ..Default::default() },
+            AccessMode::Read => Access {
+                read: true,
+                execute: true,
+                ..Default::default()
+            },
             AccessMode::Write => all,
             AccessMode::Deny => all,
             AccessMode::DenyWrite => write_only,

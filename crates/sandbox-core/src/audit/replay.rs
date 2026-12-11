@@ -38,7 +38,9 @@ fn icon(s: &VerifyStatus) -> &'static str {
 /// Whether a record's data records a denial.
 pub(crate) fn is_denied(data: &Value) -> bool {
     ["decision", "outcome"].iter().any(|k| {
-        data.get(*k).and_then(Value::as_str).is_some_and(|d| d.starts_with("deny") || d.starts_with("denied") || d.starts_with("auto_denied"))
+        data.get(*k).and_then(Value::as_str).is_some_and(|d| {
+            d.starts_with("deny") || d.starts_with("denied") || d.starts_with("auto_denied")
+        })
     })
 }
 
@@ -109,7 +111,11 @@ pub fn render_file(path: &Path, filter: &Filter) -> Result<String, VerifyError> 
 /// Parse `--since`: an RFC 3339 timestamp or `<n>s|m|h|d` back from `now` (AUD-REPLAY-003).
 // @spec AUD-REPLAY-003
 pub fn parse_since(text: &str, now: SystemTime) -> Result<SystemTime, String> {
-    let bad = || format!("invalid --since {text:?}: expected an RFC 3339 time or a duration like 90s, 30m, 2h, 7d");
+    let bad = || {
+        format!(
+            "invalid --since {text:?}: expected an RFC 3339 time or a duration like 90s, 30m, 2h, 7d"
+        )
+    };
     if let Some(unit) = text.chars().last().filter(|c| "smhd".contains(*c)) {
         let num = &text[..text.len() - 1];
         if !num.is_empty() && num.bytes().all(|b| b.is_ascii_digit()) {

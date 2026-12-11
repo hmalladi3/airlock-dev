@@ -4,7 +4,6 @@ use std::sync::LazyLock;
 
 use aho_corasick::{AhoCorasick, MatchKind};
 
-
 /// The longest token-pattern run held back while it may still grow (CRED-SCR-004).
 const TOKEN_RUN_CAP: usize = 512;
 
@@ -43,27 +42,81 @@ fn any(_: u8) -> bool {
 }
 
 const LEADS: &[Lead] = &[
-    Lead { lead: b"ghp_", run: alnum },
-    Lead { lead: b"gho_", run: alnum },
-    Lead { lead: b"ghu_", run: alnum },
-    Lead { lead: b"ghs_", run: alnum },
-    Lead { lead: b"ghr_", run: alnum },
-    Lead { lead: b"github_pat_", run: alnum_us },
-    Lead { lead: b"sk-", run: alnum_us_dash },
-    Lead { lead: b"AKIA", run: upper_digit },
-    Lead { lead: b"ASIA", run: upper_digit },
-    Lead { lead: b"xoxa-", run: alnum_dash },
-    Lead { lead: b"xoxb-", run: alnum_dash },
-    Lead { lead: b"xoxp-", run: alnum_dash },
-    Lead { lead: b"xoxr-", run: alnum_dash },
-    Lead { lead: b"eyJ", run: jwt },
-    Lead { lead: b"hooks.slack.com/services/", run: path },
-    Lead { lead: b"api.telegram.org/bot", run: telegram },
-    Lead { lead: b"-----BEGIN ", run: any },
+    Lead {
+        lead: b"ghp_",
+        run: alnum,
+    },
+    Lead {
+        lead: b"gho_",
+        run: alnum,
+    },
+    Lead {
+        lead: b"ghu_",
+        run: alnum,
+    },
+    Lead {
+        lead: b"ghs_",
+        run: alnum,
+    },
+    Lead {
+        lead: b"ghr_",
+        run: alnum,
+    },
+    Lead {
+        lead: b"github_pat_",
+        run: alnum_us,
+    },
+    Lead {
+        lead: b"sk-",
+        run: alnum_us_dash,
+    },
+    Lead {
+        lead: b"AKIA",
+        run: upper_digit,
+    },
+    Lead {
+        lead: b"ASIA",
+        run: upper_digit,
+    },
+    Lead {
+        lead: b"xoxa-",
+        run: alnum_dash,
+    },
+    Lead {
+        lead: b"xoxb-",
+        run: alnum_dash,
+    },
+    Lead {
+        lead: b"xoxp-",
+        run: alnum_dash,
+    },
+    Lead {
+        lead: b"xoxr-",
+        run: alnum_dash,
+    },
+    Lead {
+        lead: b"eyJ",
+        run: jwt,
+    },
+    Lead {
+        lead: b"hooks.slack.com/services/",
+        run: path,
+    },
+    Lead {
+        lead: b"api.telegram.org/bot",
+        run: telegram,
+    },
+    Lead {
+        lead: b"-----BEGIN ",
+        run: any,
+    },
 ];
 
 static TOKEN_RES: LazyLock<Vec<(&'static str, regex::bytes::Regex)>> = LazyLock::new(|| {
-    crate::audit::scrub::TOKEN_PATTERNS.iter().map(|(k, r)| (*k, regex::bytes::Regex::new(r).expect("pattern compiles"))).collect()
+    crate::audit::scrub::TOKEN_PATTERNS
+        .iter()
+        .map(|(k, r)| (*k, regex::bytes::Regex::new(r).expect("pattern compiles")))
+        .collect()
 });
 
 /// A streaming scrubber over one body or one WebSocket message stream.
@@ -100,10 +153,19 @@ impl StreamScrubber {
             }
         }
         let ac = (!literals.is_empty()).then(|| {
-            AhoCorasick::builder().match_kind(MatchKind::LeftmostLongest).build(&literals).expect("literal patterns build")
+            AhoCorasick::builder()
+                .match_kind(MatchKind::LeftmostLongest)
+                .build(&literals)
+                .expect("literal patterns build")
         });
         let longest = literals.iter().map(Vec::len).max().unwrap_or(0);
-        StreamScrubber { ac, repl, literals, longest, pending: Vec::new() }
+        StreamScrubber {
+            ac,
+            repl,
+            literals,
+            longest,
+            pending: Vec::new(),
+        }
     }
 
     /// Complete matches in `buf`. With `eof` false, a token match reaching the end of `buf` is
@@ -112,7 +174,11 @@ impl StreamScrubber {
         let mut hits: Vec<Hit> = Vec::new();
         if let Some(ac) = &self.ac {
             for m in ac.find_iter(buf) {
-                hits.push(Hit { start: m.start(), end: m.end(), repl: self.repl[m.pattern().as_usize()].clone() });
+                hits.push(Hit {
+                    start: m.start(),
+                    end: m.end(),
+                    repl: self.repl[m.pattern().as_usize()].clone(),
+                });
             }
         }
         // Token patterns in the gaps between literal hits.
@@ -135,7 +201,11 @@ impl StreamScrubber {
                 growing = Some(st);
                 break;
             }
-            hits.push(Hit { start: st, end: en, repl: format!("airlock_redacted_{}", TOKEN_RES[i].0).into_bytes() });
+            hits.push(Hit {
+                start: st,
+                end: en,
+                repl: format!("airlock_redacted_{}", TOKEN_RES[i].0).into_bytes(),
+            });
             last = en;
         }
         hits.sort_by_key(|h| h.start);
@@ -152,7 +222,11 @@ impl StreamScrubber {
         let window = self.max_holdback().min(n - from);
         for i in n - window..n {
             let tail = &buf[i..];
-            if self.literals.iter().any(|l| l.len() > tail.len() && l.starts_with(tail)) {
+            if self
+                .literals
+                .iter()
+                .any(|l| l.len() > tail.len() && l.starts_with(tail))
+            {
                 return i;
             }
             let lead_prefix = LEADS.iter().any(|l| {
@@ -264,14 +338,33 @@ pub struct ResponsePlan {
 
 /// Plan the scrubbed response, or refuse it with `unscrubbable_encoding` (CRED-SCR-005/006).
 // @spec CRED-SCR-005, CRED-SCR-006
-pub fn plan_response(method: &str, status: u16, headers: &[(String, Vec<u8>)], client: ClientVersion) -> Result<ResponsePlan, &'static str> {
-    if method.eq_ignore_ascii_case("HEAD") || status == 204 || status == 304 || (100..200).contains(&status) {
-        return Ok(ResponsePlan { framing: Framing::Untouched, decoding: Decoding::Identity, remove: vec![] });
+pub fn plan_response(
+    method: &str,
+    status: u16,
+    headers: &[(String, Vec<u8>)],
+    client: ClientVersion,
+) -> Result<ResponsePlan, &'static str> {
+    if method.eq_ignore_ascii_case("HEAD")
+        || status == 204
+        || status == 304
+        || (100..200).contains(&status)
+    {
+        return Ok(ResponsePlan {
+            framing: Framing::Untouched,
+            decoding: Decoding::Identity,
+            remove: vec![],
+        });
     }
     let encodings: Vec<String> = headers
         .iter()
         .filter(|(k, _)| k.eq_ignore_ascii_case("content-encoding"))
-        .flat_map(|(_, v)| String::from_utf8_lossy(v).split(',').map(|e| e.trim().to_ascii_lowercase()).filter(|e| !e.is_empty()).collect::<Vec<_>>())
+        .flat_map(|(_, v)| {
+            String::from_utf8_lossy(v)
+                .split(',')
+                .map(|e| e.trim().to_ascii_lowercase())
+                .filter(|e| !e.is_empty())
+                .collect::<Vec<_>>()
+        })
         .collect();
     let decoding = match encodings.as_slice() {
         [] => Decoding::Identity,
@@ -293,7 +386,11 @@ pub fn plan_response(method: &str, status: u16, headers: &[(String, Vec<u8>)], c
         ClientVersion::Http11 => Framing::Chunked,
         ClientVersion::Http2 => Framing::NoLength,
     };
-    Ok(ResponsePlan { framing, decoding, remove })
+    Ok(ResponsePlan {
+        framing,
+        decoding,
+        remove,
+    })
 }
 
 enum Inner {
@@ -324,9 +421,14 @@ impl Decoder {
             Decoding::Gzip => Inner::Gzip(flate2::write::GzDecoder::new(Vec::new())),
             Decoding::Deflate => Inner::Deflate(None, Vec::new()),
             // The standard decoder rejects large-window streams.
-            Decoding::Brotli => Inner::Brotli(Box::new(brotli::DecompressorWriter::new(Vec::new(), 4096))),
+            Decoding::Brotli => {
+                Inner::Brotli(Box::new(brotli::DecompressorWriter::new(Vec::new(), 4096)))
+            }
         };
-        Decoder { inner, started: false }
+        Decoder {
+            inner,
+            started: false,
+        }
     }
     /// Decode a chunk; `Err("unscrubbable_encoding")` on corrupt input or an oversized window.
     pub fn push(&mut self, chunk: &[u8]) -> Result<Vec<u8>, &'static str> {
@@ -343,7 +445,8 @@ impl Decoder {
                     if head.len() < 2 {
                         return Ok(vec![]);
                     }
-                    let zlib = head[0] & 0x0f == 8 && (u16::from(head[0]) << 8 | u16::from(head[1])) % 31 == 0;
+                    let zlib = head[0] & 0x0f == 8
+                        && (u16::from(head[0]) << 8 | u16::from(head[1])) % 31 == 0;
                     *kind = Some(if zlib {
                         DeflateKind::Zlib(flate2::write::ZlibDecoder::new(Vec::new()))
                     } else {
@@ -357,7 +460,10 @@ impl Decoder {
             Inner::Brotli(d) => {
                 // A large-window stream announces itself in the first byte's WBITS field
                 // (0x11 in the low 7 bits); only the standard 16 MiB window is accepted.
-                if d.get_ref().is_empty() && !self.started && chunk.first().is_some_and(|b| b & 0x7f == 0x11) {
+                if d.get_ref().is_empty()
+                    && !self.started
+                    && chunk.first().is_some_and(|b| b & 0x7f == 0x11)
+                {
                     return Err(BAD);
                 }
                 self.started |= !chunk.is_empty();
@@ -424,7 +530,11 @@ fn ws_header(fin: bool, opcode: u8, len: usize) -> Vec<u8> {
 impl WsScrubber {
     // @spec CRED-SCR-003, CRED-SCR-007
     pub fn new(values: &[(Vec<u8>, String)]) -> WsScrubber {
-        WsScrubber { values: values.to_vec(), buf: Vec::new(), message: None }
+        WsScrubber {
+            values: values.to_vec(),
+            buf: Vec::new(),
+            message: None,
+        }
     }
     /// Bytes from the server; returns re-framed bytes for the client.
     pub fn from_server(&mut self, bytes: &[u8]) -> Result<Vec<u8>, &'static str> {
@@ -435,13 +545,17 @@ impl WsScrubber {
             if b.len() < 2 {
                 break;
             }
-            let (fin, rsv, opcode, masked) = (b[0] & 0x80 != 0, b[0] & 0x70, b[0] & 0x0f, b[1] & 0x80 != 0);
+            let (fin, rsv, opcode, masked) =
+                (b[0] & 0x80 != 0, b[0] & 0x70, b[0] & 0x0f, b[1] & 0x80 != 0);
             if rsv != 0 {
                 return Err("websocket_extension");
             }
             let (len, mut hdr) = match b[1] & 0x7f {
                 126 if b.len() >= 4 => (u16::from_be_bytes([b[2], b[3]]) as usize, 4),
-                127 if b.len() >= 10 => (u64::from_be_bytes(b[2..10].try_into().expect("8 bytes")) as usize, 10),
+                127 if b.len() >= 10 => (
+                    u64::from_be_bytes(b[2..10].try_into().expect("8 bytes")) as usize,
+                    10,
+                ),
                 126 | 127 => break,
                 n => (n as usize, 2),
             };
@@ -478,7 +592,11 @@ impl WsScrubber {
                 (Some((_, m)), 0) => m.extend(payload),
                 _ => return Err("websocket_protocol"),
             }
-            if self.message.as_ref().is_some_and(|(_, m)| m.len() > WS_MAX_MESSAGE) {
+            if self
+                .message
+                .as_ref()
+                .is_some_and(|(_, m)| m.len() > WS_MAX_MESSAGE)
+            {
                 return Err("websocket_message_too_large");
             }
             if fin {

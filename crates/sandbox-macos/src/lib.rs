@@ -4,14 +4,14 @@
 //!
 //! [`SandboxSpec`]: sandbox_core::spec::SandboxSpec
 
-pub mod profile;
-#[cfg(target_os = "macos")]
-pub mod platform;
-#[cfg(target_os = "macos")]
-pub mod slots;
 #[cfg(target_os = "macos")]
 pub mod cache;
 #[cfg(target_os = "macos")]
+pub mod platform;
+pub mod profile;
+#[cfg(target_os = "macos")]
 pub mod sandbox;
+#[cfg(target_os = "macos")]
+pub mod slots;
 #[cfg(target_os = "macos")]
 pub mod track;
