@@ -1,0 +1,23 @@
+[package]
+name = "sandbox-macos"
+description = "macOS containment for airlock: Seatbelt profiles, session slots and process tracking"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+sandbox-core = { path = "../sandbox-core" }
+libc = "0.2"
+sha2 = "0.10"
+hex = "0.4"
+getrandom = "0.3"
+
+[dev-dependencies]
+airlock-testkit = { path = "../airlock-testkit" }
+tempfile = "3"
+
+[[test]]
+name = "mac_enforce"
+harness = false

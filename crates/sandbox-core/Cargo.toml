@@ -28,9 +28,14 @@ minisign-verify = "0.2"
 psl = "=2.1.276"
 
 [dev-dependencies]
+airlock-testkit = { path = "../airlock-testkit" }
 tempfile = "3"
 sha2 = "0.10"
 hex = "0.4"
 base64 = "0.22"
 minisign = "0.7"
 libc = "0.2"
+
+[[test]]
+name = "proc_core"
+harness = false

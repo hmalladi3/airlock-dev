@@ -25,7 +25,7 @@ Terms used throughout:
 
 ## Profile: Base Operations
 
-- [ ] **MAC-BASE-001**: The profile shall begin with `(deny default)`.
+- [ ] **MAC-BASE-001**: The profile shall begin with `(version 1)` followed by `(deny default)`.
 - [ ] **MAC-BASE-002**: The profile shall allow `process-fork`, and allow `process-exec` and `process-exec-interpreter` only on paths covered by base read grants or policy `read`/`write` grants.
 - [ ] **MAC-BASE-003**: The profile shall deny `process-exec` of `/usr/bin/sudo`, `/usr/bin/su`, `/usr/bin/login`, `/usr/bin/newgrp`, `/usr/bin/at`, `/usr/bin/atq`, `/usr/bin/atrm`, `/usr/bin/batch` and `/usr/bin/crontab`.
 - [ ] **MAC-BASE-004**: The profile shall allow `signal` only with target `same-sandbox`.

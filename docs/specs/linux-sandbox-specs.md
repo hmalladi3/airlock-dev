@@ -117,7 +117,7 @@ Terms used throughout:
 - [ ] **LNX-SIG-001**: While the Landlock ABI is below 6, when a sandboxed process sends a signal through a trapped `kill`-family syscall, the supervisor shall:
   1. resolve the target to a pid, the caller's process group (`0`) or a process group (`-pgid`);
   2. verify that every target process is a session descendant;
-  3. deliver the signal itself with `pidfd_send_signal`.
+  3. deliver the signal itself with `pidfd_send_signal`, except that a `tkill`, `tgkill` or `rt_tgsigqueueinfo` aimed at a thread of the caller's own process shall be let through unchanged (`SECCOMP_USER_NOTIF_FLAG_CONTINUE`), so it reaches that thread.
 
   It shall reply `-EPERM` for target `-1` and for any target that includes a process that is not a session descendant.
 - [ ] **LNX-SIG-002**: No sandboxed process shall be able to deliver a signal to the supervisor, or to any process that is not a session descendant, by any mechanism the filter or Landlock scoping can mediate.

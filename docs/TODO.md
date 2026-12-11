@@ -2,7 +2,7 @@
 
 ## In progress
 
-- Batch 2 (LNX, MAC, PROC), Phase 5: crates `sandbox-linux` and `sandbox-macos` plus the PROC spawn contract in `sandbox-core`; spec-tagged failing tests first, then implementation until green on macOS, `al-k515` (5.15) and `al-k68` (6.8)
+- Batch 2 (LNX, MAC, PROC), Phase 6: implementing `sandbox-core::proc`, `sandbox-macos`, `sandbox-linux` against the Phase 5 tests (all fail at `todo!()` on macOS and on al-k68). Tests run with `airlock-testkit` (custom harness; test binaries double as sandboxed probes). Linux test binaries can't link on the Mac: type-check with `cargo check --target x86_64-unknown-linux-gnu`, run in the VMs
 
 ## Up next
 
@@ -33,7 +33,8 @@
 
 ## Waiting on the user
 
-- Nothing pending
+- Review two implementation-time spec refinements (Batch 2): LNX-SIG-001 lets thread-directed self-signals through with `CONTINUE` (process-directed `pidfd_send_signal` would break `pthread_kill`/Go preemption); MAC-BASE-001 wording (`(version 1)` precedes `(deny default)`, an SBPL requirement)
+- MAC-GAP-001 needs a README security section; REL owns the README. A minimal `README.md` with that section will be added so the test passes; REL expands it later
 
 ## Done
 

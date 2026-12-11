@@ -230,7 +230,9 @@ For each trapped `kill`-family call, the supervisor resolves the target:
 - `0`, meaning the caller's process group;
 - `-pgid`.
 
-It allows the signal only if every target process is a **session descendant**, i.e. the agent or one of its descendants, verified through pidfd and the parent chain. It then sends the signal itself with `pidfd_send_signal`. `-1` and every other target get `-EPERM`. On ABI ≥ 6, Landlock scoping enforces the same rule without trapping. Either way the agent can signal only its own process tree, which matches MAC.
+It allows the signal only if every target process is a **session descendant**, i.e. the agent or one of its descendants, verified through pidfd and the parent chain. Processes the supervisor adopted as subreaper count as session descendants (the supervisor has no other children). It then sends the signal itself with `pidfd_send_signal`.
+
+**Self-directed thread signals** (`tkill`, `tgkill`, `rt_tgsigqueueinfo` aimed at a thread of the caller's own process) are let through unchanged with `SECCOMP_USER_NOTIF_FLAG_CONTINUE`. `pidfd_send_signal` is process-directed, and redirecting these would break `pthread_kill`, `pthread_cancel`, glibc's setxid broadcast and Go's preemption. `CONTINUE` is safe here: the target is the caller itself, alive and blocked in the syscall, so its pid can't be reused, and the target arguments are registers the agent can't change. `-1` and every other target get `-EPERM`. On ABI ≥ 6, Landlock scoping enforces the same rule without trapping. Either way the agent can signal only its own process tree, which matches MAC.
 
 ### Failure modes
 

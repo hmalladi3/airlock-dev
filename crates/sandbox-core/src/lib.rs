@@ -4,4 +4,6 @@
 
 pub mod audit;
 pub mod policy;
+pub mod proc;
+pub mod spec;
 pub(crate) mod sys;

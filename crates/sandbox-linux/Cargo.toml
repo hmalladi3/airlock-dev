@@ -1,0 +1,21 @@
+[package]
+name = "sandbox-linux"
+description = "Linux containment for airlock: Landlock, seccomp-bpf and connect supervision"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+
+[dependencies]
+sandbox-core = { path = "../sandbox-core" }
+libc = "0.2"
+
+[dev-dependencies]
+airlock-testkit = { path = "../airlock-testkit" }
+tempfile = "3"
+serde_json = "1"
+
+[[test]]
+name = "lnx_enforce"
+harness = false
