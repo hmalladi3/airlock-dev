@@ -609,6 +609,8 @@ fn q_008_009_flood_guard_and_override() {
         let h = x.net(&format!("g{i}.example.com"));
         x.shown(i);
         let dup = x.net(&format!("g{i}.example.com"));
+        // Let the duplicate attach while the prompt is still pending.
+        std::thread::sleep(Duration::from_millis(50));
         x.press(b"o");
         h.join().unwrap();
         dup.join().unwrap();

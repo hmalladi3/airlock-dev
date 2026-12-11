@@ -34,22 +34,46 @@ pub struct Scrubber {
 const ARGV_REDACTED: &str = "[REDACTED:argv]";
 const ARGV_NAMES: [&str; 6] = ["token", "key", "secret", "passw", "auth", "cred"];
 
-static PATTERNS: LazyLock<Vec<(&'static str, Regex)>> = LazyLock::new(|| {
-    [
-        ("private-key", r"-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----(?s:.*?)(?:-----END [A-Z0-9 ]*PRIVATE KEY-----|\z)"),
-        ("github", r"(?:gh[pousr]_[A-Za-z0-9]{36,}|github_pat_[A-Za-z0-9_]{22,})"),
-        ("anthropic", r"\bsk-ant-[A-Za-z0-9_\-]{20,}"),
-        ("api-key", r"\bsk-[A-Za-z0-9_\-]{20,}"),
-        ("aws", r"\b(?:AKIA|ASIA)[A-Z0-9]{16}\b"),
-        ("slack", r"\bxox[abpr]-[A-Za-z0-9\-]{10,}"),
-        ("jwt", r"\beyJ[A-Za-z0-9_\-]{4,}\.[A-Za-z0-9_\-]{4,}\.[A-Za-z0-9_\-]{4,}"),
-        ("slack-webhook", r"hooks\.slack\.com/services/[A-Za-z0-9_/\-]+"),
-        ("telegram-bot", r"api\.telegram\.org/bot[0-9]+:[A-Za-z0-9_\-]+"),
-    ]
-    .into_iter()
-    .map(|(k, r)| (k, Regex::new(r).expect("pattern compiles")))
-    .collect()
-});
+/// The audit token patterns (AUD-SCRUB-005): (kind, regex source). CRED reuses them for the
+/// secret heuristic and response scrubbing.
+pub const TOKEN_PATTERNS: [(&str, &str); 9] = [
+    ("private-key", r"-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----(?s:.*?)(?:-----END [A-Z0-9 ]*PRIVATE KEY-----|\z)"),
+    ("github", r"(?:gh[pousr]_[A-Za-z0-9]{36,}|github_pat_[A-Za-z0-9_]{22,})"),
+    ("anthropic", r"\bsk-ant-[A-Za-z0-9_\-]{20,}"),
+    ("api-key", r"\bsk-[A-Za-z0-9_\-]{20,}"),
+    ("aws", r"\b(?:AKIA|ASIA)[A-Z0-9]{16}\b"),
+    ("slack", r"\bxox[abpr]-[A-Za-z0-9\-]{10,}"),
+    ("jwt", r"\beyJ[A-Za-z0-9_\-]{4,}\.[A-Za-z0-9_\-]{4,}\.[A-Za-z0-9_\-]{4,}"),
+    ("slack-webhook", r"hooks\.slack\.com/services/[A-Za-z0-9_/\-]+"),
+    ("telegram-bot", r"api\.telegram\.org/bot[0-9]+:[A-Za-z0-9_\-]+"),
+];
+
+static PATTERNS: LazyLock<Vec<(&'static str, Regex)>> =
+    LazyLock::new(|| TOKEN_PATTERNS.iter().map(|(k, r)| (*k, Regex::new(r).expect("pattern compiles"))).collect());
+
+/// Whether `s` matches any audit token pattern.
+pub fn matches_token_pattern(s: &str) -> bool {
+    PATTERNS.iter().any(|(_, re)| re.is_match(s))
+}
+
+/// The literal encodings of `value` that AUD-SCRUB-002 covers: raw, base64 cores in every
+/// alignment and alphabet, hex (both cases) and fully percent-encoded (both cases).
+pub fn literal_variants(value: &[u8]) -> Vec<Vec<u8>> {
+    let mut out = vec![value.to_vec()];
+    let mut push = |v: Vec<u8>| {
+        if !v.is_empty() && !out.contains(&v) {
+            out.push(v);
+        }
+    };
+    for c in b64_cores(value) {
+        push(c);
+    }
+    push(hex::encode(value).into_bytes());
+    push(hex::encode_upper(value).into_bytes());
+    push(value.iter().flat_map(|b| format!("%{b:02X}").into_bytes()).collect());
+    push(value.iter().flat_map(|b| format!("%{b:02x}").into_bytes()).collect());
+    out
+}
 
 /// One decoded byte and the source span it came from.
 struct View {

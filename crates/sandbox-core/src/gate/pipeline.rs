@@ -10,6 +10,15 @@ use crate::http::{Request, Transport};
 /// run. On allow, `req` carries the substituted credentials.
 // @spec CRED-CHK-001, GATE-RULE-005
 pub fn evaluate(broker: &Broker, gate: &Gate, req: &mut Request, transport: Transport, facts: &Facts, cancel: &Cancel, degraded: bool) -> Verdict {
-    let _ = (broker, gate, req, transport, facts, cancel, degraded);
-    todo!()
+    if let Err(d) = broker.check(req, transport) {
+        return Verdict::Deny { reason: d.reason, body: d.body };
+    }
+    let v = gate.evaluate(req, facts, cancel);
+    if let Verdict::Deny { .. } = v {
+        return v;
+    }
+    match broker.substitute(req, transport, degraded) {
+        Ok(_) => v,
+        Err(d) => Verdict::Deny { reason: d.reason, body: d.body },
+    }
 }

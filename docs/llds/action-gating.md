@@ -127,7 +127,7 @@ Each command is classified:
 
 The agent can write anything in `{project}/.git`, so the walk trusts nothing that isn't content-addressed:
 
-- It reads commit objects **only** from loose objects and pack files in the project's object directory, with a git library.
+- It reads commit objects **only** from loose objects and pack files (index v2, offset and ref deltas) in the project's object directory, with airlock's own read-only object reader.
 - **It verifies every object's hash on read**, so a forged loose object can't claim a parent it doesn't have.
 - It **ignores**:
   - the commit-graph file;
@@ -259,7 +259,7 @@ The guard never follows a symlink the agent could have planted. Its own storage 
 
 ### Mechanism
 
-- **Snapshot at session start.** For each guarded file, record its bytes (hooks and config) or its hash (review category), plus mode, inode and, for symlinks, the link text. Config files are parsed with a git-config library: no execution, and no includes resolved outside `{project}`.
+- **Snapshot at session start.** For each guarded file, record its bytes (hooks and config) or its hash (review category), plus mode, inode and, for symlinks, the link text. Config files are parsed by airlock's own git-config reader: no execution, and no includes resolved outside `{project}`.
 - **Watching.**
   - Linux: inotify on the hooks dir, `<gitdir>`, each worktree dir, the dirs of included config files, `{project}` and each review-category dir, for `IN_CREATE`, `IN_MODIFY`, `IN_ATTRIB`, `IN_MOVED_TO`, `IN_MOVED_FROM`, `IN_DELETE`, `IN_CLOSE_WRITE`.
   - macOS: kqueue `EVFILT_VNODE` on the same directories and files. Directory watches catch atomic rename-over writes, such as git's `config.lock` → `config`.
@@ -307,11 +307,11 @@ The outcome of each item is recorded in a `guard.review` event.
 ## Implementation Notes
 
 - **Built-in rules live in code.** They are built by `gate::builtin_rules` with `[builtin]` provenance, not stored in POL's base layer. The multi-method and multi-path `match` shapes they need are GATE's own.
-- **Libraries:** `gix` (object database and config crates only) for:
-  - reading and hash-verifying commits for ancestry (GATE-PUSH-007/008);
-  - format-preserving git config edits (GATE-GRD-010).
+- **No git library.** Two small in-crate readers replace `gix`:
+  - `gate::push` reads loose objects and pack files (index v2, `OFS_DELTA`/`REF_DELTA`) and hashes every object it returns (SHA-1 or SHA-256, by object-id length). It never opens the commit graph, grafts, `refs/replace/`, alternates or the shallow file, so nothing the agent could forge is ever trusted.
+  - `gate::guard::gitcfg` parses git config line by line (headers with or without subsections, inline entries, continuations, comments) and rewrites only the lines of reverted keys, so formatting and benign changes survive (GATE-GRD-010).
 
-  Nothing ever executes `git`.
+  Nothing ever executes `git`. The guard's fd-relative file operations (`openat`/`unlinkat`/`renameat` with `O_NOFOLLOW`) and its watchers (inotify through `/proc/self/fd/N` on pinned handles; kqueue `EVFILT_VNODE` on directories and files) use `libc` directly.
 - **Testability.** The prompt overlay is behind the `Overlay` trait (open, write, read with timeout, close, nudge), so queueing, input-guard and timeout behavior are tested with a scripted fake.
 
 ## Decisions & Alternatives

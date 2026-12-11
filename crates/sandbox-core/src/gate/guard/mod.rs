@@ -1,0 +1,928 @@
+//! The project guard (GATE-GRD): git hooks, git config and run-on-open files.
+
+mod fsx;
+mod gitcfg;
+mod watch;
+
+use std::collections::HashMap;
+use std::ffi::{OsStr, OsString};
+use std::os::unix::ffi::OsStrExt;
+use std::path::{Component, Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard};
+use std::thread::JoinHandle;
+use std::time::{Duration, Instant};
+
+use serde_json::json;
+use sha2::{Digest, Sha256};
+
+use super::engine::Overlay;
+use super::ui::{self, Key, KeyDecoder};
+use crate::audit::{Event, EventType, events, time};
+use fsx::{Dir, Kind};
+
+/// Whether `key` (git's `section[.subsection].name` form) is dangerous (GATE-GRD-003).
+// @spec GATE-GRD-003
+pub fn is_dangerous_key(key: &str) -> bool {
+    let Some((sec, rest)) = key.split_once('.') else { return false };
+    let sec = sec.to_ascii_lowercase();
+    let (sub, name) = match rest.rsplit_once('.') {
+        Some((s, n)) => (Some(s), n.to_ascii_lowercase()),
+        None => (None, rest.to_ascii_lowercase()),
+    };
+    matches!(
+        (sec.as_str(), sub, name.as_str()),
+        ("core", None, "fsmonitor" | "hookspath" | "sshcommand" | "pager" | "editor" | "askpass" | "gitproxy" | "worktree")
+            | ("sequence", None, "editor")
+            | ("diff", None, "external")
+            | ("credential", None, "helper")
+            | ("gpg", None, "program")
+            | ("include", None, "path")
+            | ("extensions", None, "worktreeconfig")
+            | ("credential", Some(_), "helper")
+            | ("gpg", Some(_), "program")
+            | ("includeif", Some(_), "path")
+            | ("alias", _, _)
+            | ("filter", Some(_), _)
+            | ("diff", Some(_), "textconv" | "command")
+            | ("merge", Some(_), "driver")
+            | ("remote", Some(_), "uploadpack" | "receivepack")
+            | ("url", Some(_), "insteadof" | "pushinsteadof")
+    )
+}
+
+/// The guarded set resolved at session start (GATE-GRD-001/002).
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct GuardSet {
+    /// `None` when no repository exists or the git dir is outside the project.
+    pub gitdir: Option<PathBuf>,
+    pub hooks_dir: Option<PathBuf>,
+    pub config_files: Vec<PathBuf>,
+    pub review_files: Vec<PathBuf>,
+}
+
+/// Lexical normalization (no symlinks followed).
+fn normalize(p: &Path) -> PathBuf {
+    let mut out = PathBuf::new();
+    for c in p.components() {
+        match c {
+            Component::ParentDir => {
+                out.pop();
+            }
+            Component::CurDir => {}
+            o => out.push(o),
+        }
+    }
+    out
+}
+
+fn home() -> Option<PathBuf> {
+    std::env::var_os("HOME").map(PathBuf::from)
+}
+
+/// A config path value, relative to `base`.
+fn config_path(base: &Path, v: &str) -> PathBuf {
+    let v = gitcfg::unquote(v);
+    if let Some(rest) = v.strip_prefix("~/")
+        && let Some(h) = home()
+    {
+        return normalize(&h.join(rest));
+    }
+    normalize(&base.join(v))
+}
+
+fn config_values(path: &Path, want: impl Fn(&str) -> bool) -> Vec<String> {
+    let Ok(b) = std::fs::read(path) else { return vec![] };
+    gitcfg::entries(&gitcfg::parse(&b)).into_iter().filter(|(k, _)| want(&k.to_ascii_lowercase())).map(|(_, v)| v).collect()
+}
+
+/// `{project}/.git`'s git dir, when it lies inside the project.
+fn find_gitdir(project: &Path) -> Option<PathBuf> {
+    let dotgit = project.join(".git");
+    let md = std::fs::symlink_metadata(&dotgit).ok()?;
+    let gitdir = if md.is_dir() {
+        dotgit
+    } else if md.is_file() {
+        let text = std::fs::read_to_string(&dotgit).ok()?;
+        let target = text.lines().find_map(|l| l.strip_prefix("gitdir:"))?.trim();
+        normalize(&project.join(target))
+    } else {
+        return None;
+    };
+    gitdir.starts_with(project).then_some(gitdir)
+}
+
+const REVIEW_FILES: &[&str] = &[
+    ".vscode/tasks.json",
+    ".vscode/settings.json",
+    ".vscode/launch.json",
+    ".vscode/extensions.json",
+    ".idea/workspace.xml",
+    ".envrc",
+    "mise.toml",
+    ".mise.toml",
+    ".claude/settings.json",
+    ".claude/settings.local.json",
+    ".mcp.json",
+    ".cursor/mcp.json",
+];
+const REVIEW_DIRS: &[&str] = &[".devcontainer", ".mise", ".codex"];
+
+fn is_file(p: &Path) -> bool {
+    std::fs::symlink_metadata(p).is_ok_and(|m| m.is_file())
+}
+
+fn walk_files(dir: &Path, depth: usize, out: &mut Vec<PathBuf>) {
+    if depth > 16 {
+        return;
+    }
+    let Ok(rd) = std::fs::read_dir(dir) else { return };
+    for e in rd.flatten() {
+        let Ok(ft) = e.file_type() else { continue };
+        if ft.is_dir() {
+            walk_files(&e.path(), depth + 1, out);
+        } else if ft.is_file() {
+            out.push(e.path());
+        }
+    }
+}
+
+/// Files under `base` matching the glob segments.
+fn expand(base: &Path, segs: &[&str], out: &mut Vec<PathBuf>) {
+    let Some((seg, rest)) = segs.split_first() else {
+        if is_file(base) {
+            out.push(base.to_path_buf());
+        }
+        return;
+    };
+    if *seg == "**" {
+        let mut all = Vec::new();
+        walk_files(base, 0, &mut all);
+        let pat = rest.join("/");
+        for f in all {
+            if let Ok(rel) = f.strip_prefix(base)
+                && (pat.is_empty() || super::glob_match(&format!("**/{pat}"), &format!("/{}", rel.display())) || super::glob_match(&pat, &rel.display().to_string()))
+            {
+                out.push(f);
+            }
+        }
+        return;
+    }
+    if !seg.contains('*') {
+        expand(&base.join(seg), rest, out);
+        return;
+    }
+    let Ok(rd) = std::fs::read_dir(base) else { return };
+    for e in rd.flatten() {
+        let name = e.file_name();
+        if super::glob_match(seg, &name.to_string_lossy()) && e.file_type().is_ok_and(|t| !t.is_symlink()) {
+            expand(&e.path(), rest, out);
+        }
+    }
+}
+
+fn review_files(project: &Path, globs: &[String]) -> Vec<PathBuf> {
+    let mut out: Vec<PathBuf> = REVIEW_FILES.iter().map(|f| project.join(f)).filter(|p| is_file(p)).collect();
+    for d in REVIEW_DIRS {
+        walk_files(&project.join(d), 0, &mut out);
+    }
+    expand(project, &["*.code-workspace"], &mut out);
+    for g in globs {
+        let segs: Vec<&str> = g.trim_start_matches('/').split('/').filter(|s| !s.is_empty()).collect();
+        expand(project, &segs, &mut out);
+    }
+    out.sort();
+    out.dedup();
+    out
+}
+
+// @spec GATE-GRD-001, GATE-GRD-002
+pub fn resolve_set(project: &Path, review_globs: &[String]) -> GuardSet {
+    let mut set = GuardSet { review_files: review_files(project, review_globs), ..GuardSet::default() };
+    let Some(gitdir) = find_gitdir(project) else { return set };
+    let config = gitdir.join("config");
+    let hooks_path = config_values(&config, |k| k == "core.hookspath").pop().map(|v| config_path(project, &v)).filter(|p| p.starts_with(project));
+    set.hooks_dir = Some(hooks_path.unwrap_or_else(|| gitdir.join("hooks")));
+    let mut files = vec![config.clone(), gitdir.join("config.worktree")];
+    if let Ok(rd) = std::fs::read_dir(gitdir.join("worktrees")) {
+        let mut wts: Vec<PathBuf> = rd.flatten().filter(|e| e.file_type().is_ok_and(|t| t.is_dir())).map(|e| e.path().join("config.worktree")).collect();
+        wts.sort();
+        files.extend(wts);
+    }
+    // Includes inside the project, followed transitively.
+    let mut i = 0;
+    while i < files.len() && files.len() < 64 {
+        let f = files[i].clone();
+        let base = f.parent().unwrap_or(project).to_path_buf();
+        for v in config_values(&f, |k| k == "include.path" || (k.starts_with("includeif.") && k.ends_with(".path"))) {
+            let p = config_path(&base, &v);
+            if p.starts_with(project) && !files.contains(&p) {
+                files.push(p);
+            }
+        }
+        i += 1;
+    }
+    set.config_files = files;
+    set.gitdir = Some(gitdir);
+    set
+}
+
+/// Rewrite `current` with every dangerous key restored to its value in `snapshot`, keeping
+/// other changes and formatting. `None` when no dangerous key differs. Returns the new bytes
+/// and the reverted key names.
+pub fn revert_config(snapshot: &[u8], current: &[u8]) -> Option<(Vec<u8>, Vec<String>)> {
+    gitcfg::revert(snapshot, current, is_dangerous_key)
+}
+
+pub trait GuardHooks: Send + Sync {
+    fn audit(&self, ev: Event);
+    /// A warning notice for the CLI (CLI-OUT-002).
+    fn notice(&self, text: &str);
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WatchMode {
+    Native,
+    /// Behave as if no watch could be established (GATE-GRD-008).
+    Unavailable,
+}
+
+/// What the guard did this session.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Report {
+    /// Hook names quarantined.
+    pub quarantined: Vec<String>,
+    /// Config files and the keys reverted in each.
+    pub reverted: Vec<(PathBuf, Vec<String>)>,
+    pub review_changed: Vec<PathBuf>,
+}
+
+impl Report {
+    pub fn is_empty(&self) -> bool {
+        self.quarantined.is_empty() && self.reverted.is_empty() && self.review_changed.is_empty()
+    }
+}
+
+enum HookSnap {
+    File { bytes: Vec<u8>, mode: u32 },
+    Link(Vec<u8>),
+}
+
+struct Cfg {
+    dir: Dir,
+    name: OsString,
+    path: PathBuf,
+    snap: Vec<u8>,
+    /// Guarded against an empty baseline after a gitdir change (GATE-GRD-011).
+    fresh: bool,
+}
+
+/// The `{project}/.git` entry's identity.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Ptr {
+    Missing,
+    Dir(u64, u64),
+    File(Vec<u8>),
+    Other,
+}
+
+struct Quarantined {
+    name: OsString,
+    qpath: PathBuf,
+    link: bool,
+    mode: u32,
+}
+
+struct St {
+    project: Dir,
+    project_path: PathBuf,
+    /// `<state dir>/guard/<session>/`.
+    gdir: PathBuf,
+    globs: Vec<String>,
+    ptr: Ptr,
+    hooks: Option<(Dir, PathBuf)>,
+    hook_snap: HashMap<OsString, HookSnap>,
+    configs: Vec<Cfg>,
+    review_snap: HashMap<PathBuf, Option<Vec<u8>>>,
+    report: Report,
+    quarantined: Vec<Quarantined>,
+    /// Agent versions of reverted config files, by path.
+    agent_configs: HashMap<PathBuf, Vec<u8>>,
+    qn: usize,
+    noticed: bool,
+}
+
+fn now() -> u64 {
+    time::now_ns()
+}
+
+fn ptr_of(project: &Dir) -> Ptr {
+    match project.lstat(OsStr::new(".git")) {
+        Ok(None) => Ptr::Missing,
+        Ok(Some((Kind::Dir, dev, ino))) => Ptr::Dir(dev, ino),
+        Ok(Some((Kind::File { .. }, _, _))) => Ptr::File(project.read(OsStr::new(".git")).ok().flatten().unwrap_or_default()),
+        _ => Ptr::Other,
+    }
+}
+
+fn write_private(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
+    use std::io::Write;
+    use std::os::unix::fs::OpenOptionsExt;
+    let mut f = std::fs::OpenOptions::new().write(true).create(true).truncate(true).mode(0o600).custom_flags(libc::O_NOFOLLOW).open(path)?;
+    f.write_all(bytes)
+}
+
+/// The parent directory handle and final name of `path` inside `project`.
+fn open_parent(project: &Dir, project_path: &Path, path: &Path) -> Option<(Dir, OsString)> {
+    let rel = path.strip_prefix(project_path).ok()?;
+    let name = rel.file_name()?.to_os_string();
+    let dir = project.walk(rel.parent().unwrap_or(Path::new(""))).ok()?;
+    Some((dir, name))
+}
+
+impl St {
+    /// Resolve and pin the git side; snapshot it, or take an empty baseline.
+    fn load_git(&mut self, empty: bool) {
+        let set = resolve_set(&self.project_path, &[]);
+        self.hooks = None;
+        self.hook_snap.clear();
+        self.configs.clear();
+        if let Some(h) = &set.hooks_dir
+            && let Some((parent, name)) = open_parent(&self.project, &self.project_path, h)
+            && let Ok(d) = parent.sub(&name)
+        {
+            if !empty {
+                let snapdir = self.gdir.join("snapshot/hooks");
+                let _ = std::fs::create_dir_all(&snapdir);
+                for n in d.entries().unwrap_or_default() {
+                    let snap = match d.lstat(&n) {
+                        Ok(Some((Kind::File { mode }, _, _))) => d.read(&n).ok().flatten().map(|bytes| HookSnap::File { bytes, mode }),
+                        Ok(Some((Kind::Link, _, _))) => d.readlink(&n).ok().map(HookSnap::Link),
+                        _ => None,
+                    };
+                    if let Some(s) = snap {
+                        let bytes = match &s {
+                            HookSnap::File { bytes, .. } | HookSnap::Link(bytes) => bytes,
+                        };
+                        let _ = write_private(&snapdir.join(&n), bytes);
+                        self.hook_snap.insert(n, s);
+                    }
+                }
+            }
+            self.hooks = Some((d, h.clone()));
+        }
+        let snapdir = self.gdir.join("snapshot/config");
+        let _ = std::fs::create_dir_all(&snapdir);
+        for (i, path) in set.config_files.iter().enumerate() {
+            let Some((dir, name)) = open_parent(&self.project, &self.project_path, path) else { continue };
+            let snap = if empty { vec![] } else { dir.read(&name).ok().flatten().unwrap_or_default() };
+            let _ = write_private(&snapdir.join(format!("{i}")), &snap);
+            self.configs.push(Cfg { dir, name, path: path.clone(), snap, fresh: empty });
+        }
+    }
+
+    fn read_rel(&self, path: &Path) -> Option<Vec<u8>> {
+        let (d, n) = open_parent(&self.project, &self.project_path, path)?;
+        d.read(&n).ok().flatten()
+    }
+
+    /// `mode` is `None` for a symlink (`content` is then its link text).
+    fn quarantine(&mut self, hooks: &Dir, hooks_path: &Path, name: &OsStr, content: &[u8], mode: Option<u32>, audit: &dyn GuardHooks) {
+        let (link, mode) = (mode.is_none(), mode.unwrap_or(0o755));
+        self.qn += 1;
+        let qdir = self.gdir.join("quarantine");
+        let qpath = qdir.join(format!("{:04}-{}", self.qn, name.to_string_lossy()));
+        let _ = write_private(&qpath, content);
+        let _ = hooks.unlink(name);
+        let n = name.to_string_lossy().into_owned();
+        if !self.report.quarantined.contains(&n) {
+            self.report.quarantined.push(n);
+        }
+        audit.audit(events::guard_quarantine(now(), hooks_path.join(name).as_os_str().as_bytes(), content, qpath.as_os_str().as_bytes()));
+        self.quarantined.push(Quarantined { name: name.to_os_string(), qpath, link, mode });
+    }
+
+    // @spec GATE-GRD-009
+    fn scan_hooks(&mut self, audit: &dyn GuardHooks) {
+        let Some((d, hp)) = self.hooks.take() else { return };
+        for n in d.entries().unwrap_or_default() {
+            let snap = self.hook_snap.get(&n);
+            match d.lstat(&n) {
+                Ok(Some((Kind::Link, _, _))) => {
+                    let Ok(text) = d.readlink(&n) else { continue };
+                    if matches!(snap, Some(HookSnap::Link(t)) if *t == text) {
+                        continue;
+                    }
+                    self.quarantine(&d, &hp, &n, &text, None, audit);
+                }
+                Ok(Some((Kind::File { mode }, _, _))) => {
+                    let Ok(Some(bytes)) = d.read(&n) else { continue };
+                    if matches!(snap, Some(HookSnap::File { bytes: b, mode: m }) if *b == bytes && *m == mode) {
+                        continue;
+                    }
+                    self.quarantine(&d, &hp, &n, &bytes, Some(mode), audit);
+                }
+                _ => continue,
+            }
+            match self.hook_snap.get(&n) {
+                Some(HookSnap::File { bytes, mode }) => {
+                    let _ = d.write_atomic(&n, bytes, *mode);
+                }
+                Some(HookSnap::Link(t)) => {
+                    let _ = d.symlink(t, &n);
+                }
+                None => {}
+            }
+        }
+        self.hooks = Some((d, hp));
+    }
+
+    // @spec GATE-GRD-010
+    fn scan_configs(&mut self, audit: &dyn GuardHooks) {
+        for i in 0..self.configs.len() {
+            let c = &self.configs[i];
+            let (cur, was_link) = match c.dir.lstat(&c.name) {
+                Ok(Some((Kind::Link, _, _))) => (vec![], true),
+                _ => (c.dir.read(&c.name).ok().flatten().unwrap_or_default(), false),
+            };
+            let (new, keys) = if was_link {
+                // Never follow a planted symlink: put the snapshot back in its place.
+                let _ = c.dir.unlink(&c.name);
+                (c.snap.clone(), vec!["(symlink)".to_string()])
+            } else {
+                match revert_config(&c.snap, &cur) {
+                    Some(r) => r,
+                    None => continue,
+                }
+            };
+            let mode = c.dir.file_mode(&c.name).unwrap_or(0o644);
+            // git's lock, waited for up to 1 s, then bypassed.
+            let mut lock = c.name.clone();
+            lock.push(".lock");
+            let t0 = Instant::now();
+            let held = loop {
+                match c.dir.create_excl(&lock, mode) {
+                    Ok(f) => break Some(f),
+                    Err(_) if t0.elapsed() < Duration::from_secs(1) => std::thread::sleep(Duration::from_millis(20)),
+                    Err(_) => break None,
+                }
+            };
+            let wrote = match held {
+                Some(mut f) => {
+                    use std::io::Write;
+                    let ok = f.write_all(&new).and_then(|_| f.sync_all()).is_ok();
+                    drop(f);
+                    if ok {
+                        c.dir.rename(&lock, &c.name).is_ok()
+                    } else {
+                        let _ = c.dir.unlink(&lock);
+                        false
+                    }
+                }
+                None => c.dir.write_atomic(&c.name, &new, mode).is_ok(),
+            };
+            if !wrote {
+                continue;
+            }
+            let reason = if c.fresh { "gitdir_changed" } else { "dangerous_key" };
+            let pairs: Vec<(&str, &str)> = keys.iter().map(|k| (k.as_str(), "")).collect();
+            audit.audit(events::guard_revert(now(), c.path.as_os_str().as_bytes(), &pairs, reason));
+            let path = c.path.clone();
+            self.agent_configs.insert(path.clone(), cur);
+            match self.report.reverted.iter_mut().find(|(p, _)| *p == path) {
+                Some((_, ks)) => {
+                    for k in keys {
+                        if !ks.contains(&k) {
+                            ks.push(k);
+                        }
+                    }
+                }
+                None => self.report.reverted.push((path, keys)),
+            }
+        }
+    }
+
+    // @spec GATE-GRD-011
+    fn rescan(&mut self, audit: &dyn GuardHooks) {
+        let p = ptr_of(&self.project);
+        if p != self.ptr {
+            self.ptr = p;
+            self.load_git(true);
+        }
+        self.scan_hooks(audit);
+        self.scan_configs(audit);
+    }
+
+    fn targets(&self) -> watch::Targets {
+        let mut dirs = vec![self.project.fd()];
+        let mut files = Vec::new();
+        if let Some((d, _)) = &self.hooks {
+            dirs.push(d.fd());
+            for n in d.entries().unwrap_or_default() {
+                files.push((d.fd(), n));
+            }
+        }
+        for c in &self.configs {
+            if !dirs.contains(&c.dir.fd()) {
+                dirs.push(c.dir.fd());
+            }
+            files.push((c.dir.fd(), c.name.clone()));
+        }
+        watch::Targets { dirs, files }
+    }
+}
+
+pub struct Guard {
+    st: Arc<Mutex<St>>,
+    hooks: Arc<dyn GuardHooks>,
+    session: String,
+    stop: Arc<AtomicBool>,
+    thread: Mutex<Option<JoinHandle<()>>>,
+    degraded: AtomicBool,
+}
+
+const WATCH_NOTICE: &str = "airlock: project guard: file watching is unavailable; checking guarded files every second instead";
+
+fn lock(st: &Mutex<St>) -> MutexGuard<'_, St> {
+    st.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+fn watcher(st: Arc<Mutex<St>>, hooks: Arc<dyn GuardHooks>, stop: Arc<AtomicBool>, mode: WatchMode) {
+    while !stop.load(Ordering::SeqCst) {
+        let armed = if mode == WatchMode::Native {
+            let s = lock(&st);
+            watch::Watch::arm(&s.targets()).ok()
+        } else {
+            None
+        };
+        lock(&st).rescan(hooks.as_ref());
+        match armed {
+            Some(w) => {
+                while !stop.load(Ordering::SeqCst) && !w.wait(Duration::from_millis(200)) {}
+            }
+            None => {
+                {
+                    let mut s = lock(&st);
+                    if !s.noticed {
+                        s.noticed = true;
+                        hooks.notice(WATCH_NOTICE);
+                    }
+                }
+                for _ in 0..10 {
+                    if stop.load(Ordering::SeqCst) {
+                        return;
+                    }
+                    std::thread::sleep(Duration::from_millis(100));
+                }
+            }
+        }
+    }
+}
+
+/// What a review-category file can execute, for the review overlay's warning line.
+fn executes(rel: &str) -> &'static str {
+    match rel {
+        ".mcp.json" | ".cursor/mcp.json" => "MCP server command",
+        ".vscode/tasks.json" => "VS Code task",
+        ".vscode/launch.json" => "VS Code launch configuration",
+        ".vscode/settings.json" | ".vscode/extensions.json" => "VS Code settings that can run commands",
+        ".envrc" => "shell code run by direnv",
+        "mise.toml" | ".mise.toml" => "mise tasks and hooks",
+        ".claude/settings.json" | ".claude/settings.local.json" => "agent hooks and permissions",
+        ".idea/workspace.xml" => "IDE run configuration",
+        r if r.starts_with(".devcontainer/") => "dev container commands",
+        r if r.starts_with(".mise/") => "mise tasks and hooks",
+        r if r.starts_with(".codex/") => "agent configuration (MCP servers, commands)",
+        r if r.ends_with(".code-workspace") => "VS Code workspace tasks",
+        _ => "configuration that may run code",
+    }
+}
+
+fn line_diff(old: &[u8], new: &[u8]) -> Vec<String> {
+    let o = String::from_utf8_lossy(old);
+    let n = String::from_utf8_lossy(new);
+    let ol: Vec<&str> = o.lines().collect();
+    let nl: Vec<&str> = n.lines().collect();
+    let mut out: Vec<String> = ol.iter().filter(|l| !nl.contains(l)).map(|l| format!("- {}", ui::sanitize(l, ui::PATH_CAP))).collect();
+    out.extend(nl.iter().filter(|l| !ol.contains(l)).map(|l| format!("+ {}", ui::sanitize(l, ui::PATH_CAP))));
+    out.truncate(10);
+    out
+}
+
+enum ItemKind {
+    Hook(usize),
+    Config(PathBuf),
+    Review(PathBuf),
+}
+
+const REVIEW_GUARD: Duration = Duration::from_millis(400);
+const REVIEW_TIMEOUT: Duration = Duration::from_secs(120);
+
+impl Guard {
+    /// Snapshot the guarded set into `<state dir>/guard/<session>/` and start watching.
+    // @spec GATE-GRD-004, GATE-GRD-005, GATE-GRD-006, GATE-GRD-008, GATE-GRD-009, GATE-GRD-010, GATE-GRD-011, GATE-GRD-016
+    pub fn start(project: &Path, state_dir: &Path, session: &str, review_globs: &[String], mode: WatchMode, hooks: Arc<dyn GuardHooks>) -> std::io::Result<Guard> {
+        use std::os::unix::fs::DirBuilderExt;
+        let gdir = state_dir.join("guard").join(session);
+        std::fs::DirBuilder::new().recursive(true).mode(0o700).create(gdir.join("quarantine"))?;
+        let pdir = Dir::open(project)?;
+        let ptr = ptr_of(&pdir);
+        let mut st = St {
+            project: pdir,
+            project_path: project.to_path_buf(),
+            gdir: gdir.clone(),
+            globs: review_globs.to_vec(),
+            ptr,
+            hooks: None,
+            hook_snap: HashMap::new(),
+            configs: vec![],
+            review_snap: HashMap::new(),
+            report: Report::default(),
+            quarantined: vec![],
+            agent_configs: HashMap::new(),
+            qn: 0,
+            noticed: false,
+        };
+        st.load_git(false);
+        let mut manifest = serde_json::Map::new();
+        for f in review_files(project, review_globs) {
+            let bytes = st.read_rel(&f);
+            manifest.insert(f.display().to_string(), json!(bytes.as_ref().map(|b| hex::encode(Sha256::digest(b)))));
+            st.review_snap.insert(f, bytes);
+        }
+        let _ = write_private(&gdir.join("snapshot-review.json"), serde_json::Value::Object(manifest).to_string().as_bytes());
+        if mode == WatchMode::Unavailable {
+            st.noticed = true;
+            hooks.notice(WATCH_NOTICE);
+        }
+        let st = Arc::new(Mutex::new(st));
+        let stop = Arc::new(AtomicBool::new(false));
+        let t = {
+            let (st, hooks, stop) = (st.clone(), hooks.clone(), stop.clone());
+            std::thread::Builder::new().name("airlock-guard".into()).spawn(move || watcher(st, hooks, stop, mode))?
+        };
+        Ok(Guard { st, hooks, session: session.to_string(), stop, thread: Mutex::new(Some(t)), degraded: AtomicBool::new(false) })
+    }
+    /// Compare every guarded file with its snapshot (watch overflow or error).
+    // @spec GATE-GRD-007
+    pub fn rescan(&self) {
+        lock(&self.st).rescan(self.hooks.as_ref());
+    }
+    fn halt(&self) {
+        self.stop.store(true, Ordering::SeqCst);
+        if let Some(t) = self.thread.lock().unwrap_or_else(|e| e.into_inner()).take() {
+            let _ = t.join();
+        }
+    }
+    /// The final sweep at shutdown (GATE-GRD-012).
+    // @spec GATE-GRD-012
+    pub fn final_sweep(&self) -> Report {
+        self.halt();
+        let mut st = lock(&self.st);
+        st.rescan(self.hooks.as_ref());
+        let mut files: Vec<PathBuf> = st.review_snap.keys().cloned().collect();
+        files.extend(review_files(&st.project_path, &st.globs));
+        files.sort();
+        files.dedup();
+        for f in files {
+            let now = st.read_rel(&f);
+            let then = st.review_snap.get(&f).cloned().flatten();
+            if now != then && !st.report.review_changed.contains(&f) {
+                st.report.review_changed.push(f);
+            }
+        }
+        st.report.clone()
+    }
+    /// The session became degraded: the guard keeps quarantining and reverting (GATE-GRD-016).
+    pub fn set_degraded(&self) {
+        self.degraded.store(true, Ordering::SeqCst);
+    }
+    /// Whether the guard fell back to polling (recorded in `sandbox.applied`, GATE-GRD-008).
+    pub fn polling(&self) -> bool {
+        lock(&self.st).noticed
+    }
+    pub fn report(&self) -> Report {
+        lock(&self.st).report.clone()
+    }
+
+    fn items(&self, st: &St) -> Vec<ItemKind> {
+        let mut out = Vec::new();
+        // The latest quarantined version of each hook.
+        let mut seen: Vec<&OsStr> = Vec::new();
+        for (i, q) in st.quarantined.iter().enumerate().rev() {
+            if !seen.contains(&q.name.as_os_str()) {
+                seen.push(&q.name);
+                out.push(ItemKind::Hook(i));
+            }
+        }
+        out.reverse();
+        out.extend(st.report.reverted.iter().map(|(p, _)| ItemKind::Config(p.clone())));
+        out.extend(st.report.review_changed.iter().map(|p| ItemKind::Review(p.clone())));
+        out
+    }
+
+    fn review_event(&self, item: &str, kind: &str, outcome: &str) {
+        let data = json!({"item": item, "kind": kind, "outcome": outcome, "session": self.session});
+        let serde_json::Value::Object(data) = data else { unreachable!() };
+        self.hooks.audit(Event { ev_ns: now(), ty: EventType::GuardReview, data });
+    }
+
+    /// The session-end review overlay (GATE-GRD-014).
+    // @spec GATE-GRD-014
+    pub fn review_interactive(&self, overlay: &dyn Overlay) {
+        self.halt();
+        let mut st = lock(&self.st);
+        let items = self.items(&st);
+        if items.is_empty() {
+            return;
+        }
+        let total = items.len();
+        for (n, item) in items.into_iter().enumerate() {
+            let rel = |p: &Path| p.strip_prefix(&st.project_path).unwrap_or(p).display().to_string();
+            let (label, kind, mut body, blocked, key) = match &item {
+                ItemKind::Hook(i) => {
+                    let q = &st.quarantined[*i];
+                    let content = std::fs::read(&q.qpath).unwrap_or_default();
+                    let name = q.name.to_string_lossy().into_owned();
+                    let mut b = vec![format!("quarantined git hook: {}", ui::sanitize(&name, ui::PATH_CAP))];
+                    b.extend(line_diff(b"", &content));
+                    (name, "hook", b, true, 'r')
+                }
+                ItemKind::Config(p) => {
+                    let keys = st.report.reverted.iter().find(|(x, _)| x == p).map(|(_, k)| k.join(", ")).unwrap_or_default();
+                    let r = rel(p);
+                    (r.clone(), "config", vec![format!("reverted git config keys in {}: {}", ui::sanitize(&r, ui::PATH_CAP), ui::sanitize(&keys, ui::REASON_CAP))], true, 'r')
+                }
+                ItemKind::Review(p) => {
+                    let r = rel(p);
+                    let old = st.review_snap.get(p).cloned().flatten().unwrap_or_default();
+                    let new = st.read_rel(p).unwrap_or_default();
+                    let mut b = vec![format!("changed: {} (can run: {})", ui::sanitize(&r, ui::PATH_CAP), executes(&r))];
+                    b.extend(line_diff(&old, &new));
+                    (r, "review", b, false, 'v')
+                }
+            };
+            body.insert(0, format!("project guard review, item {} of {total}", n + 1));
+            body.push(String::new());
+            let choice = if blocked {
+                "kept blocked by default — [r] restore the agent's version   [Enter] keep blocked".to_string()
+            } else {
+                "kept by default — [v] revert to the session-start version   [Enter] keep".to_string()
+            };
+            let confirm = if blocked { "press Enter to restore the agent's version, any other key to go back" } else { "press Enter to revert, any other key to go back" };
+            let draw = |extra: &str| {
+                let mut b = body.clone();
+                b.push(extra.to_string());
+                ui::frame("guard", &b)
+            };
+            let mut lines = draw(&choice);
+            overlay.open();
+            let mut bytes = ui::preamble();
+            bytes.extend(ui::draw(&lines));
+            overlay.write(&bytes);
+            let drawn = Instant::now();
+            let mut dec = KeyDecoder::default();
+            let mut confirming = false;
+            let act = 'item: loop {
+                if drawn.elapsed() >= REVIEW_TIMEOUT {
+                    break false;
+                }
+                let Some(input) = overlay.read(Duration::from_millis(50)) else { continue };
+                if drawn.elapsed() < REVIEW_GUARD {
+                    continue;
+                }
+                for k in dec.feed(&input) {
+                    if confirming {
+                        if k == Key::Enter {
+                            break 'item true;
+                        }
+                        confirming = false;
+                        lines = draw(&choice);
+                        overlay.write(&ui::draw(&lines));
+                    } else if k == Key::Char(key) {
+                        confirming = true;
+                        lines = draw(confirm);
+                        overlay.write(&ui::draw(&lines));
+                    } else if matches!(k, Key::Enter | Key::Esc | Key::Char('d') | Key::CtrlC | Key::CtrlD) {
+                        break 'item false;
+                    }
+                }
+            };
+            overlay.write(&ui::clear(lines.len()));
+            overlay.close();
+            let outcome = match (&item, act) {
+                (ItemKind::Hook(i), true) => {
+                    let q = &st.quarantined[*i];
+                    let content = std::fs::read(&q.qpath).unwrap_or_default();
+                    if let Some((d, hp)) = &st.hooks {
+                        let _ = d.unlink(&q.name);
+                        let _ = if q.link { d.symlink(&content, &q.name) } else { d.write_atomic(&q.name, &content, q.mode) };
+                        let data = json!({"path": crate::audit::bytes_value(hp.join(&q.name).as_os_str().as_bytes()), "kind": "hook"});
+                        let serde_json::Value::Object(data) = data else { unreachable!() };
+                        self.hooks.audit(Event { ev_ns: now(), ty: EventType::GuardRestored, data });
+                    }
+                    "restored"
+                }
+                (ItemKind::Config(p), true) => {
+                    if let Some(agent) = st.agent_configs.get(p).cloned()
+                        && let Some(c) = st.configs.iter().find(|c| c.path == *p)
+                    {
+                        let mode = c.dir.file_mode(&c.name).unwrap_or(0o644);
+                        let _ = c.dir.write_atomic(&c.name, &agent, mode);
+                        let data = json!({"path": crate::audit::bytes_value(p.as_os_str().as_bytes()), "kind": "config"});
+                        let serde_json::Value::Object(data) = data else { unreachable!() };
+                        self.hooks.audit(Event { ev_ns: now(), ty: EventType::GuardRestored, data });
+                    }
+                    "restored"
+                }
+                (ItemKind::Review(p), true) => {
+                    if let Some((d, name)) = open_parent(&st.project, &st.project_path, p) {
+                        match st.review_snap.get(p).cloned().flatten() {
+                            Some(b) => {
+                                let mode = d.file_mode(&name).unwrap_or(0o644);
+                                let _ = d.write_atomic(&name, &b, mode);
+                            }
+                            None => {
+                                let _ = d.unlink(&name);
+                            }
+                        }
+                    }
+                    "reverted"
+                }
+                (ItemKind::Review(_), false) => "kept",
+                (_, false) => "kept_blocked",
+            };
+            self.review_event(&label, kind, outcome);
+        }
+        overlay.nudge();
+        st.report = Report { review_changed: vec![], ..st.report.clone() };
+    }
+    /// The non-interactive summary line(s) for stderr (GATE-GRD-015).
+    // @spec GATE-GRD-015
+    pub fn review_noninteractive(&self) -> String {
+        let st = lock(&self.st);
+        let r = &st.report;
+        if r.is_empty() {
+            return String::new();
+        }
+        for item in self.items(&st) {
+            let (label, kind) = match item {
+                ItemKind::Hook(i) => (st.quarantined[i].name.to_string_lossy().into_owned(), "hook"),
+                ItemKind::Config(p) => (p.display().to_string(), "config"),
+                ItemKind::Review(p) => (p.display().to_string(), "review"),
+            };
+            self.review_event(&label, kind, "deferred_noninteractive");
+        }
+        let keys: usize = r.reverted.iter().map(|(_, k)| k.len()).sum();
+        format!(
+            "airlock: project guard: {} hook(s) quarantined, {keys} git config key(s) reverted, {} review file(s) changed; blocked items stay blocked. Review with: airlock guard review {}\n",
+            r.quarantined.len(),
+            r.review_changed.len(),
+            self.session
+        )
+    }
+    pub fn stop(self) {
+        self.halt();
+    }
+}
+
+impl Drop for Guard {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::SeqCst);
+    }
+}
+
+/// Quarantine items left by sessions without a seal: (session, count) (GATE-GRD-013).
+// @spec GATE-GRD-013
+pub fn leftovers(state_dir: &Path, sessions_dir: &Path) -> Vec<(String, usize)> {
+    let sealed: Vec<String> = crate::audit::store::read_index(sessions_dir)
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|e| e.status == crate::audit::writer::SealStatus::Sealed)
+        .map(|e| e.session_id)
+        .collect();
+    let Ok(rd) = std::fs::read_dir(state_dir.join("guard")) else { return vec![] };
+    let mut out: Vec<(String, usize)> = rd
+        .flatten()
+        .filter_map(|e| {
+            let name = e.file_name().into_string().ok()?;
+            if sealed.contains(&name) {
+                return None;
+            }
+            let n = std::fs::read_dir(e.path().join("quarantine")).ok()?.count();
+            (n > 0).then_some((name, n))
+        })
+        .collect();
+    out.sort();
+    out
+}
+
+/// The startup message for leftovers.
+pub fn leftovers_message(items: &[(String, usize)]) -> Option<String> {
+    if items.is_empty() {
+        return None;
+    }
+    let total: usize = items.iter().map(|(_, n)| n).sum();
+    let cmds: Vec<String> = items.iter().map(|(s, _)| format!("airlock guard review {s}")).collect();
+    Some(format!("airlock: {total} quarantined item(s) from sessions that ended without a seal; review with: {}", cmds.join("; ")))
+}

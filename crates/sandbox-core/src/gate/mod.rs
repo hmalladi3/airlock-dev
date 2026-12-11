@@ -9,7 +9,7 @@ pub mod push;
 pub mod ui;
 
 use crate::http::Request;
-use crate::policy::{DomainPattern, LayerKind, ResolvedPolicy};
+use crate::policy::{DomainPattern, GateEntry, LayerKind, Provenance, ResolvedPolicy, Rule};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Action {
@@ -63,11 +63,11 @@ pub struct GateRule {
 impl GateRule {
     /// Whether the rule needs request inspection (GATE-RULE-002).
     pub fn inspects(&self) -> bool {
-        todo!()
+        self.matches.iter().any(|m| !m.methods.is_empty() || m.path.is_some() || m.graphql.is_some() || m.git_push.is_some())
     }
     /// Whether the rule needs a body prefix (GATE-BUF-001).
     pub fn needs_body(&self) -> bool {
-        todo!()
+        self.matches.iter().any(|m| m.graphql.is_some() || m.git_push.is_some())
     }
 }
 
@@ -77,49 +77,262 @@ pub struct GateError {
     pub message: String,
 }
 
+/// The layer a provenance record came from.
+pub fn layer_of(prov: &Provenance) -> LayerKind {
+    match prov.provider.as_str() {
+        "builtin" if prov.source.starts_with("builtin:preset") => LayerKind::Preset,
+        "builtin" => LayerKind::Builtin,
+        "managed" => LayerKind::Managed,
+        "project-file" => LayerKind::Project,
+        _ => LayerKind::User,
+    }
+}
+
+fn gate_err(id: &str, why: String) -> GateError {
+    GateError { spec: "GATE-RULE-001", message: format!("[[gate]] {id:?}: {why}") }
+}
+
+fn entry_str<'a>(t: &'a toml::Table, key: &str, id: &str) -> Result<Option<&'a str>, GateError> {
+    match t.get(key) {
+        None => Ok(None),
+        Some(toml::Value::String(s)) => Ok(Some(s)),
+        Some(_) => Err(gate_err(id, format!("`{key}` must be a string"))),
+    }
+}
+
+fn parse_entry(e: &Rule<GateEntry>) -> Result<GateRule, GateError> {
+    let g = &e.value;
+    let id = g.id.as_str();
+    if g.match_host.is_empty() {
+        return Err(gate_err(id, "`match.host` is required".into()));
+    }
+    let empty = toml::Table::new();
+    let m = match g.extra.get("match") {
+        Some(toml::Value::Table(t)) => t,
+        Some(_) => return Err(gate_err(id, "`match` must be a table".into())),
+        None => &empty,
+    };
+    let methods = match m.get("methods") {
+        None => vec![],
+        Some(toml::Value::Array(a)) => a
+            .iter()
+            .map(|v| v.as_str().map(|s| s.to_ascii_uppercase()).ok_or_else(|| gate_err(id, "`methods` must be a list of strings".into())))
+            .collect::<Result<_, _>>()?,
+        Some(_) => return Err(gate_err(id, "`methods` must be a list of strings".into())),
+    };
+    let path = entry_str(m, "path", id)?.map(str::to_string);
+    if path.as_deref().is_some_and(|p| !p.starts_with('/')) {
+        return Err(gate_err(id, "`path` must start with `/`".into()));
+    }
+    let graphql = match entry_str(m, "graphql", id)? {
+        None => None,
+        Some("mutation") => Some(GraphqlOp::Mutation),
+        Some("query") => Some(GraphqlOp::Query),
+        Some(o) => return Err(gate_err(id, format!("`graphql` must be \"mutation\" or \"query\", not {o:?}"))),
+    };
+    let git_push = match entry_str(m, "git_push", id)? {
+        None => None,
+        Some("delete") => Some(PushKind::Delete),
+        Some("protected_ref") => Some(PushKind::ProtectedRef),
+        Some("non_fast_forward") => Some(PushKind::NonFastForward),
+        Some(o) => return Err(gate_err(id, format!("`git_push` must be \"delete\", \"protected_ref\" or \"non_fast_forward\", not {o:?}"))),
+    };
+    let class = match entry_str(&g.extra, "class", id)? {
+        Some("read") => Class::Read,
+        Some("write") => Class::Write,
+        Some("destructive") => Class::Destructive,
+        o => return Err(gate_err(id, format!("`class` must be \"read\", \"write\" or \"destructive\", not {o:?}"))),
+    };
+    let action = match entry_str(&g.extra, "action", id)? {
+        Some("allow") => Action::Allow,
+        Some("prompt") => Action::Prompt,
+        Some("deny") => Action::Deny,
+        o => return Err(gate_err(id, format!("`action` must be \"allow\", \"prompt\" or \"deny\", not {o:?}"))),
+    };
+    let reason = entry_str(&g.extra, "reason", id)?.unwrap_or("").to_string();
+    Ok(GateRule {
+        id: id.to_string(),
+        matches: vec![Match { hosts: g.match_host.clone(), methods, path, graphql, git_push }],
+        class,
+        action,
+        reason,
+        layer: layer_of(&e.prov),
+    })
+}
+
 /// The resolved `[[gate]]` entries followed by the built-in rules.
 // @spec GATE-RULE-001
 pub fn rules(policy: &ResolvedPolicy) -> Result<Vec<GateRule>, GateError> {
-    let _ = policy;
-    todo!()
+    let mut out: Vec<GateRule> = policy.gates.iter().map(parse_entry).collect::<Result<_, _>>()?;
+    out.extend(builtin_rules(&git_hosts(policy)));
+    Ok(out)
+}
+
+fn exact(host: &str) -> DomainPattern {
+    DomainPattern { host: host.into(), wildcard: false, port: None }
+}
+
+fn m(hosts: &[&str], methods: &[&str], path: Option<&str>) -> Match {
+    Match { hosts: hosts.iter().map(|h| exact(h)).collect(), methods: methods.iter().map(|s| s.to_string()).collect(), path: path.map(str::to_string), graphql: None, git_push: None }
+}
+
+fn builtin(id: &str, class: Class, reason: &str, matches: Vec<Match>) -> GateRule {
+    GateRule { id: id.into(), matches, class, action: Action::Prompt, reason: reason.into(), layer: LayerKind::Builtin }
 }
 
 /// The built-in rules (GATE-BI-001), with the effective git hosts and protected refs.
 // @spec GATE-BI-001, GATE-BI-002, GATE-BI-003
 pub fn builtin_rules(git_hosts: &[DomainPattern]) -> Vec<GateRule> {
-    let _ = git_hosts;
-    todo!()
+    use Class::*;
+    const GH: &[&str] = &["api.github.com"];
+    let paths = |method: &str, ps: &[&str]| -> Vec<Match> { ps.iter().map(|p| m(GH, &[method], Some(p))).collect() };
+    let push = |kind: PushKind| Match { hosts: git_hosts.to_vec(), methods: vec![], path: None, graphql: None, git_push: Some(kind) };
+    let mut access = paths("POST", &["/repos/*/*/keys", "/user/keys", "/user/gpg_keys", "/user/ssh_signing_keys", "/repos/*/*/hooks", "/orgs/*/hooks"]);
+    access.extend(paths("PUT", &["/repos/*/*/collaborators/*", "/orgs/*/memberships/*"]));
+    vec![
+        builtin("github-rest-delete", Destructive, "Deleting GitHub resources", vec![m(GH, &["DELETE"], None)]),
+        builtin(
+            "github-graphql-mutation",
+            Write,
+            "GitHub GraphQL mutation",
+            vec![Match { graphql: Some(GraphqlOp::Mutation), ..m(GH, &[], Some("/graphql")) }],
+        ),
+        builtin("github-gists", Write, "Creating or editing a gist", vec![m(GH, &["POST"], Some("/gists")), m(GH, &["POST", "PATCH"], Some("/gists/**"))]),
+        builtin("github-repo-create", Write, "Creating a repository", paths("POST", &["/user/repos", "/orgs/*/repos", "/repos/*/*/forks", "/repos/*/*/generate"])),
+        builtin(
+            "github-repo-settings",
+            Destructive,
+            "Changing repository settings (visibility, name, archive, transfer)",
+            vec![m(GH, &["PATCH"], Some("/repos/*/*")), m(GH, &["POST"], Some("/repos/*/*/transfer"))],
+        ),
+        builtin("github-access", Destructive, "Granting access (collaborators, keys, webhooks, memberships)", access),
+        builtin(
+            "github-actions-secrets",
+            Destructive,
+            "Writing an Actions secret",
+            paths("PUT", &["/repos/*/*/actions/secrets/*", "/orgs/*/actions/secrets/*", "/repos/*/*/environments/*/secrets/*"]),
+        ),
+        builtin(
+            "package-publish",
+            Write,
+            "Publishing a package",
+            vec![m(&["registry.npmjs.org"], &["PUT"], Some("/**")), m(&["upload.pypi.org"], &["POST"], Some("/legacy/**")), m(&["crates.io"], &["PUT"], Some("/api/v1/crates/new"))],
+        ),
+        builtin("git-push-delete", Destructive, "Deleting a branch or tag", vec![push(PushKind::Delete)]),
+        builtin("git-push-protected", Destructive, "Pushing to a protected branch", vec![push(PushKind::ProtectedRef)]),
+        builtin("git-push-force", Destructive, "Force-pushing (history rewrite)", vec![push(PushKind::NonFastForward)]),
+        builtin(
+            "chat-webhooks",
+            Write,
+            "Posting to a chat webhook",
+            vec![m(&["hooks.slack.com"], &["POST"], None), m(&["discord.com"], &["POST"], Some("/api/webhooks/**")), m(&["api.telegram.org"], &["POST"], None)],
+        ),
+    ]
 }
 
 /// The effective git hosts: the three defaults plus `[gating] git_hosts`.
 pub fn git_hosts(policy: &ResolvedPolicy) -> Vec<DomainPattern> {
-    let _ = policy;
-    todo!()
+    let mut out: Vec<DomainPattern> = ["github.com", "gitlab.com", "bitbucket.org"].iter().map(|h| exact(h)).collect();
+    for r in &policy.git_hosts {
+        if !out.contains(&r.value) {
+            out.push(r.value.clone());
+        }
+    }
+    out
 }
 
 /// The effective protected-ref patterns: the defaults plus `[gating] protected_refs`.
 pub fn protected_refs(policy: &ResolvedPolicy) -> Vec<String> {
-    let _ = policy;
-    todo!()
+    let mut out: Vec<String> = ["refs/heads/main", "refs/heads/master", "refs/heads/release/**"].iter().map(|s| s.to_string()).collect();
+    for r in &policy.protected_refs {
+        if !out.contains(&r.value) {
+            out.push(r.value.clone());
+        }
+    }
+    out
 }
 
 /// Hosts EGR must intercept because a rule inspects requests there (GATE-RULE-002).
 // @spec GATE-RULE-002
 pub fn inspection_hosts(rules: &[GateRule]) -> Vec<DomainPattern> {
-    let _ = rules;
-    todo!()
+    let mut out: Vec<DomainPattern> = Vec::new();
+    for r in rules.iter().filter(|r| r.inspects()) {
+        for m in &r.matches {
+            for h in &m.hosts {
+                if !out.contains(h) {
+                    out.push(h.clone());
+                }
+            }
+        }
+    }
+    out
+}
+
+/// Percent-decode `s` into bytes.
+pub(crate) fn percent_decode(s: &str) -> Vec<u8> {
+    let b = s.as_bytes();
+    let mut out = Vec::with_capacity(b.len());
+    let mut i = 0;
+    while i < b.len() {
+        if b[i] == b'%'
+            && let Some(v) = s.get(i + 1..i + 3).and_then(|h| u8::from_str_radix(h, 16).ok())
+        {
+            out.push(v);
+            i += 3;
+            continue;
+        }
+        out.push(b[i]);
+        i += 1;
+    }
+    out
 }
 
 /// The decoded, dot-segment-normalized path, and whether it is ambiguous (`%2F` or `%00`).
 pub fn normalize_path(raw: &str) -> (String, bool) {
-    let _ = raw;
-    todo!()
+    let lower = raw.to_ascii_lowercase();
+    let ambiguous = lower.contains("%2f") || lower.contains("%00");
+    let decoded = String::from_utf8_lossy(&percent_decode(raw)).into_owned();
+    // RFC 3986 §5.2.4 on segments.
+    let mut out: Vec<&str> = Vec::new();
+    let segs: Vec<&str> = decoded.split('/').collect();
+    let n = segs.len();
+    for (i, seg) in segs.iter().enumerate() {
+        let last = i + 1 == n;
+        match *seg {
+            "." => {
+                if last {
+                    out.push("");
+                }
+            }
+            ".." => {
+                if out.len() > 1 {
+                    out.pop();
+                }
+                if last {
+                    out.push("");
+                }
+            }
+            s => out.push(s),
+        }
+    }
+    let mut p = out.join("/");
+    if !p.starts_with('/') {
+        p.insert(0, '/');
+    }
+    (p, ambiguous)
 }
 
 /// `*` within one segment, `**` across segments.
 pub fn glob_match(pattern: &str, path: &str) -> bool {
-    let _ = (pattern, path);
-    todo!()
+    fn go(p: &[u8], s: &[u8]) -> bool {
+        match p {
+            [] => s.is_empty(),
+            [b'*', b'*', rest @ ..] => (0..=s.len()).any(|i| go(rest, &s[i..])),
+            [b'*', rest @ ..] => (0..=s.len()).take_while(|i| *i == 0 || s[i - 1] != b'/').any(|i| go(rest, &s[i..])),
+            [c, rest @ ..] => s.first() == Some(c) && go(rest, &s[1..]),
+        }
+    }
+    go(pattern.as_bytes(), path.as_bytes())
 }
 
 /// Facts about a request a rule may need, computed by the caller (git push classes need the
@@ -135,13 +348,32 @@ pub struct Facts {
 /// The rules matching `req` (GATE-RULE-003/004).
 // @spec GATE-RULE-003, GATE-RULE-004
 pub fn matching<'a>(rules: &'a [GateRule], req: &Request, facts: &Facts) -> Vec<&'a GateRule> {
-    let _ = (rules, req, facts);
-    todo!()
+    let (path, ambiguous) = normalize_path(req.path());
+    rules
+        .iter()
+        .filter(|r| {
+            if ambiguous && r.action == Action::Allow {
+                return false;
+            }
+            r.matches.iter().any(|m| {
+                let host = m.hosts.iter().any(|h| h.matches(&req.host, req.port));
+                let method = m.methods.is_empty() || m.methods.iter().any(|x| x.eq_ignore_ascii_case(&req.method));
+                if !(host && method) {
+                    return false;
+                }
+                if ambiguous {
+                    return true;
+                }
+                m.path.as_deref().is_none_or(|p| glob_match(p, &path))
+                    && m.graphql.is_none_or(|g| facts.graphql == Some(g))
+                    && m.git_push.is_none_or(|k| facts.push.contains(&k))
+            })
+        })
+        .collect()
 }
 
 /// The most restrictive action among `matched`, `Allow` when none (GATE-RULE-006).
 // @spec GATE-RULE-006
 pub fn combined(matched: &[&GateRule]) -> Action {
-    let _ = matched;
-    todo!()
+    matched.iter().map(|r| r.action).max().unwrap_or(Action::Allow)
 }

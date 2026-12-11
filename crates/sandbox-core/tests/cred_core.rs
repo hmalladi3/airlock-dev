@@ -978,10 +978,10 @@ fn scr_004_minimal_holdback() {
     assert!(s.held() <= s.max_holdback());
     let out = [out, s.push(&GH.as_bytes()[20..]), s.push(b" tail"), s.finish()].concat();
     assert_eq!(out, b"xairlock_github_PLACEHOLDER0000000000000 tail");
-    // A false start is released as soon as it diverges.
+    // A false start is released as soon as it diverges (a space ends any token run).
     let mut s = StreamScrubber::new(&vals());
     assert_eq!(s.push(b"ghp_re"), b"");
-    assert_eq!(s.push(b"X"), b"ghp_reX");
+    assert_eq!(s.push(b" "), b"ghp_re ");
     // Split across many chunks, one byte at a time.
     let all = format!("a{GH}b");
     let chunks: Vec<&[u8]> = all.as_bytes().chunks(1).collect();

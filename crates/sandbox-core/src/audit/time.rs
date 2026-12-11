@@ -114,6 +114,14 @@ pub fn parse(text: &str) -> Option<SystemTime> {
     Some(UNIX_EPOCH + Duration::new(secs as u64, nanos))
 }
 
+static START: std::sync::LazyLock<std::time::Instant> = std::sync::LazyLock::new(std::time::Instant::now);
+
+/// Monotonic nanoseconds since the process's audit clock started: the `ev_ns` of events
+/// recorded from proxy and resolver threads.
+pub fn now_ns() -> u64 {
+    START.elapsed().as_nanos() as u64
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

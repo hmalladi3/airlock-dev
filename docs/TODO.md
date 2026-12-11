@@ -2,10 +2,13 @@
 
 ## In progress
 
-- Batch 3 (EGR, CRED, GATE), Phase 5 written, awaiting review: CRED 43 tests (`sandbox-core/tests/cred_core.rs`), GATE 59 (`gate_rules.rs`, `gate_engine.rs`, `gate_guard.rs`), EGR 81 in the new `egress` crate (`egr_units.rs`, `egr_trust.rs`, `egr_proxy.rs`). Every Batch 3 spec ID has a tagged test, and every test fails only at a `todo!()` stub, except three CRED tests that already pass (`mod_004` via POL validation, and the two child-process entry points). Tests encode the current spec values for the still-open client checks below
+- Batch 3 Phase 6: CRED (43/43) and GATE (59/59) implemented and green on macOS and al-k515; EGR (81 tests) in progress
 
 ## Up next
 
+- **cargo-deny license check (REL-DEP-001):** confirm the Batch 3 crates pass the license allowlist once `deny.toml` exists; `ring` needs its ISC/OpenSSL-style notice configured
+- **EGR-MODE-002 test speed:** optional internal peek-timeout constructor for fast tests, keeping one integration test on the real 10 s default
+- **EGR-PERF-001 on macOS:** measure once implemented; if CA parsing pushes it over 150 µs, cache the parsed key, or adjust the macOS budget as was done for PROC-PERF-001. Don't weaken the check
 - **Base-layer content owned by other segments (cross-segment, CLI LLD):** the CLI LLD lists the platform base grants (LNX-FS-004, MAC) and the built-in gate rules (GATE-BI-001) as base-layer content, but POL's `base_layer` holds neither. GATE side decided in Batch 3 Phase 5: built-in rules are defined in code (`gate::builtin_rules`, `[builtin]` provenance; GATE LLD *Implementation Notes*). The sandboxes apply their base grants themselves. Remaining: narrow the CLI LLD's base-layer list in Batch 4
 - **Preset paths left out (CLI segment):** the `claude-code` preset's "npm global prefix" read and the `codex` preset's "codex install dir" read have no fixed path; the compiled-in presets omit them until the CLI defines how they are found
 - **PSL coupling:** `crates/sandbox-core/data/psl-rules.txt` is the rule list of the pinned `psl`; `data/psl-version` records its version and `build.rs` fails the build if `Cargo.lock` links a different one. Bump all three together
@@ -33,11 +36,11 @@
 
 ## Waiting on the user
 
-- **Batch 3 Phase 5 review:** the stub APIs and test suites above. Additions to review:
-  - library choices, now recorded in the LLDs' *Implementation Notes*: tokio, rustls (ring), rcgen, h2, rustls-platform-verifier (EGR); aho-corasick, flate2, brotli, zeroize (CRED); gix odb/config (GATE);
-  - `gate::pipeline::evaluate`, the one place that orders CRED check → GATE → substitution (CRED-CHK-001, GATE-RULE-005);
-  - the EGR test seams (`Lookup`, `Dialer`, `ProxyHooks`);
-  - EGR-MODE-002's test waits out the real 10 s peek timeout
+- **Batch 3 implementation-time changes, review requested:**
+  - GATE uses no git library: `gix` (approved in Phase 5) was replaced by an in-crate object reader (loose + pack, hash-verified) and an in-crate git-config reader/rewriter. Fewer dependencies, and the reader structurally can't consult the commit graph, grafts, replace refs or alternates. GATE LLD *Implementation Notes* updated; GATE-GRD-004 reworded from "parse git config with a library" to "parse git config without executing anything"
+  - Two test corrections: `cred_core` `scr_004` now ends the false start with a space (`ghp_reX` is a valid, still-growing GitHub token run that must be held back); `gate_engine` `q_008_009` waits 50 ms before answering, so the duplicate request can attach while the prompt is pending (it raced the keypress)
+  - Recorded in `gate.decision`: `wait_ms` is a JSON number (the test reads it as one), unlike the decimal-string u64 rule of AUD-REC-005
+  - Not yet covered: guarding the *target* of a hook symlink that points inside the project (GATE-GRD-001, hooks bullet). The symlink itself is snapshotted and restored; edits to its in-project target are not watched
 
 - **Supervisor restructure, review requested (LNX-NOTIF-004, LNX-FAIL-002 reworded):** the receiver thread plus 8-worker queue became 8 threads that each receive and handle a notification to completion (leader/follower). It removes a thread wake-up of about 11 µs p50. Trade-off: with all 8 threads stuck in slow connects, denials also wait (at most 5 s); before, denials were still answered. LLD also corrected: the 5 s connect bound uses `SO_SNDTIMEO`, not a signal
 - **LNX-PERF-002 (p99) measured but not yet verified on reference hardware:** the probe now times each connect (`time <op>` in `airlock-testkit`); the test asserts p99(supervised) − p99(unsupervised) ≤ 50 µs over 1200 connects. al-k515: 34–41 µs (passes every run). al-k68: 13–97 µs, median about 42 µs; its unsupervised p99 alone swings 7–44 µs, so the tail is host scheduling noise on a 2-vCPU VM with host load 2–4.5. Adaptive spinning was tried and reverted: on 2 vCPUs it starved the agent and doubled the tail. Stays `[ ]` until run on the reference hardware (`docs/bench.md`, pre-launch checklist)
@@ -48,6 +51,7 @@
 
 ## Done
 
+- 2026-12-11: Batch 3 Phase 5 approved (pipeline ordering function, library choices, EGR test seams, built-in gate rules in code); `491eaa3` and `1df0185` pushed
 - 2026-12-11: Batch 3 Phase 5: CRED, GATE and EGR stubs and failing tests written (see In progress)
 
 - 2026-12-11: Batch 2 review decisions applied: PROC-PERF-001 budget is 150 µs on Linux and 400 µs on macOS (macOS measures 355–364 µs; spec, LLD and test updated); LNX-PERF-002 keeps p99, with per-connect timing added to the probe; LNX-SIG-001, MAC-BASE-001 and the macOS implementation cascades approved; LNX-SELF-002 waits for CRED/CLI. Batch 2 commits pushed to `hmalladi3/airlock-dev`
