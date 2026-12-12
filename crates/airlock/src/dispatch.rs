@@ -409,7 +409,7 @@ pub fn main_entry(argv: Vec<OsString>, env: Vec<(OsString, OsString)>) -> i32 {
             }
         }
         Cmd::Secret(s) => {
-            let store = crate::ostore::System;
+            let store = crate::ostore::System::new(&snapshot);
             let senv = secret::SecretEnv {
                 config_dir: loc.config_dir.clone(),
                 state_dir: loc.state_dir.clone(),

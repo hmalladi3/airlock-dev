@@ -605,8 +605,8 @@ impl egress::auth::PeerPorts for PublishedPorts {
 }
 
 /// The OS secret store for `os-store:` sources.
-fn os_store() -> Arc<dyn OsStore> {
-    Arc::new(crate::ostore::System)
+fn os_store(env: &EnvSnapshot) -> Arc<dyn OsStore> {
+    Arc::new(crate::ostore::System::new(env))
 }
 
 /// The executable `execve` runs: `cmd` itself when it has a slash, else the first match on the
@@ -1276,7 +1276,7 @@ pub fn run(args: RunArgs, env: SessionEnv) -> i32 {
     let resolver = Arc::new(cred::source::Resolver::start(
         &creds,
         &snapshot,
-        os_store(),
+        os_store(&snapshot),
         hub.clone(),
     ));
     let broker = Arc::new(Broker::new(creds.clone(), &key, resolver, hub.clone()));

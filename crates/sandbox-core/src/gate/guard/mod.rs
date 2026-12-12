@@ -471,9 +471,11 @@ impl St {
         name: &OsStr,
         content: &[u8],
         mode: Option<u32>,
-        unlink: bool,
         audit: &dyn GuardHooks,
     ) {
+        // A file snapshot is renamed over the entry, replacing it atomically: unlinking first
+        // would leave a moment with no hook at all.
+        let unlink = !matches!(self.hook_snap.get(name), Some(HookSnap::File { .. }));
         let (link, mode) = (mode.is_none(), mode.unwrap_or(0o755));
         self.qn += 1;
         let qdir = self.gdir.join("quarantine");
@@ -507,16 +509,13 @@ impl St {
         };
         for n in d.entries().unwrap_or_default() {
             let snap = self.hook_snap.get(&n);
-            // A file snapshot is renamed over the entry, replacing it atomically: unlinking
-            // first would leave a moment with no hook at all.
-            let unlink = !matches!(snap, Some(HookSnap::File { .. }));
             match d.lstat(&n) {
                 Ok(Some((Kind::Link, _, _))) => {
                     let Ok(text) = d.readlink(&n) else { continue };
                     if matches!(snap, Some(HookSnap::Link(t)) if *t == text) {
                         continue;
                     }
-                    self.quarantine(&d, &hp, &n, &text, None, unlink, audit);
+                    self.quarantine(&d, &hp, &n, &text, None, audit);
                 }
                 Ok(Some((Kind::File { mode }, _, _))) => {
                     let Ok(Some(bytes)) = d.read(&n) else {
@@ -526,7 +525,7 @@ impl St {
                     {
                         continue;
                     }
-                    self.quarantine(&d, &hp, &n, &bytes, Some(mode), unlink, audit);
+                    self.quarantine(&d, &hp, &n, &bytes, Some(mode), audit);
                 }
                 _ => continue,
             }

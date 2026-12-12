@@ -14,6 +14,7 @@ pub mod notify;
 #[cfg(target_os = "linux")]
 pub mod sandbox;
 pub mod seccomp;
+pub mod secret_service;
 #[cfg(target_os = "linux")]
 pub mod selfprot;
 #[cfg(target_os = "linux")]
