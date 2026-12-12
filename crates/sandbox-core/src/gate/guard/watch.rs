@@ -49,6 +49,7 @@ pub fn poll_pair(fd: RawFd, wake: RawFd, timeout: Duration) -> (bool, bool) {
 #[cfg(target_os = "linux")]
 pub struct Watch {
     fd: std::os::fd::OwnedFd,
+    wds: Vec<libc::c_int>,
 }
 
 #[cfg(target_os = "linux")]
@@ -59,9 +60,20 @@ impl Watch {
         if fd < 0 {
             return Err(io::Error::last_os_error());
         }
-        let w = Watch {
+        let mut w = Watch {
             fd: unsafe { std::os::fd::OwnedFd::from_raw_fd(fd) },
+            wds: vec![],
         };
+        w.rearm(t)?;
+        Ok(w)
+    }
+    /// Point the same inotify instance at `t`. Closing an instance that ever held a watch waits
+    /// for an SRCU grace period (about 16 ms), so the instance is kept for the guard's life:
+    /// directories still wanted keep their watch (re-adding returns the same descriptor, without
+    /// an event) and only the ones no longer wanted are removed.
+    pub fn rearm(&mut self, t: &Targets) -> io::Result<()> {
+        use std::os::fd::AsRawFd;
+        let fd = self.fd.as_raw_fd();
         let mask = libc::IN_CREATE
             | libc::IN_MODIFY
             | libc::IN_ATTRIB
@@ -71,26 +83,52 @@ impl Watch {
             | libc::IN_CLOSE_WRITE
             | libc::IN_DELETE_SELF
             | libc::IN_MOVE_SELF;
+        let mut wds = Vec::with_capacity(t.dirs.len());
         for d in &t.dirs {
             // The magic link resolves to the pinned directory itself, wherever it now lives.
             let p = std::ffi::CString::new(format!("/proc/self/fd/{d}")).expect("no NUL");
-            if unsafe { libc::inotify_add_watch(fd, p.as_ptr(), mask) } < 0 {
+            let wd = unsafe { libc::inotify_add_watch(fd, p.as_ptr(), mask) };
+            if wd < 0 {
                 return Err(io::Error::last_os_error());
             }
+            wds.push(wd);
         }
-        Ok(w)
+        for old in &self.wds {
+            if !wds.contains(old) {
+                unsafe { libc::inotify_rm_watch(fd, *old) };
+            }
+        }
+        self.wds = wds;
+        Ok(())
     }
     /// Wait up to `timeout` or until `wake` is readable; true when something changed (or the
-    /// queue overflowed).
+    /// queue overflowed). `IN_IGNORED` notices for removed watches don't count as changes.
     pub fn wait(&self, timeout: Duration, wake: RawFd) -> bool {
         use std::os::fd::AsRawFd;
         let (ready, _) = poll_pair(self.fd.as_raw_fd(), wake, timeout);
         if !ready {
             return false;
         }
+        let mut changed = false;
         let mut buf = [0u8; 4096];
-        while unsafe { libc::read(self.fd.as_raw_fd(), buf.as_mut_ptr().cast(), buf.len()) } > 0 {}
-        true
+        loop {
+            let n = unsafe { libc::read(self.fd.as_raw_fd(), buf.as_mut_ptr().cast(), buf.len()) };
+            if n <= 0 {
+                break;
+            }
+            let n = n as usize;
+            let mut at = 0;
+            // struct inotify_event { int wd; uint32_t mask, cookie, len; char name[len]; }
+            while at + 16 <= n {
+                let mask = u32::from_ne_bytes(buf[at + 4..at + 8].try_into().expect("4 bytes"));
+                let len = u32::from_ne_bytes(buf[at + 12..at + 16].try_into().expect("4 bytes"));
+                if mask & libc::IN_IGNORED == 0 {
+                    changed = true;
+                }
+                at += 16 + len as usize;
+            }
+        }
+        changed
     }
 }
 
@@ -102,6 +140,11 @@ pub struct Watch {
 
 #[cfg(target_os = "macos")]
 impl Watch {
+    /// kqueues close cheaply, so re-arming builds a fresh one.
+    pub fn rearm(&mut self, t: &Targets) -> io::Result<()> {
+        *self = Watch::arm(t)?;
+        Ok(())
+    }
     pub fn arm(t: &Targets) -> io::Result<Watch> {
         use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
         use std::os::unix::ffi::OsStrExt;

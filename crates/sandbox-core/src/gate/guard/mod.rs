@@ -675,15 +675,18 @@ fn watcher(
     mode: WatchMode,
     wake: RawFd,
 ) {
+    // One watch for the guard's life, re-pointed at the current targets on each pass.
+    let mut armed: Option<watch::Watch> = None;
     while !stop.load(Ordering::SeqCst) {
-        let armed = if mode == WatchMode::Native {
-            let s = lock(&st);
-            watch::Watch::arm(&s.targets()).ok()
-        } else {
-            None
-        };
+        if mode == WatchMode::Native {
+            let t = lock(&st).targets();
+            armed = match armed.take() {
+                Some(mut w) => w.rearm(&t).ok().map(|_| w),
+                None => watch::Watch::arm(&t).ok(),
+            };
+        }
         lock(&st).rescan(hooks.as_ref());
-        match armed {
+        match &armed {
             Some(w) => {
                 while !stop.load(Ordering::SeqCst) && !w.wait(Duration::from_millis(200), wake) {}
             }
