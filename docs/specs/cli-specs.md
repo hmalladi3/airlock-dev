@@ -99,9 +99,9 @@ Terms used throughout:
 - [x] **CLI-POL-004**: `policy check` shall parse and validate every layer without trusting or applying any, and exit 0 if valid or 1 with POL's `file:line:col` errors.
 - [x] **CLI-SES-001**: `sessions` shall list sessions from the audit index with id, start time, project, scrubbed command, exit status and index status.
 - [x] **CLI-SES-002**: `export -o <file>` shall create the output file exclusively, failing if it exists. Without `-o`, `export` shall write to stdout.
-- [ ] **CLI-GRD-001**: `guard review` shall run only in an interactive terminal. Without `<id>`, it shall select the newest session with unresolved guard items.
-- [ ] **CLI-GRD-002**: If the session's project directory no longer has the device and inode recorded for the session, then `guard review` shall refuse and exit 1.
-- [ ] **CLI-GRD-003**: `guard review` shall apply GATE's review choices and safe file operations (GATE-GRD-005, GATE-GRD-014).
+- [x] **CLI-GRD-001**: `guard review` shall run only in an interactive terminal. Without `<id>`, it shall select the newest session with unresolved guard items.
+- [x] **CLI-GRD-002**: If the session's project directory no longer has the device and inode recorded for the session, then `guard review` shall refuse and exit 1.
+- [x] **CLI-GRD-003**: `guard review` shall apply GATE's review choices and safe file operations (GATE-GRD-005, GATE-GRD-014).
 - [x] **CLI-DOC-001**: `doctor` shall report, without modifying anything: the platform and detected kernel features (LNX-DET-001) or macOS version and slot availability; the config, state and cache dirs and their integrity results; trust-file age and Keychain installation status; git version; detected agents and the preset `run` would use; and the credentials that would be active, by name and source.
 - [x] **CLI-DOC-002**: `doctor` shall exit 0 if a session could start in the current directory, and 1 otherwise.
 

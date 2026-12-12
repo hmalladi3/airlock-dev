@@ -629,6 +629,55 @@ fn grd_003_applies_review() {
     assert_eq!(*g.reviewed.borrow(), ["01JA"]);
 }
 
+/// The real store lists what GATE stored for a finished session.
+// @spec CLI-GRD-001, CLI-GRD-003
+#[test]
+fn grd_store_lists_gate_sessions() {
+    use std::os::unix::fs::MetadataExt;
+    use std::sync::Arc;
+    struct H;
+    impl sandbox_core::gate::guard::GuardHooks for H {
+        fn audit(&self, _ev: Event) {}
+        fn notice(&self, _t: &str) {}
+    }
+    let d = tempfile::tempdir().unwrap();
+    let root = d.path().canonicalize().unwrap();
+    let (project, state) = (root.join("p"), root.join("state"));
+    std::fs::create_dir_all(&project).unwrap();
+    std::fs::create_dir_all(&state).unwrap();
+    assert!(
+        std::process::Command::new("git")
+            .args(["init", "-q"])
+            .current_dir(&project)
+            .status()
+            .unwrap()
+            .success()
+    );
+    let g = sandbox_core::gate::guard::Guard::start(
+        &project,
+        &state,
+        "01JSESSION",
+        &[],
+        sandbox_core::gate::guard::WatchMode::Unavailable,
+        Arc::new(H),
+    )
+    .unwrap();
+    std::fs::write(project.join(".git/hooks/post-merge"), "agent").unwrap();
+    g.final_sweep();
+    g.stop();
+    let m = std::fs::metadata(&project).unwrap();
+    let store = cmds::StateGuardStore::new(state);
+    assert_eq!(
+        store.list(),
+        [GuardSession {
+            session_id: "01JSESSION".into(),
+            project: project.clone(),
+            project_id: (m.dev(), m.ino()),
+            unresolved: 1,
+        }]
+    );
+}
+
 // ---------------------------------------------------------------------------------------------
 // doctor
 

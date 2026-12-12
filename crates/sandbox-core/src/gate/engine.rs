@@ -447,7 +447,7 @@ impl Inner {
                         Verdict::Allow(Some(Grant::Session | Grant::Allowlist)) => {
                             st.session.insert(grant_key.unwrap_or(key));
                         }
-                        Verdict::Deny { reason, .. } if reason == "denied" => {
+                        Verdict::Deny { reason, .. } if reason == "user_cancelled" => {
                             *st.denials.entry(key).or_default() += 1
                         }
                         _ => {}
@@ -600,13 +600,13 @@ impl Inner {
                     Key::Char('d') | Key::Esc | Key::CtrlC | Key::CtrlZ | Key::CtrlD => {
                         break 'decide Res {
                             verdict: deny(
-                                "denied",
+                                "user_cancelled",
                                 format!(
-                                    "airlock: {}:{} was denied by the developer (denied)\n",
+                                    "airlock: {}:{} was denied by the developer (user_cancelled)\n",
                                     view.host, view.port
                                 ),
                             ),
-                            outcome: "deny",
+                            outcome: "user_cancelled",
                         };
                     }
                     _ => {}

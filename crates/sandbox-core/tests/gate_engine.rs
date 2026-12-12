@@ -348,7 +348,14 @@ fn ch_001_keys() {
         let h = x.net("k.example.com");
         x.shown(1);
         x.press(k);
-        assert_eq!(deny_reason(&h.join().unwrap()), "denied", "{k:?}");
+        assert_eq!(deny_reason(&h.join().unwrap()), "user_cancelled", "{k:?}");
+        assert!(
+            x.decisions()
+                .iter()
+                .any(|d| d["outcome"] == "user_cancelled"),
+            "{k:?}: {:?}",
+            x.decisions()
+        );
     }
 }
 
@@ -425,7 +432,7 @@ fn ch_003_no_always_for_actions() {
     std::thread::sleep(Duration::from_millis(50));
     assert!(!x.text().contains("press Enter to always allow"));
     x.press(b"d");
-    assert_eq!(deny_reason(&h.join().unwrap()), "denied");
+    assert_eq!(deny_reason(&h.join().unwrap()), "user_cancelled");
 }
 
 // @spec GATE-CH-005, GATE-RULE-007
@@ -454,7 +461,7 @@ fn ch_005_rule_007_approvals_lift_prompts_not_denies() {
     x.press(b"d");
     assert_eq!(
         deny_reason(&h.join().unwrap()),
-        "denied",
+        "user_cancelled",
         "a different concrete path is a different key"
     );
     // PURGE matches a deny and a prompt rule: deny, and nothing lifts it.
@@ -645,7 +652,7 @@ fn ui_006_input_guard() {
     std::thread::sleep(Duration::from_millis(50));
     assert!(!h.is_finished(), "pasted: discarded");
     x.press(b"d");
-    assert_eq!(deny_reason(&h.join().unwrap()), "denied");
+    assert_eq!(deny_reason(&h.join().unwrap()), "user_cancelled");
     assert_eq!(
         GateConfig::default().input_guard,
         Duration::from_millis(400)
@@ -723,7 +730,7 @@ fn q_001_002_one_at_a_time_and_dedup() {
     );
     x.shown(2);
     x.press(b"d");
-    assert_eq!(deny_reason(&b.join().unwrap()), "denied");
+    assert_eq!(deny_reason(&b.join().unwrap()), "user_cancelled");
     assert_eq!(x.opens(), 2);
     let ev = x.events();
     let opens: Vec<usize> = ev

@@ -144,17 +144,6 @@ impl sandbox_core::policy::trust::Reviewer for TermReviewer {
     }
 }
 
-/// GATE's guard store is not wired into the CLI yet (see docs/TODO.md): nothing to review.
-struct NoGuardStore;
-impl cmds::GuardSessions for NoGuardStore {
-    fn list(&self) -> Vec<cmds::GuardSession> {
-        vec![]
-    }
-    fn review(&self, _s: &cmds::GuardSession) -> Result<(), String> {
-        Err("guard review is not available in this build".into())
-    }
-}
-
 fn completions(shell: Shell) -> String {
     let cmds = args::COMMANDS.join(" ");
     match shell {
@@ -424,7 +413,11 @@ pub fn main_entry(argv: Vec<OsString>, env: Vec<(OsString, OsString)>) -> i32 {
             finish(o.code, &o.output)
         }
         Cmd::GuardReview { id } => {
-            let o = cmds::guard_review(id.as_deref(), is_interactive, &NoGuardStore);
+            let o = cmds::guard_review(
+                id.as_deref(),
+                is_interactive,
+                &cmds::StateGuardStore::new(loc.state_dir.clone()),
+            );
             finish(o.code, &o.output)
         }
         Cmd::Policy(p) => {

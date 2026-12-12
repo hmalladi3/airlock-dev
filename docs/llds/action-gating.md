@@ -182,7 +182,8 @@ The agent can write anything in `{project}/.git`, so the walk trusts nothing tha
 | `o` | `approve_once`: this request only | `approve_once`: this request only |
 | `s` | `allow_session`: the session key is added to the overlay | `allow_session`: the session key is added to the overlay |
 | `a`, then `Enter` | `allowlist`: persist the exact host (with port, if not 443) to the project's `network.allow` through POL's writer. If that creates `airlock.toml` in a preset-hinted session, the file also records the preset (POL-PERSIST-006). | **Not offered.** A rule's prompt can't be removed from the project layer (most-restrictive-wins), and allowing destructive actions permanently is a policy edit, not a break-glass choice. |
-| `d`, `Esc`, `Ctrl-C`, `Ctrl-Z`, `Ctrl-D`, timeout | `deny` | `deny` |
+| `d`, `Esc`, `Ctrl-C`, `Ctrl-Z`, `Ctrl-D` | `deny`, recorded as `user_cancelled` | `deny`, recorded as `user_cancelled` |
+| timeout | `deny` (`timeout`) | `deny` (`timeout`) |
 
 - **Session keys:**
   - network: `host:port`;
@@ -254,8 +255,10 @@ Every guard operation on `{project}` uses **directory handles opened at session 
 - operations relative to those handles (`openat`, `unlinkat`, `renameat`), with `O_NOFOLLOW` on every final component.
 
 The guard never follows a symlink the agent could have planted. Its own storage is `<state dir>/guard/<session>/`, a protected path the agent can't touch:
-- snapshots of hook and config bytes, in one file `snapshot` (records `<name>\t<len>\n<bytes>\n`), written once at session start and again when the guarded set is re-resolved;
-- quarantined files, in `quarantine/`, created on first use.
+- snapshots of hook and config bytes, in one file `snapshot` (records `<name>\t<len>\n<bytes>\n`), written once at session start and again when the guarded set is re-resolved. Its `project` record holds the project dir's device, inode and path, so a later `airlock guard review` can check it is acting on the same directory;
+- quarantined files, in `quarantine/`, created on first use: each quarantined hook's bytes or link text, and each reverted config file's agent version;
+- `quarantine/manifest`, one record per quarantined item, appended as it is quarantined: `<n> <kind> <mode, octal> <file name length> <path length>\n<file name><path relative to {project}>\n`, where kind is `hook`, `link` or `config`;
+- `quarantine/resolved`, one line `<n> <outcome>` per item a review decided (`restored` or `kept_blocked`). An item is **unresolved** if it is the latest manifest record for its path and has no line here. A non-interactive session leaves everything unresolved.
 
 ### Mechanism
 
@@ -284,7 +287,7 @@ The guard never follows a symlink the agent could have planted. Its own storage 
 
   Records `guard.revert` with reason `gitdir_changed`.
 - **Final sweep.** At shutdown, before PROC restores the terminal, every guarded file is compared with its snapshot again and the same actions are applied. Changes the watcher missed are still caught.
-- **Leftovers from a crash.** At session start, if `<state dir>/guard/` holds quarantine items from a session with no seal, the developer is told how many and how to run `airlock guard review <session>`.
+- **Leftovers from a crash.** At session start, if `<state dir>/guard/` holds unresolved quarantine items from a session with no seal, the developer is told how many and how to run `airlock guard review <session>`.
 
 **Residual window.** Between the agent's write and the watcher's reaction (milliseconds), a developer running `git commit` in *another* terminal could execute the new hook. This is documented. Closing it would need a deny inside `{project}`, which Landlock can't express.
 
@@ -297,6 +300,12 @@ The guard never follows a symlink the agent could have planted. Its own storage 
 The outcome of each item is recorded in a `guard.review` event.
 
 **Non-interactive:** no overlay. The stderr summary names the counts and `airlock guard review <session>`, and blocked items stay blocked.
+
+**Later, offline (`airlock guard review`).** GATE lists the stored sessions with their unresolved counts and reviews one from its stored state alone:
+- It opens `{project}` `O_DIRECTORY|O_NOFOLLOW` and refuses unless its device and inode match the `project` record.
+- Each unresolved item gets the same overlay, choices and default as at session end (keep blocked; `r` then `Enter` restores the agent's version). Restoring walks to the item's parent from the project handle, never following a symlink, and writes through an exclusive temp file renamed into place (a hook symlink is recreated as a link).
+- Each outcome is appended to `quarantine/resolved`. The session's log is sealed, so no audit event is written; the `resolved` file is the record.
+- Review-category files are not part of it: nothing was blocked, and their snapshots are hashes only.
 
 ## Degraded Behavior (AUD-FAIL-003)
 

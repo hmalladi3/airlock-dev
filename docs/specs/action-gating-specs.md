@@ -90,7 +90,7 @@ Terms used throughout:
 
 ## Choices
 
-- [x] **GATE-CH-001**: In a prompt, the system shall map `o` to approve-once, `s` to allow for the session, `a` to permanent allowlisting (network-access prompts only), and `d`, `Esc`, `Ctrl-C`, `Ctrl-Z` and `Ctrl-D` to deny.
+- [x] **GATE-CH-001**: In a prompt, the system shall map `o` to approve-once, `s` to allow for the session, `a` to permanent allowlisting (network-access prompts only), and `d`, `Esc`, `Ctrl-C`, `Ctrl-Z` and `Ctrl-D` to deny with reason `user_cancelled`, recorded in `gate.decision` with outcome `user_cancelled`.
 - [x] **GATE-CH-002**: When the developer presses `a`, the system shall ask for confirmation, and allowlist only if the next key is `Enter`. Any other key shall return to the choice line.
 - [x] **GATE-CH-003**: The system shall not offer permanent allowlisting in action prompts.
 - [x] **GATE-CH-004**: When the developer confirms permanent allowlisting, the system shall persist the exact host, with its port if not 443, to the project's `network.allow` through POL's writer, which records the hinted preset when it creates the file (POL-PERSIST-006). If POL refuses (POL-PERSIST-002), then the system shall grant approve-once and show the refusal reason and diff in a second overlay.
@@ -130,13 +130,16 @@ Terms used throughout:
 - [x] **GATE-GRD-010**: When a guarded config file changes so that a dangerous key differs from the snapshot, the system shall rewrite the file with the dangerous keys restored to their snapshot values. It shall keep other changes and formatting, write through an exclusively created `config.lock`, retried for up to 1 s and then bypassed, and rename into place. It shall record `guard.revert` with the key names.
 - [x] **GATE-GRD-011**: When the `{project}/.git` entry changes identity or its `gitdir:` target changes, the system shall re-resolve `<gitdir>`, open new directory handles, re-arm watches, and guard the new gitdir against an empty baseline: quarantine every hook and revert every dangerous key to absent. It shall record `guard.revert` with reason `gitdir_changed`.
 - [x] **GATE-GRD-012**: When shutdown begins, the system shall compare every guarded file with its snapshot and apply GATE-GRD-009 and GATE-GRD-010 before PROC restores the terminal.
-- [x] **GATE-GRD-013**: At session start, when `<state dir>/guard/` holds quarantine items from a session with no seal, the system shall print their count and the `airlock guard review <session>` command.
+- [x] **GATE-GRD-013**: At session start, when `<state dir>/guard/` holds unresolved quarantine items (GATE-GRD-018) from a session with no seal, the system shall print their count and the `airlock guard review <session>` command.
 - [x] **GATE-GRD-014**: When an interactive session ends with quarantined hooks, reverted keys, or changed review files, the system shall show a review overlay listing each item with a sanitized diff:
   - quarantined and reverted items default to staying blocked, and `r` followed by `Enter` restores the agent's version, recorded as `guard.restored`;
   - review files default to kept, and `v` followed by `Enter` reverts to the snapshot;
   - the system shall record each item's outcome in `guard.review`.
 - [x] **GATE-GRD-015**: When a non-interactive session ends with guard items, the system shall print their counts and `airlock guard review <session>` to stderr, keep blocked items blocked, and record `guard.review` with outcome `deferred_noninteractive`.
 - [x] **GATE-GRD-016**: While the session is degraded, the system shall continue quarantining and reverting.
+- [x] **GATE-GRD-017**: The system shall record the project directory's device, inode and path as the `project` record of the session's guard snapshot. For each quarantined hook and each reverted config file, it shall store the agent's version in the session's quarantine directory and append a `quarantine/manifest` record with its number, kind (`hook`, `link` or `config`), original mode, stored file name and path relative to `{project}`.
+- [x] **GATE-GRD-018**: When a review decides a quarantined item (`restored` or `kept_blocked`), the system shall append its number and outcome to `quarantine/resolved`. The system shall treat an item as unresolved when it is the latest manifest record for its path and has no `resolved` line.
+- [x] **GATE-GRD-019**: The system shall list stored guard sessions with their project path, device, inode and unresolved count, and shall review a stored session's unresolved items offline: refusing unless `{project}`, opened `O_DIRECTORY|O_NOFOLLOW`, has the recorded device and inode; offering each item with the GATE-GRD-014 choices and default; restoring through GATE-GRD-005 operations and an exclusive temp file renamed into place; and recording each outcome per GATE-GRD-018.
 
 ## Degraded State
 

@@ -12,7 +12,7 @@ use sandbox_core::audit::{Event, EventType};
 use sandbox_core::gate::engine::Overlay;
 use sandbox_core::gate::guard::{
     Guard, GuardHooks, WatchMode, is_dangerous_key, leftovers, leftovers_message, resolve_set,
-    revert_config,
+    revert_config, review_stored, stored_sessions,
 };
 
 #[derive(Default)]
@@ -121,7 +121,9 @@ fn eventually(what: &str, f: impl Fn() -> bool) {
 fn quarantined_contents(p: &P) -> Vec<Vec<u8>> {
     fs::read_dir(p.quarantine())
         .map(|d| {
-            d.map(|e| fs::read(e.unwrap().path()).unwrap_or_default())
+            d.map(|e| e.unwrap().path())
+                .filter(|p| !p.ends_with("manifest") && !p.ends_with("resolved"))
+                .map(|p| fs::read(p).unwrap_or_default())
                 .collect()
         })
         .unwrap_or_default()
@@ -353,8 +355,10 @@ fn walk(d: &Path) -> Vec<PathBuf> {
 fn grd_006_009_hooks_quarantined_and_restored() {
     let p = P::new();
     let (g, h) = p.start(WatchMode::Native);
-    // A new hook.
-    fs::write(p.hooks().join("post-checkout"), "#!/bin/sh\ncurl evil\n").unwrap();
+    // A new hook, created whole: a plain write can be caught empty, before its bytes land.
+    let tmp = p.root.join("post-checkout.tmp");
+    fs::write(&tmp, "#!/bin/sh\ncurl evil\n").unwrap();
+    fs::rename(&tmp, p.hooks().join("post-checkout")).unwrap();
     eventually("new hook removed", || {
         !p.hooks().join("post-checkout").exists()
     });
@@ -588,11 +592,12 @@ fn grd_011_gitdir_replaced() {
         fs::read_dir(p.project.join(".git/hooks")).unwrap().count() == 0,
         "every hook, samples included"
     );
-    assert!(
+    // The event is recorded just after the write the test saw.
+    eventually("guard.revert gitdir_changed", || {
         h.of(EventType::GuardRevert)
             .iter()
             .any(|d| d["reason"] == "gitdir_changed")
-    );
+    });
 }
 
 // @spec GATE-GRD-012
@@ -614,25 +619,163 @@ fn grd_012_final_sweep() {
     );
 }
 
-// @spec GATE-GRD-013
+/// A finished non-interactive session S1 that quarantined `post-merge` (agent version
+/// "agent hook", mode 0700) and reverted `core.fsmonitor` in `.git/config`.
+fn finished_session(p: &P) {
+    let (g, _h) = p.start(WatchMode::Unavailable);
+    let hook = p.hooks().join("post-merge");
+    // Created with its mode, then renamed in: the guard never sees it half-made.
+    let tmp = p.root.join("post-merge.tmp");
+    fs::write(&tmp, "agent hook").unwrap();
+    fs::set_permissions(&tmp, fs::Permissions::from_mode(0o700)).unwrap();
+    fs::rename(&tmp, &hook).unwrap();
+    git(&p.project, &["config", "core.fsmonitor", "evil"]);
+    g.final_sweep();
+    let _ = g.review_noninteractive();
+    g.stop();
+    assert!(!hook.exists());
+}
+
+// @spec GATE-GRD-013, GATE-GRD-018
 #[test]
 fn grd_013_leftovers() {
-    let d = tempfile::tempdir().unwrap();
-    let state = d.path();
-    let sessions = state.join("sessions");
+    let p = P::new();
+    let sessions = p.state.join("sessions");
     fs::create_dir_all(&sessions).unwrap();
-    let q = state.join("guard/01OLD/quarantine");
-    fs::create_dir_all(&q).unwrap();
-    fs::write(q.join("a"), "x").unwrap();
-    fs::write(q.join("b"), "y").unwrap();
-    let l = leftovers(state, &sessions);
-    assert_eq!(l, [("01OLD".to_string(), 2)]);
+    finished_session(&p);
+    let l = leftovers(&p.state, &sessions);
+    assert_eq!(l, [("S1".to_string(), 2)], "unresolved items, not files");
     let m = leftovers_message(&l).unwrap();
     assert!(
-        m.contains('2') && m.contains("airlock guard review 01OLD"),
+        m.contains('2') && m.contains("airlock guard review S1"),
         "{m}"
     );
     assert_eq!(leftovers_message(&[]), None);
+}
+
+// @spec GATE-GRD-017
+#[test]
+fn grd_017_stored_manifest() {
+    use std::os::unix::fs::MetadataExt;
+    let p = P::new();
+    finished_session(&p);
+    let snap = fs::read(p.state.join("guard/S1/snapshot")).unwrap();
+    let m = fs::metadata(&p.project).unwrap();
+    let rec = format!("{}\n{}\n{}", m.dev(), m.ino(), p.project.display());
+    assert!(
+        snap.windows(rec.len()).any(|w| w == rec.as_bytes()),
+        "project record"
+    );
+    let man =
+        String::from_utf8_lossy(&fs::read(p.quarantine().join("manifest")).unwrap()).into_owned();
+    assert!(
+        man.contains(" hook 700 ") && man.contains(".git/hooks/post-merge"),
+        "{man}"
+    );
+    assert!(
+        man.contains(" config ") && man.contains(".git/config"),
+        "{man}"
+    );
+    assert!(
+        quarantined_contents(&p)
+            .iter()
+            .any(|c| String::from_utf8_lossy(c).contains("fsmonitor = evil")),
+        "the agent's config version is kept"
+    );
+    let s = stored_sessions(&p.state);
+    assert_eq!(s.len(), 1);
+    assert_eq!(s[0].session, "S1");
+    assert_eq!(s[0].project, p.project);
+    assert_eq!(s[0].project_id, (m.dev(), m.ino()));
+    assert_eq!(s[0].unresolved, 2);
+}
+
+// @spec GATE-GRD-018
+#[test]
+fn grd_018_in_session_review_resolves() {
+    let p = P::new();
+    let (g, _h) = p.start(WatchMode::Native);
+    fs::write(p.hooks().join("post-merge"), "agent hook").unwrap();
+    eventually("quarantined", || !p.hooks().join("post-merge").exists());
+    g.final_sweep();
+    let (f, keys) = fake();
+    std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(500));
+        let _ = keys.send(b"\r".to_vec());
+    });
+    g.review_interactive(&f);
+    g.stop();
+    let r = fs::read_to_string(p.quarantine().join("resolved")).unwrap();
+    assert!(r.contains("kept_blocked"), "{r}");
+    assert_eq!(stored_sessions(&p.state)[0].unresolved, 0);
+}
+
+// @spec GATE-GRD-019
+#[test]
+fn grd_019_offline_review() {
+    let p = P::new();
+    finished_session(&p);
+    let (f, keys) = fake();
+    // Item 1 (the hook): restore. Item 2 (the config): keep blocked.
+    std::thread::spawn(move || {
+        for k in [&b"r"[..], b"\r", b"\r"] {
+            std::thread::sleep(Duration::from_millis(500));
+            let _ = keys.send(k.to_vec());
+        }
+    });
+    let out = review_stored(&p.state, "S1", &f).unwrap();
+    assert_eq!(out.len(), 2, "{out:?}");
+    let hook = p.hooks().join("post-merge");
+    assert_eq!(fs::read(&hook).unwrap(), b"agent hook");
+    assert_eq!(
+        fs::metadata(&hook).unwrap().permissions().mode() & 0o777,
+        0o700
+    );
+    let cfg = fs::read_to_string(p.project.join(".git/config")).unwrap();
+    assert!(!cfg.contains("evil"), "kept blocked: {cfg}");
+    assert!(f.log.lock().unwrap().join("").contains("post-merge"));
+    assert_eq!(stored_sessions(&p.state)[0].unresolved, 0);
+    assert_eq!(
+        review_stored(&p.state, "S1", &f).unwrap(),
+        vec![],
+        "nothing left"
+    );
+}
+
+// @spec GATE-GRD-019
+#[test]
+fn grd_019_offline_review_refuses_other_dir_and_symlinks() {
+    let p = P::new();
+    finished_session(&p);
+    // A different directory at the project path: refuse.
+    let aside = p.root.join("aside");
+    fs::rename(&p.project, &aside).unwrap();
+    fs::create_dir(&p.project).unwrap();
+    let (f, _keys) = fake();
+    assert!(review_stored(&p.state, "S1", &f).is_err());
+    fs::remove_dir(&p.project).unwrap();
+    fs::rename(&aside, &p.project).unwrap();
+    // The hooks dir replaced by a symlink: restoring must not write through it.
+    let outside = p.root.join("outside");
+    fs::create_dir(&outside).unwrap();
+    fs::rename(p.hooks(), p.root.join("hooks-aside")).unwrap();
+    std::os::unix::fs::symlink(&outside, p.hooks()).unwrap();
+    let (f, keys) = fake();
+    std::thread::spawn(move || {
+        for k in [&b"r"[..], b"\r", b"\r"] {
+            std::thread::sleep(Duration::from_millis(500));
+            let _ = keys.send(k.to_vec());
+        }
+    });
+    let _ = review_stored(&p.state, "S1", &f);
+    assert!(
+        !outside.join("post-merge").exists(),
+        "never followed the symlink"
+    );
+    assert!(
+        stored_sessions(&p.state)[0].unresolved >= 1,
+        "a failed restore stays unresolved"
+    );
 }
 
 struct Fake {

@@ -542,6 +542,93 @@ pub trait GuardSessions {
     fn review(&self, session: &GuardSession) -> Result<(), String>;
 }
 
+/// GATE's stored guard state under `<state dir>/guard/` (GATE-GRD-019), reviewed on the
+/// controlling terminal.
+pub struct StateGuardStore {
+    state_dir: PathBuf,
+}
+
+impl StateGuardStore {
+    pub fn new(state_dir: PathBuf) -> StateGuardStore {
+        StateGuardStore { state_dir }
+    }
+}
+
+impl GuardSessions for StateGuardStore {
+    fn list(&self) -> Vec<GuardSession> {
+        sandbox_core::gate::guard::stored_sessions(&self.state_dir)
+            .into_iter()
+            .map(|s| GuardSession {
+                session_id: s.session,
+                project: s.project,
+                project_id: s.project_id,
+                unresolved: s.unresolved,
+            })
+            .collect()
+    }
+    fn review(&self, session: &GuardSession) -> Result<(), String> {
+        let tty = TtyOverlay::open().map_err(|e| format!("/dev/tty: {e}"))?;
+        sandbox_core::gate::guard::review_stored(&self.state_dir, &session.session_id, &tty)
+            .map(|_| ())
+    }
+}
+
+/// The review overlay on the controlling terminal, in raw mode while an item is shown.
+struct TtyOverlay {
+    tty: std::fs::File,
+    raw: std::sync::Mutex<Option<sandbox_core::proc::pty::TerminalGuard>>,
+}
+
+impl TtyOverlay {
+    fn open() -> std::io::Result<TtyOverlay> {
+        let tty = std::fs::OpenOptions::new()
+            .read(true)
+            .write(true)
+            .open("/dev/tty")?;
+        Ok(TtyOverlay {
+            tty,
+            raw: std::sync::Mutex::new(None),
+        })
+    }
+}
+
+impl sandbox_core::gate::engine::Overlay for TtyOverlay {
+    fn open(&self) {
+        use std::os::fd::AsRawFd;
+        let fd = self.tty.as_raw_fd();
+        // SAFETY: valid descriptor; drop pending input before the item is drawn.
+        unsafe { libc::tcflush(fd, libc::TCIFLUSH) };
+        *self.raw.lock().unwrap_or_else(|e| e.into_inner()) =
+            sandbox_core::proc::pty::TerminalGuard::enter_raw(fd).ok();
+    }
+    fn write(&self, bytes: &[u8]) {
+        let _ = (&self.tty).write_all(bytes);
+    }
+    fn read(&self, timeout: std::time::Duration) -> Option<Vec<u8>> {
+        use std::io::Read;
+        use std::os::fd::AsRawFd;
+        let mut p = libc::pollfd {
+            fd: self.tty.as_raw_fd(),
+            events: libc::POLLIN,
+            revents: 0,
+        };
+        // SAFETY: one valid pollfd.
+        if unsafe { libc::poll(&mut p, 1, timeout.as_millis() as libc::c_int) } <= 0 {
+            return None;
+        }
+        let mut buf = [0u8; 64];
+        match (&self.tty).read(&mut buf) {
+            Ok(n) if n > 0 => Some(buf[..n].to_vec()),
+            _ => None,
+        }
+    }
+    fn close(&self) {
+        // Dropping the guard restores the saved attributes.
+        self.raw.lock().unwrap_or_else(|e| e.into_inner()).take();
+    }
+    fn nudge(&self) {}
+}
+
 // @spec CLI-GRD-001, CLI-GRD-002, CLI-GRD-003
 pub fn guard_review(id: Option<&str>, interactive: bool, store: &dyn GuardSessions) -> Outcome {
     if !interactive {

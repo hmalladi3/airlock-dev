@@ -336,6 +336,8 @@ enum Ptr {
 }
 
 struct Quarantined {
+    /// The item's number in `quarantine/manifest` (GATE-GRD-017).
+    n: usize,
     name: OsString,
     qpath: PathBuf,
     link: bool,
@@ -357,6 +359,8 @@ struct St {
     quarantined: Vec<Quarantined>,
     /// Agent versions of reverted config files, by path.
     agent_configs: HashMap<PathBuf, Vec<u8>>,
+    /// The latest manifest number of each reverted config file.
+    config_q: HashMap<PathBuf, usize>,
     qn: usize,
     noticed: bool,
 }
@@ -460,6 +464,10 @@ impl St {
                 fresh: empty,
             });
         }
+        let (dev, ino) = fd_id(self.project.fd()).unwrap_or((0, 0));
+        let mut proj = format!("{dev}\n{ino}\n").into_bytes();
+        proj.extend_from_slice(self.project_path.as_os_str().as_bytes());
+        record("project", &proj);
         let _ = write_private(&self.gdir.join("snapshot"), &out);
     }
 
@@ -491,6 +499,16 @@ impl St {
         }
         let qpath = qdir.join(format!("{:04}-{}", self.qn, name.to_string_lossy()));
         let _ = write_private(&qpath, content);
+        let rel = hooks_path.join(name);
+        let rel = rel.strip_prefix(&self.project_path).unwrap_or(&rel);
+        append_manifest(
+            &self.gdir,
+            self.qn,
+            if link { "link" } else { "hook" },
+            mode,
+            &qpath,
+            rel,
+        );
         if unlink {
             let _ = hooks.unlink(name);
         }
@@ -505,6 +523,7 @@ impl St {
             qpath.as_os_str().as_bytes(),
         ));
         self.quarantined.push(Quarantined {
+            n: self.qn,
             name: name.to_os_string(),
             qpath,
             link,
@@ -617,6 +636,17 @@ impl St {
                 reason,
             ));
             let path = c.path.clone();
+            self.qn += 1;
+            let qdir = self.gdir.join("quarantine");
+            {
+                use std::os::unix::fs::DirBuilderExt;
+                let _ = std::fs::DirBuilder::new().mode(0o700).create(&qdir);
+            }
+            let qpath = qdir.join(format!("{:04}-config", self.qn));
+            let _ = write_private(&qpath, &cur);
+            let rel = path.strip_prefix(&self.project_path).unwrap_or(&path);
+            append_manifest(&self.gdir, self.qn, "config", mode, &qpath, rel);
+            self.config_q.insert(path.clone(), self.qn);
             self.agent_configs.insert(path.clone(), cur);
             match self.report.reverted.iter_mut().find(|(p, _)| *p == path) {
                 Some((_, ks)) => {
@@ -770,7 +800,7 @@ const REVIEW_TIMEOUT: Duration = Duration::from_secs(120);
 
 impl Guard {
     /// Snapshot the guarded set into `<state dir>/guard/<session>/` and start watching.
-    // @spec GATE-GRD-004, GATE-GRD-005, GATE-GRD-006, GATE-GRD-008, GATE-GRD-009, GATE-GRD-010, GATE-GRD-011, GATE-GRD-016
+    // @spec GATE-GRD-004, GATE-GRD-005, GATE-GRD-006, GATE-GRD-008, GATE-GRD-009, GATE-GRD-010, GATE-GRD-011, GATE-GRD-016, GATE-GRD-017
     pub fn start(
         project: &Path,
         state_dir: &Path,
@@ -800,6 +830,7 @@ impl Guard {
             report: Report::default(),
             quarantined: vec![],
             agent_configs: HashMap::new(),
+            config_q: HashMap::new(),
             qn: 0,
             noticed: false,
         };
@@ -932,7 +963,7 @@ impl Guard {
     }
 
     /// The session-end review overlay (GATE-GRD-014).
-    // @spec GATE-GRD-014
+    // @spec GATE-GRD-014, GATE-GRD-018
     pub fn review_interactive(&self, overlay: &dyn Overlay) {
         self.halt();
         let mut st = lock(&self.st);
@@ -948,7 +979,7 @@ impl Guard {
                     .display()
                     .to_string()
             };
-            let (label, kind, mut body, blocked, key) = match &item {
+            let (label, kind, body, blocked, key) = match &item {
                 ItemKind::Hook(i) => {
                     let q = &st.quarantined[*i];
                     let content = std::fs::read(&q.qpath).unwrap_or_default();
@@ -994,68 +1025,7 @@ impl Guard {
                     (r, "review", b, false, 'v')
                 }
             };
-            body.insert(
-                0,
-                format!("project guard review, item {} of {total}", n + 1),
-            );
-            body.push(String::new());
-            let choice = if blocked {
-                "kept blocked by default — [r] restore the agent's version   [Enter] keep blocked"
-                    .to_string()
-            } else {
-                "kept by default — [v] revert to the session-start version   [Enter] keep"
-                    .to_string()
-            };
-            let confirm = if blocked {
-                "press Enter to restore the agent's version, any other key to go back"
-            } else {
-                "press Enter to revert, any other key to go back"
-            };
-            let draw = |extra: &str| {
-                let mut b = body.clone();
-                b.push(extra.to_string());
-                ui::frame("guard", &b)
-            };
-            let mut lines = draw(&choice);
-            overlay.open();
-            let mut bytes = ui::preamble();
-            bytes.extend(ui::draw(&lines));
-            overlay.write(&bytes);
-            let drawn = Instant::now();
-            let mut dec = KeyDecoder::default();
-            let mut confirming = false;
-            let act = 'item: loop {
-                if drawn.elapsed() >= REVIEW_TIMEOUT {
-                    break false;
-                }
-                let Some(input) = overlay.read(Duration::from_millis(50)) else {
-                    continue;
-                };
-                if drawn.elapsed() < REVIEW_GUARD {
-                    continue;
-                }
-                for k in dec.feed(&input) {
-                    if confirming {
-                        if k == Key::Enter {
-                            break 'item true;
-                        }
-                        confirming = false;
-                        lines = draw(&choice);
-                        overlay.write(&ui::draw(&lines));
-                    } else if k == Key::Char(key) {
-                        confirming = true;
-                        lines = draw(confirm);
-                        overlay.write(&ui::draw(&lines));
-                    } else if matches!(
-                        k,
-                        Key::Enter | Key::Esc | Key::Char('d') | Key::CtrlC | Key::CtrlD
-                    ) {
-                        break 'item false;
-                    }
-                }
-            };
-            overlay.write(&ui::clear(lines.len()));
-            overlay.close();
+            let act = ask_item(overlay, body, n, total, blocked, key);
             let outcome = match (&item, act) {
                 (ItemKind::Hook(i), true) => {
                     let q = &st.quarantined[*i];
@@ -1114,6 +1084,14 @@ impl Guard {
                 (ItemKind::Review(_), false) => "kept",
                 (_, false) => "kept_blocked",
             };
+            let n = match &item {
+                ItemKind::Hook(i) => Some(st.quarantined[*i].n),
+                ItemKind::Config(p) => st.config_q.get(p).copied(),
+                ItemKind::Review(_) => None,
+            };
+            if let Some(n) = n {
+                append_resolved(&st.gdir, n, outcome);
+            }
             self.review_event(&label, kind, outcome);
         }
         overlay.nudge();
@@ -1160,6 +1138,302 @@ impl Drop for Guard {
     }
 }
 
+/// Show one review item and wait for the developer's choice: `true` when they confirmed
+/// `key` (restore or revert), `false` to keep the default (GATE-GRD-014).
+fn ask_item(
+    overlay: &dyn Overlay,
+    mut body: Vec<String>,
+    n: usize,
+    total: usize,
+    blocked: bool,
+    key: char,
+) -> bool {
+    body.insert(
+        0,
+        format!("project guard review, item {} of {total}", n + 1),
+    );
+    body.push(String::new());
+    let choice = if blocked {
+        "kept blocked by default — [r] restore the agent's version   [Enter] keep blocked"
+    } else {
+        "kept by default — [v] revert to the session-start version   [Enter] keep"
+    };
+    let confirm = if blocked {
+        "press Enter to restore the agent's version, any other key to go back"
+    } else {
+        "press Enter to revert, any other key to go back"
+    };
+    let draw = |extra: &str| {
+        let mut b = body.clone();
+        b.push(extra.to_string());
+        ui::frame("guard", &b)
+    };
+    let mut lines = draw(choice);
+    overlay.open();
+    let mut bytes = ui::preamble();
+    bytes.extend(ui::draw(&lines));
+    overlay.write(&bytes);
+    let drawn = Instant::now();
+    let mut dec = KeyDecoder::default();
+    let mut confirming = false;
+    let act = 'item: loop {
+        if drawn.elapsed() >= REVIEW_TIMEOUT {
+            break false;
+        }
+        let Some(input) = overlay.read(Duration::from_millis(50)) else {
+            continue;
+        };
+        if drawn.elapsed() < REVIEW_GUARD {
+            continue;
+        }
+        for k in dec.feed(&input) {
+            if confirming {
+                if k == Key::Enter {
+                    break 'item true;
+                }
+                confirming = false;
+                lines = draw(choice);
+                overlay.write(&ui::draw(&lines));
+            } else if k == Key::Char(key) {
+                confirming = true;
+                lines = draw(confirm);
+                overlay.write(&ui::draw(&lines));
+            } else if matches!(
+                k,
+                Key::Enter | Key::Esc | Key::Char('d') | Key::CtrlC | Key::CtrlD
+            ) {
+                break 'item false;
+            }
+        }
+    };
+    overlay.write(&ui::clear(lines.len()));
+    overlay.close();
+    act
+}
+
+/// Device and inode of an open descriptor.
+fn fd_id(fd: RawFd) -> Option<(u64, u64)> {
+    let mut st: libc::stat = unsafe { std::mem::zeroed() };
+    // SAFETY: valid descriptor and buffer.
+    (unsafe { libc::fstat(fd, &mut st) } == 0).then_some((st.st_dev as u64, st.st_ino as u64))
+}
+
+fn append(path: &Path, bytes: &[u8]) {
+    use std::io::Write;
+    use std::os::unix::fs::OpenOptionsExt;
+    if let Ok(mut f) = std::fs::OpenOptions::new()
+        .append(true)
+        .create(true)
+        .mode(0o600)
+        .custom_flags(libc::O_NOFOLLOW)
+        .open(path)
+    {
+        let _ = f.write_all(bytes);
+    }
+}
+
+/// Append one `quarantine/manifest` record (GATE-GRD-017).
+fn append_manifest(gdir: &Path, n: usize, kind: &str, mode: u32, qpath: &Path, rel: &Path) {
+    let q = qpath.file_name().unwrap_or_default().as_bytes();
+    let r = rel.as_os_str().as_bytes();
+    let mut rec = format!("{n} {kind} {:o} {} {}\n", mode & 0o7777, q.len(), r.len()).into_bytes();
+    rec.extend_from_slice(q);
+    rec.extend_from_slice(r);
+    rec.push(b'\n');
+    append(&gdir.join("quarantine/manifest"), &rec);
+}
+
+/// Record a review's decision on item `n` (GATE-GRD-018).
+fn append_resolved(gdir: &Path, n: usize, outcome: &str) {
+    append(
+        &gdir.join("quarantine/resolved"),
+        format!("{n} {outcome}\n").as_bytes(),
+    );
+}
+
+/// One stored quarantine item.
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct StoredItem {
+    n: usize,
+    kind: String,
+    mode: u32,
+    file: OsString,
+    rel: PathBuf,
+}
+
+fn parse_manifest(bytes: &[u8]) -> Vec<StoredItem> {
+    let mut out = vec![];
+    let mut i = 0;
+    while let Some(nl) = bytes[i..].iter().position(|b| *b == b'\n') {
+        let head = String::from_utf8_lossy(&bytes[i..i + nl]).into_owned();
+        let f: Vec<&str> = head.split(' ').collect();
+        let parsed = (|| {
+            let n = f.first()?.parse().ok()?;
+            let mode = u32::from_str_radix(f.get(2)?, 8).ok()?;
+            let ql: usize = f.get(3)?.parse().ok()?;
+            let rl: usize = f.get(4)?.parse().ok()?;
+            Some((n, f.get(1)?.to_string(), mode, ql, rl))
+        })();
+        let Some((n, kind, mode, ql, rl)) = parsed else {
+            break;
+        };
+        let start = i + nl + 1;
+        let Some(payload) = bytes.get(start..start + ql + rl) else {
+            break;
+        };
+        out.push(StoredItem {
+            n,
+            kind,
+            mode,
+            file: OsStr::from_bytes(&payload[..ql]).to_os_string(),
+            rel: PathBuf::from(OsStr::from_bytes(&payload[ql..])),
+        });
+        i = start + ql + rl + 1;
+        if i > bytes.len() {
+            break;
+        }
+    }
+    out
+}
+
+/// The latest record per path that no review has decided (GATE-GRD-018).
+fn unresolved(gdir: &Path) -> Vec<StoredItem> {
+    let items =
+        parse_manifest(&std::fs::read(gdir.join("quarantine/manifest")).unwrap_or_default());
+    let resolved: Vec<usize> = std::fs::read_to_string(gdir.join("quarantine/resolved"))
+        .unwrap_or_default()
+        .lines()
+        .filter_map(|l| l.split(' ').next()?.parse().ok())
+        .collect();
+    let mut latest: Vec<StoredItem> = vec![];
+    for it in items {
+        match latest.iter_mut().find(|x| x.rel == it.rel) {
+            Some(x) => *x = it,
+            None => latest.push(it),
+        }
+    }
+    latest.retain(|it| !resolved.contains(&it.n));
+    latest
+}
+
+/// The `project` record of a session's snapshot: (device, inode, path).
+fn stored_project(gdir: &Path) -> Option<((u64, u64), PathBuf)> {
+    let b = std::fs::read(gdir.join("snapshot")).ok()?;
+    let mut i = 0;
+    while let Some(nl) = b[i..].iter().position(|c| *c == b'\n') {
+        let head = String::from_utf8_lossy(&b[i..i + nl]).into_owned();
+        let (name, len) = head.rsplit_once('\t')?;
+        let len: usize = len.parse().ok()?;
+        let start = i + nl + 1;
+        let body = b.get(start..start + len)?;
+        if name == "project" {
+            let mut parts = body.splitn(3, |c| *c == b'\n');
+            let dev = std::str::from_utf8(parts.next()?).ok()?.parse().ok()?;
+            let ino = std::str::from_utf8(parts.next()?).ok()?.parse().ok()?;
+            let path = PathBuf::from(OsStr::from_bytes(parts.next()?));
+            return Some(((dev, ino), path));
+        }
+        i = start + len + 1;
+        if i >= b.len() {
+            break;
+        }
+    }
+    None
+}
+
+/// A finished session's stored guard state (GATE-GRD-019).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StoredSession {
+    pub session: String,
+    pub project: PathBuf,
+    /// Device and inode of the project directory at session start.
+    pub project_id: (u64, u64),
+    pub unresolved: usize,
+}
+
+/// Every session under `<state dir>/guard/` with a project record, by session id (ULIDs sort
+/// by time, so oldest first).
+// @spec GATE-GRD-019
+pub fn stored_sessions(state_dir: &Path) -> Vec<StoredSession> {
+    let Ok(rd) = std::fs::read_dir(state_dir.join("guard")) else {
+        return vec![];
+    };
+    let mut out: Vec<StoredSession> = rd
+        .flatten()
+        .filter_map(|e| {
+            let session = e.file_name().into_string().ok()?;
+            let gdir = e.path();
+            let (project_id, project) = stored_project(&gdir)?;
+            Some(StoredSession {
+                session,
+                project,
+                project_id,
+                unresolved: unresolved(&gdir).len(),
+            })
+        })
+        .collect();
+    out.sort_by(|a, b| a.session.cmp(&b.session));
+    out
+}
+
+/// Review a finished session's unresolved items from its stored state (GATE-GRD-019).
+/// Returns each decided item's path and outcome.
+// @spec GATE-GRD-019
+pub fn review_stored(
+    state_dir: &Path,
+    session: &str,
+    overlay: &dyn Overlay,
+) -> Result<Vec<(PathBuf, &'static str)>, String> {
+    let gdir = state_dir.join("guard").join(session);
+    let (id, project_path) =
+        stored_project(&gdir).ok_or_else(|| format!("no stored guard state for {session}"))?;
+    let project =
+        Dir::open(&project_path).map_err(|e| format!("{}: {e}", project_path.display()))?;
+    if fd_id(project.fd()) != Some(id) {
+        return Err(format!(
+            "{} is no longer the directory session {session} ran in (device and inode differ)",
+            project_path.display()
+        ));
+    }
+    let items = unresolved(&gdir);
+    let total = items.len();
+    let mut out = vec![];
+    for (i, it) in items.iter().enumerate() {
+        let content = std::fs::read(gdir.join("quarantine").join(&it.file)).unwrap_or_default();
+        let shown = ui::sanitize(&it.rel.display().to_string(), ui::PATH_CAP);
+        let mut body = vec![match it.kind.as_str() {
+            "config" => format!("reverted git config (the agent's version): {shown}"),
+            _ => format!("quarantined git hook: {shown}"),
+        }];
+        body.extend(line_diff(b"", &content));
+        let act = ask_item(overlay, body, i, total, true, 'r');
+        let outcome = if act {
+            let name = it.rel.file_name().map(OsStr::to_os_string);
+            let restored = name.and_then(|name| {
+                let d = project
+                    .walk(it.rel.parent().unwrap_or(Path::new("")))
+                    .ok()?;
+                if it.kind == "link" {
+                    let _ = d.unlink(&name);
+                    d.symlink(&content, &name).ok()
+                } else {
+                    d.write_atomic(&name, &content, it.mode).ok()
+                }
+            });
+            if restored.is_none() {
+                // Left unresolved: the path no longer leads where it did without a symlink.
+                continue;
+            }
+            "restored"
+        } else {
+            "kept_blocked"
+        };
+        append_resolved(&gdir, it.n, outcome);
+        out.push((it.rel.clone(), outcome));
+    }
+    Ok(out)
+}
+
 /// Quarantine items left by sessions without a seal: (session, count) (GATE-GRD-013).
 // @spec GATE-GRD-013
 pub fn leftovers(state_dir: &Path, sessions_dir: &Path) -> Vec<(String, usize)> {
@@ -1179,7 +1453,7 @@ pub fn leftovers(state_dir: &Path, sessions_dir: &Path) -> Vec<(String, usize)> 
             if sealed.contains(&name) {
                 return None;
             }
-            let n = std::fs::read_dir(e.path().join("quarantine")).ok()?.count();
+            let n = unresolved(&e.path()).len();
             (n > 0).then_some((name, n))
         })
         .collect();

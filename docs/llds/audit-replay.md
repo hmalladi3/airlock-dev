@@ -59,7 +59,7 @@ A session log is a sequence of **records**. Record 0 is the header (`session.sta
 | `dns.resolve` | EGR | hostname, decision, answer count |
 | `cred.inject` | CRED | credential **name**, destination host, decision. **Never the value.** |
 | `cred.withheld` | CRED | credential name, attempted destination, reason (`credential_unavailable`, `invalid_value`, `destination_mismatch`, `foreign_credential`, `position_not_header`, `plaintext`, `audit_degraded`) |
-| `gate.decision` | GATE | action class, matched rule ids with provenance, outcome (`allow`, `deny`, `approve_once`, `allow_session`, `allowlist`, `denied_noninteractive`, `auto_denied_repeat`, `auto_denied_flood`, `flood_override`, `prompt_queue_full`, `timeout`, `cancelled`, `shutdown`, `audit_degraded`), time spent waiting |
+| `gate.decision` | GATE | action class, matched rule ids with provenance, outcome (`allow`, `deny`, `approve_once`, `allow_session`, `allowlist`, `denied_noninteractive`, `auto_denied_repeat`, `auto_denied_flood`, `flood_override`, `prompt_queue_full`, `timeout`, `user_cancelled` (the developer denied the prompt), `cancelled`, `shutdown`, `audit_degraded`), time spent waiting |
 | `guard.quarantine` | GATE | guarded hook path, hash and size of the quarantined file (never content), quarantine location |
 | `guard.revert` | GATE | config file, reverted key names (never values), reason (`dangerous_key`, `gitdir_changed`) |
 | `guard.restored` | GATE | item restored by the developer at session-end review |

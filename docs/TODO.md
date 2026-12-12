@@ -23,7 +23,6 @@
   - D8 → CLI: own the "interactive" term (stdin && stdout TTY && !--non-interactive)
   - CRED → CLI: `airlock secret set <name>` (os-store format), `airlock secret reset-placeholders`; `airlock init` subscription-auth walkthrough (`claude setup-token` → `airlock secret set claude-oauth`) and agent credential-file warning
   - EGR → CLI: `airlock trust install|uninstall|refresh|rotate`
-  - GATE → CLI: `airlock guard review <session>`
   - REL: compatibility matrix entries for proxy-ignoring clients (Node < 22.21 raw `http`, JVM), Keychain-only clients on intercepted hosts, ECH fallback
 - **README/REL positioning (locked 2026-12-10, not yet written into `release.md`):** quote measured macOS Seatbelt timings (compile 3.7–5.6 ms, cached apply 14–23 µs, start-up target < 1.5 ms); stack auto-detection belongs only to `airlock init`, while `airlock run` detects only the agent command; OSS v1 claims stay limited to the `PolicyProvider`/`AuditSink` traits; publish no external comparison numbers about nono unless they are verified at release time
 - **Pre-launch checklist — blocks only the first public tagged release (REL-SIGN-001/004), not Phase 5–7 work, which uses ad-hoc signing (REL-SIGN-006):**
@@ -48,13 +47,12 @@
   - **Read-only commands resolve with the session temp dir's placement** (`<state>/slots/0/tmp` on macOS, `/tmp/airlock-session` on Linux) rather than `/tmp`, which overlapped homes under `/tmp`
   - **One audit clock:** the session starts `audit::time::now_ns()` together with its wall-clock start and uses it for every record, as the proxy and GATE already did (records were out of order before)
   - **gnome-keyring installed in al-k515** (with `libsecret-tools`) for the Secret Service tests; the test skips when no provider is running or the keyring is locked
-  - **Not wired yet:** `ttyname` fails inside the macOS sandbox (it enumerates `/dev`; MAC profile); `guard review` lists nothing until the GATE decision below
+  - **Not wired yet:** `ttyname` fails inside the macOS sandbox (it enumerates `/dev`; MAC profile)
   - **REL choices:** the `[profile.release]` uses `split-debuginfo = "packed"` + `strip = "symbols"` so `.debug`/`.dSYM` ship separately; compat runs scenarios in-process from `cargo xtask compat` (no `compat/run.sh`); scenarios that need a server (git, npm, curl) run live only until local fixture servers exist; bench request latency reports `null` until `bench/latency.py` (TLS fixture client) exists; library crates are publishable with versioned path deps; README limitations kept under `### Security limitations` inside `## Threat model` so MAC-GAP-001 and REL-REPO-004 both hold; old clippy findings in test files fixed so CI's `-D warnings` passes
   - **`aud_writer` `open_run_is_flushed_within_about_a_second…` is timing-sensitive:** fails under the full parallel workspace run on macOS, passes alone
 
 - **Batch 4 Phase 5 decisions (CLI + REL), for review:**
   - **CLI LLD base layer narrowed** (*Built-in base layer*): it now lists only what POL's `base_layer` holds. Platform base grants stay with LNX/MAC and built-in gate rules with GATE (`[builtin]`). This closes the cross-segment item from Batch 3
-  - **`guard review` needs GATE work (cross-segment gap):** CLI-GRD-001..003 need GATE to persist, per session, the project dir's device and inode and each quarantined item's original path and mode, and to offer a review API for a finished session. Today Guard keeps only `<state>/guard/<session>/quarantine/NNNN-name` and `snapshot-review.json`. The CLI side tests against a `GuardSessions` trait seam. Decide: add GATE specs for the stored metadata and the offline review (GATE segment), or narrow CLI-GRD
   - **`sessions` reads each log's `session.start` and `session.end`:** the audit index holds no project, command or exit code
   - **REL-INST-002 vs `publish = false`:** `cargo install airlock --locked` from crates.io needs `sandbox-core`, `egress`, `sandbox-linux` and `sandbox-macos` published too. Phase 6 would remove the `publish = false` added in Batch 3 and give every path dependency a version, which also keeps cargo-deny's wildcard check passing. Alternative: narrow REL-INST-002 to `cargo install --git`
   - **REL artefact paths the tests fix:**
@@ -97,6 +95,7 @@
 
 ## Done
 
+- 2026-12-12: `airlock guard review` wired to GATE's stored state: the snapshot's `project` record, `quarantine/manifest` and `quarantine/resolved` (GATE-GRD-017..019, CLI-GRD-001..003); a developer's deny on a prompt records `user_cancelled` (GATE-CH-001). Test races fixed in `gate_guard` (`grd_006_009` hook written non-atomically, `grd_011` event after the write)
 - 2026-12-12: Pre-launch macOS compat fixes: base layer reads git's global config (CLI-BASE-001); `kern.version`/`hw.machine` sysctls for `uname`/Node (MAC-BASE-009); read-only `xcrun_db` in the Darwin user temp dir (MAC-BASE-015); user-layer `[terminal] new_ptys` switch, off by default (POL-FILE-008, POL-MERGE-013, MAC-BASE-014, LNX-FS-010; MAC/LNX Open Q1 resolved); compat scenarios gain `expect_<os>` and `probe`, the multiprocessing scenario passes on macOS, and the runner writes its config 0700/0600. Fixture compat green on macOS 15.6, Linux 5.15 and 6.8
 - 2026-12-12: Start-up bar restated as airlock's pre-spawn setup (`setup_ns`, CLI-PERF-002); end-to-end exec delta published in `docs/bench.md` and README
 - 2026-12-11: Batch 3 Phase 6: EGR implemented (strict HTTP/1.1 proxy, tunnels and interception, DNS pool, corporate-proxy chaining, CA and leaf cache, trust files, `airlock trust` commands, agent environment); 77 of 80 EGR specs `[x]`
