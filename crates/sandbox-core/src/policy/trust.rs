@@ -312,7 +312,7 @@ pub fn trust_gate(
 }
 
 /// Everything a project layer adds, one grant per line.
-fn effective_grants(l: &PolicyLayer) -> Vec<String> {
+pub fn effective_grants(l: &PolicyLayer) -> Vec<String> {
     let mut g = vec![];
     g.extend(l.extends.iter().map(|r| format!("preset {}", r.value)));
     g.extend(

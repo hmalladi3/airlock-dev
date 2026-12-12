@@ -153,6 +153,8 @@ pub enum AbortReason {
     KernelUnsupported,
     IntegrityCheckFailed,
     SinkOpenFailed,
+    /// The developer cancelled before the agent started (CLI-RUN-007).
+    UserCancelled,
 }
 
 impl AbortReason {
@@ -163,6 +165,7 @@ impl AbortReason {
             AbortReason::KernelUnsupported => "kernel_unsupported",
             AbortReason::IntegrityCheckFailed => "integrity_check_failed",
             AbortReason::SinkOpenFailed => "sink_open_failed",
+            AbortReason::UserCancelled => "user_cancelled",
         }
     }
 }

@@ -123,20 +123,17 @@ fn sec_001_set_reads_and_validates() {
 
 // @spec CLI-SEC-002
 #[test]
-fn sec_002_keychain_argv() {
-    let v = secret::keychain_add_argv("github", Path::new("/usr/local/bin/airlock"));
-    assert_eq!(v[0], "/usr/bin/security");
-    assert_eq!(v[1], "add-generic-password");
-    let has = |a: &str, b: &str| v.windows(2).any(|w| w[0] == a && w[1] == b);
-    assert!(
-        has("-s", "airlock") && has("-a", "github") && has("-T", "/usr/local/bin/airlock"),
-        "{v:?}"
+fn sec_002_keychain_item() {
+    let k = secret::keychain_item("github", Path::new("/usr/local/bin/airlock"));
+    assert_eq!(
+        (k.service.as_str(), k.account.as_str()),
+        ("airlock", "github")
     );
-    assert!(v.iter().any(|a| a == "-U"), "update in place: {v:?}");
-    assert!(v.iter().any(|a| a.ends_with("login.keychain-db")), "{v:?}");
+    assert_eq!(k.keychain, "login.keychain-db");
+    assert_eq!(k.trusted_application, Path::new("/usr/local/bin/airlock"));
     assert!(
-        !v.iter().any(|a| a == "-w"),
-        "the value is never on the command line: {v:?}"
+        k.replace_existing,
+        "an existing item is replaced so its access list is rebuilt"
     );
 }
 
@@ -607,7 +604,8 @@ fn grd_002_project_identity() {
     let p = d.path().join("proj");
     std::fs::create_dir(&p).unwrap();
     let s = gs("01JA", &p, 1);
-    std::fs::remove_dir(&p).unwrap();
+    // Move the original aside (not removed): a removed directory's inode can be reused at once.
+    std::fs::rename(&p, d.path().join("old")).unwrap();
     std::fs::create_dir(d.path().join("other")).unwrap();
     std::fs::rename(d.path().join("other"), &p).unwrap();
     let g = Guards {

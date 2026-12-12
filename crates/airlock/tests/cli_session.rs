@@ -132,6 +132,7 @@ fn logs(w: &World) -> Vec<Vec<Value>> {
         .map(|rd| {
             rd.map(|e| e.unwrap().path())
                 .filter(|p| p.extension().is_some_and(|e| e == "jsonl"))
+                .filter(|p| p.file_name().is_some_and(|n| n != "index.jsonl"))
                 .collect()
         })
         .unwrap_or_default();
@@ -360,6 +361,9 @@ fn perf_002_added_startup() -> Result<(), Failed> {
 }
 
 fn main() {
+    // Fixtures are written with the usual 022 umask whatever the host's default (Ubuntu: 002):
+    // airlock's integrity check refuses group-writable config.
+    unsafe { libc::umask(0o022) };
     let argv: Vec<String> = std::env::args().collect();
     if argv.get(1).map(String::as_str) == Some("--cli-session") {
         child(&argv[2..]);

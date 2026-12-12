@@ -14,6 +14,17 @@ pub struct Settings {
 
 // @spec CLI-SET-001
 pub fn derive(shutdown_grace: Option<u32>, audit: &AuditSection) -> Settings {
-    let _ = (shutdown_grace, audit);
-    todo!()
+    Settings {
+        shutdown_grace: sandbox_core::proc::lifecycle::grace_period(shutdown_grace),
+        retention: Retention::from_config(
+            audit.retention_days,
+            audit.retention_sessions,
+            audit.retention_max_bytes,
+        ),
+        internal_domains: audit
+            .internal_domains
+            .iter()
+            .map(|d| d.to_string())
+            .collect(),
+    }
 }

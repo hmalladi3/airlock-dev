@@ -2,6 +2,7 @@
 //! (CLI-OUT, CLI-SUM).
 
 use std::io::Write;
+use std::sync::Mutex;
 use std::time::Duration;
 
 use sandbox_core::policy::EnvSnapshot;
@@ -24,15 +25,50 @@ pub struct StartupInfo {
 /// The startup line (one line, without a trailing newline).
 // @spec CLI-OUT-001, CLI-OUT-004, CLI-INT-002, CLI-HINT-004
 pub fn startup_line(i: &StartupInfo, quiet: bool) -> String {
-    let _ = (i, quiet);
-    todo!()
+    if quiet {
+        return format!("airlock [{}]", i.sigil);
+    }
+    let preset = i.preset.as_deref().unwrap_or("none");
+    let creds = if i.credentials.is_empty() {
+        "none".to_string()
+    } else {
+        i.credentials
+            .iter()
+            .map(|(n, hosts)| format!("{n}→{}", hosts.join(",")))
+            .collect::<Vec<_>>()
+            .join(" ")
+    };
+    let mut l = format!(
+        "airlock: session {} [{}] · preset {preset} · net {} hosts · credentials {creds} · replay: airlock replay last",
+        i.session_id, i.sigil, i.hosts
+    );
+    if !i.interactive {
+        l.push_str(" · non-interactive: unknown hosts and gated actions are denied");
+    }
+    if i.suggest_init {
+        l.push_str(" · no airlock.toml: run airlock init");
+    }
+    l
 }
 
 /// The framed `--unsafe-no-kernel-sandbox` banner naming each lost protection.
 // @spec CLI-OUT-005
 pub fn unsafe_banner(lost: &[String]) -> String {
-    let _ = lost;
-    todo!()
+    let mut lines = vec![
+        "airlock: UNSAFE: --unsafe-no-kernel-sandbox is in effect".to_string(),
+        "This session runs WITHOUT these protections:".to_string(),
+    ];
+    lines.extend(lost.iter().map(|l| format!("  - {l}")));
+    let w = lines.iter().map(|l| l.chars().count()).max().unwrap_or(0);
+    let bar = format!("+{}+", "-".repeat(w + 2));
+    let mut out = vec![bar.clone()];
+    out.extend(
+        lines
+            .iter()
+            .map(|l| format!("| {l}{} |", " ".repeat(w - l.chars().count()))),
+    );
+    out.push(bar);
+    out.join("\n") + "\n"
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -51,34 +87,68 @@ pub struct Notice {
 
 /// Where components send notices after start-up begins.
 pub struct NoticeSink {
-    _p: (),
+    inner: Mutex<SinkState>,
+}
+
+struct SinkState {
+    interactive: bool,
+    spawned: bool,
+    out: Box<dyn Write + Send>,
+    held: Vec<Notice>,
+}
+
+/// One notice as a stderr line.
+pub fn notice_line(n: &Notice) -> String {
+    let sev = match n.severity {
+        Severity::Info => "",
+        Severity::Warning => "warning: ",
+        Severity::Error => "error: ",
+    };
+    match &n.fix {
+        Some(f) => format!("airlock: {sev}{} ({f})", n.text),
+        None => format!("airlock: {sev}{}", n.text),
+    }
 }
 
 impl NoticeSink {
     /// `out` is stderr.
     pub fn new(interactive: bool, out: Box<dyn Write + Send>) -> NoticeSink {
-        let _ = (interactive, out);
-        todo!()
+        NoticeSink {
+            inner: Mutex::new(SinkState {
+                interactive,
+                spawned: false,
+                out,
+                held: vec![],
+            }),
+        }
     }
     /// The agent has been spawned: from now on interactive sessions hold notices.
     pub fn spawned(&self) {
-        todo!()
+        self.lock().spawned = true;
+    }
+
+    fn lock(&self) -> std::sync::MutexGuard<'_, SinkState> {
+        self.inner.lock().unwrap_or_else(|e| e.into_inner())
     }
     // @spec CLI-OUT-002, CLI-OUT-003
     pub fn emit(&self, n: Notice) {
-        let _ = n;
-        todo!()
+        let mut st = self.lock();
+        if st.interactive && st.spawned {
+            st.held.push(n);
+        } else {
+            let line = notice_line(&n);
+            let _ = writeln!(st.out, "{line}");
+        }
     }
     /// The notices held for the session-end summary.
     pub fn held(&self) -> Vec<Notice> {
-        todo!()
+        self.lock().held.clone()
     }
 }
 
 // @spec CLI-OUT-006
 pub fn use_color(stderr_tty: bool, env: &EnvSnapshot) -> bool {
-    let _ = (stderr_tty, env);
-    todo!()
+    stderr_tty && env.get("NO_COLOR").is_none()
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -105,6 +175,68 @@ pub struct SummaryInput {
 /// The session-end summary; `None` when `--quiet` and nothing happened.
 // @spec CLI-SUM-001, CLI-OUT-004, CLI-OUT-005
 pub fn summary(s: &SummaryInput, quiet: bool) -> Option<String> {
-    let _ = (s, quiet);
-    todo!()
+    let eventful = s.denied > 0
+        || s.prompts.iter().any(|(_, n)| *n > 0)
+        || s.guard_items > 0
+        || !s.notices.is_empty()
+        || !s.foreign_hints.is_empty()
+        || s.seal != "sealed";
+    if quiet && !eventful && s.unsafe_banner.is_none() {
+        return None;
+    }
+    let mut o = String::new();
+    if let Some(b) = &s.unsafe_banner {
+        o.push_str(b);
+        if !b.ends_with('\n') {
+            o.push('\n');
+        }
+    }
+    o.push_str(&format!(
+        "airlock: session {} ended · {} · {}\n",
+        s.session_id,
+        duration(s.duration),
+        s.exit
+    ));
+    let mut counts = format!("  requests: {} allowed, {} denied", s.allowed, s.denied);
+    if !s.prompts.is_empty() {
+        let p: Vec<String> = s.prompts.iter().map(|(k, n)| format!("{k} {n}")).collect();
+        counts.push_str(&format!(" · prompts: {}", p.join(", ")));
+    }
+    counts.push_str(&format!(" · credential injections: {}\n", s.injections));
+    o.push_str(&counts);
+    if !s.denied_hosts.is_empty() {
+        o.push_str("  denied hosts (to allow one, add it to network.allow in airlock.toml):\n");
+        for (h, n) in s.denied_hosts.iter().take(5) {
+            o.push_str(&format!("    {h} ({n})\n"));
+        }
+    }
+    for h in &s.foreign_hints {
+        o.push_str(&format!("  credential hint: {h}\n"));
+    }
+    if s.guard_items > 0 {
+        o.push_str(&format!(
+            "  guard: {} item(s) need review: airlock guard review {}\n",
+            s.guard_items, s.session_id
+        ));
+    }
+    for n in &s.notices {
+        o.push_str(&format!(
+            "  {}\n",
+            notice_line(n).trim_start_matches("airlock: ")
+        ));
+    }
+    o.push_str(&format!(
+        "  audit: {} · airlock replay {}\n",
+        s.seal, s.session_id
+    ));
+    Some(o)
+}
+
+fn duration(d: Duration) -> String {
+    let t = d.as_secs();
+    match (t / 3600, (t / 60) % 60, t % 60) {
+        (0, 0, s) => format!("{s}s"),
+        (0, m, s) => format!("{m}m{s:02}s"),
+        (h, m, s) => format!("{h}h{m:02}m{s:02}s"),
+    }
 }

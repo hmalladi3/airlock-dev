@@ -250,6 +250,14 @@ inject = { header = "Authorization", scheme = "bearer" }"#,
     ),
 ];
 
+/// The TOML fields of catalog entry `name`, without `source` (CRED-CAT-001).
+pub fn catalog_entry(name: &str) -> Option<&'static str> {
+    CATALOG
+        .iter()
+        .find(|(_, body)| body.starts_with(&format!("name = \"{name}\"\n")))
+        .map(|(_, body)| *body)
+}
+
 /// The source variables of catalog entry `name`, in order of preference (CRED-CAT-001).
 pub fn catalog_sources(name: &str) -> Option<&'static [&'static str]> {
     CATALOG

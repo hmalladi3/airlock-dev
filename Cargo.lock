@@ -23,6 +23,7 @@ version = "0.1.0"
 dependencies = [
  "airlock-testkit",
  "egress",
+ "getrandom 0.3.4",
  "libc",
  "sandbox-core",
  "sandbox-linux",
@@ -30,6 +31,8 @@ dependencies = [
  "serde_json",
  "tempfile",
  "toml",
+ "toml_edit",
+ "ulid",
 ]
 
 [[package]]

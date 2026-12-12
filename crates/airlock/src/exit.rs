@@ -14,8 +14,11 @@ pub enum CmdError {
 /// The exit code of a command other than `run` and `verify`.
 // @spec CLI-EXIT-003
 pub fn command_code(r: &Result<(), CmdError>) -> i32 {
-    let _ = r;
-    todo!()
+    match r {
+        Ok(()) => 0,
+        Err(CmdError::Failure(_)) => 1,
+        Err(CmdError::Usage(_)) => USAGE,
+    }
 }
 
 /// After the agent ran: the exit code to use and the line for the summary when airlock's audit
@@ -25,6 +28,7 @@ pub fn after_agent(
     agent: &sandbox_core::proc::exit::AgentOutcome,
     audit_failure: Option<&str>,
 ) -> (sandbox_core::proc::exit::ExitPlan, Option<String>) {
-    let _ = (agent, audit_failure);
-    todo!()
+    let plan = sandbox_core::proc::exit::plan_exit(agent);
+    let line = audit_failure.map(|f| format!("airlock: audit failure ({f}); the agent's exit code is kept; check with airlock verify last"));
+    (plan, line)
 }

@@ -72,7 +72,7 @@ A session log is a sequence of **records**. Record 0 is the header (`session.sta
 | `audit.cap_reached` | writer | the session size cap was reached; counting mode begins |
 | `audit.degraded` | writer | a sink failed: which one, why, and the fail-closed transition |
 | `session.end` | supervisor | **seal (normal):** exit code, duration, counts by type and decision, suppressed counts by type |
-| `session.abort` | supervisor | **seal (pre-spawn abort):** reason (e.g. `policy_untrusted`, `policy_invalid`, `kernel_unsupported`, `integrity_check_failed`, `sink_open_failed`), error detail |
+| `session.abort` | supervisor | **seal (pre-spawn abort):** reason (e.g. `policy_untrusted`, `policy_invalid`, `kernel_unsupported`, `integrity_check_failed`, `sink_open_failed`, `user_cancelled`), error detail |
 
 ### Coverage by platform
 

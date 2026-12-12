@@ -6,6 +6,7 @@ mod watch;
 
 use std::collections::HashMap;
 use std::ffi::{OsStr, OsString};
+use std::os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd};
 use std::os::unix::ffi::OsStrExt;
 use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -470,6 +471,7 @@ impl St {
         name: &OsStr,
         content: &[u8],
         mode: Option<u32>,
+        unlink: bool,
         audit: &dyn GuardHooks,
     ) {
         let (link, mode) = (mode.is_none(), mode.unwrap_or(0o755));
@@ -477,7 +479,9 @@ impl St {
         let qdir = self.gdir.join("quarantine");
         let qpath = qdir.join(format!("{:04}-{}", self.qn, name.to_string_lossy()));
         let _ = write_private(&qpath, content);
-        let _ = hooks.unlink(name);
+        if unlink {
+            let _ = hooks.unlink(name);
+        }
         let n = name.to_string_lossy().into_owned();
         if !self.report.quarantined.contains(&n) {
             self.report.quarantined.push(n);
@@ -503,13 +507,16 @@ impl St {
         };
         for n in d.entries().unwrap_or_default() {
             let snap = self.hook_snap.get(&n);
+            // A file snapshot is renamed over the entry, replacing it atomically: unlinking
+            // first would leave a moment with no hook at all.
+            let unlink = !matches!(snap, Some(HookSnap::File { .. }));
             match d.lstat(&n) {
                 Ok(Some((Kind::Link, _, _))) => {
                     let Ok(text) = d.readlink(&n) else { continue };
                     if matches!(snap, Some(HookSnap::Link(t)) if *t == text) {
                         continue;
                     }
-                    self.quarantine(&d, &hp, &n, &text, None, audit);
+                    self.quarantine(&d, &hp, &n, &text, None, unlink, audit);
                 }
                 Ok(Some((Kind::File { mode }, _, _))) => {
                     let Ok(Some(bytes)) = d.read(&n) else {
@@ -519,7 +526,7 @@ impl St {
                     {
                         continue;
                     }
-                    self.quarantine(&d, &hp, &n, &bytes, Some(mode), audit);
+                    self.quarantine(&d, &hp, &n, &bytes, Some(mode), unlink, audit);
                 }
                 _ => continue,
             }
@@ -651,6 +658,8 @@ pub struct Guard {
     session: String,
     stop: Arc<AtomicBool>,
     thread: Mutex<Option<JoinHandle<()>>>,
+    /// (read, write) ends of the watcher's wake pipe.
+    wake: (OwnedFd, OwnedFd),
     degraded: AtomicBool,
 }
 
@@ -660,7 +669,13 @@ fn lock(st: &Mutex<St>) -> MutexGuard<'_, St> {
     st.lock().unwrap_or_else(|e| e.into_inner())
 }
 
-fn watcher(st: Arc<Mutex<St>>, hooks: Arc<dyn GuardHooks>, stop: Arc<AtomicBool>, mode: WatchMode) {
+fn watcher(
+    st: Arc<Mutex<St>>,
+    hooks: Arc<dyn GuardHooks>,
+    stop: Arc<AtomicBool>,
+    mode: WatchMode,
+    wake: RawFd,
+) {
     while !stop.load(Ordering::SeqCst) {
         let armed = if mode == WatchMode::Native {
             let s = lock(&st);
@@ -670,7 +685,9 @@ fn watcher(st: Arc<Mutex<St>>, hooks: Arc<dyn GuardHooks>, stop: Arc<AtomicBool>
         };
         lock(&st).rescan(hooks.as_ref());
         match armed {
-            Some(w) => while !stop.load(Ordering::SeqCst) && !w.wait(Duration::from_millis(200)) {},
+            Some(w) => {
+                while !stop.load(Ordering::SeqCst) && !w.wait(Duration::from_millis(200), wake) {}
+            }
             None => {
                 {
                     let mut s = lock(&st);
@@ -683,7 +700,7 @@ fn watcher(st: Arc<Mutex<St>>, hooks: Arc<dyn GuardHooks>, stop: Arc<AtomicBool>
                     if stop.load(Ordering::SeqCst) {
                         return;
                     }
-                    std::thread::sleep(Duration::from_millis(100));
+                    let _ = watch::poll_pair(wake, -1, Duration::from_millis(100));
                 }
             }
         }
@@ -794,11 +811,22 @@ impl Guard {
         }
         let st = Arc::new(Mutex::new(st));
         let stop = Arc::new(AtomicBool::new(false));
+        // The watcher waits on this pipe too, so halting never waits out a poll interval.
+        let mut pfd = [0; 2];
+        if unsafe { libc::pipe(pfd.as_mut_ptr()) } != 0 {
+            return Err(std::io::Error::last_os_error());
+        }
+        let (wake_r, wake_w) =
+            unsafe { (OwnedFd::from_raw_fd(pfd[0]), OwnedFd::from_raw_fd(pfd[1])) };
+        for fd in pfd {
+            unsafe { libc::fcntl(fd, libc::F_SETFD, libc::FD_CLOEXEC) };
+        }
         let t = {
             let (st, hooks, stop) = (st.clone(), hooks.clone(), stop.clone());
+            let wake = wake_r.as_raw_fd();
             std::thread::Builder::new()
                 .name("airlock-guard".into())
-                .spawn(move || watcher(st, hooks, stop, mode))?
+                .spawn(move || watcher(st, hooks, stop, mode, wake))?
         };
         Ok(Guard {
             st,
@@ -806,6 +834,7 @@ impl Guard {
             session: session.to_string(),
             stop,
             thread: Mutex::new(Some(t)),
+            wake: (wake_r, wake_w),
             degraded: AtomicBool::new(false),
         })
     }
@@ -816,6 +845,7 @@ impl Guard {
     }
     fn halt(&self) {
         self.stop.store(true, Ordering::SeqCst);
+        let _ = unsafe { libc::write(self.wake.1.as_raw_fd(), b"x".as_ptr().cast(), 1) };
         if let Some(t) = self.thread.lock().unwrap_or_else(|e| e.into_inner()).take() {
             let _ = t.join();
         }

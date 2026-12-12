@@ -267,8 +267,8 @@ The guard never follows a symlink the agent could have planted. Its own storage 
   - **Watch failure:** if a watch can't be set up (inotify watch limit, kqueue fd limit), the guard falls back to rescanning every second for the affected files. It emits one warning notice to the CLI and records it in `sandbox.applied`.
 - **Quarantining a hook.** When a hook entry appears, changes content or mode, or becomes a symlink:
   1. Read it through the hooks-dir handle (`O_NOFOLLOW`; for a symlink, `readlinkat`). Copy its bytes or link text to `<state dir>/guard/<session>/quarantine/`.
-  2. `unlinkat` it.
-  3. If a snapshot version existed, write it back with its original mode: to a temp name with `O_CREAT|O_EXCL|O_NOFOLLOW`, then `renameat` into place.
+  2. If a file snapshot existed, write it back with its original mode: to a temp name with `O_CREAT|O_EXCL|O_NOFOLLOW`, then `renameat` over the entry. The rename replaces the entry atomically, so git never finds the hook missing.
+  3. Otherwise `unlinkat` it, and for a symlink snapshot recreate the link.
   4. Record a `guard.quarantine` audit event (file name, hash, size; never content).
 - **Reverting config.** When a guarded config file changes:
   1. Parse the new content.

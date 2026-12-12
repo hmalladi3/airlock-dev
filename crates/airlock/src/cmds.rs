@@ -1,14 +1,31 @@
 //! `policy`, `sessions`, `export`, `guard review` and `doctor` (CLI-POL, CLI-SES, CLI-GRD,
 //! CLI-DOC).
 
+use std::io::Write;
+use std::os::fd::{FromRawFd, OwnedFd};
+use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 
-use sandbox_core::policy::{EnvSnapshot, Locations, Platform};
+use sandbox_core::policy::trust::{
+    ProjectFile, ReviewRequest, Reviewer, TrustStore, effective_grants, trust_gate,
+};
+use sandbox_core::policy::{
+    EnvSnapshot, LayerKind, LoadContext, Locations, Platform, PolicyError, Provenance,
+    ResolvedPolicy, Resolver, Source, builtin, parse_layer,
+};
+use serde_json::{Value, json};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Outcome {
     pub code: i32,
     pub output: String,
+}
+
+fn ok(output: String) -> Outcome {
+    Outcome { code: 0, output }
+}
+fn fail(output: String) -> Outcome {
+    Outcome { code: 1, output }
 }
 
 /// What the read-only commands see.
@@ -21,38 +38,454 @@ pub struct Ctx {
     pub path_dirs: Vec<PathBuf>,
 }
 
+/// A reviewer that never approves (read-only commands).
+struct Refuse;
+impl Reviewer for Refuse {
+    fn approve(&mut self, _r: &ReviewRequest) -> bool {
+        false
+    }
+    fn confirm_removal(&mut self, _p: &Path) -> bool {
+        false
+    }
+}
+
+/// A stand-in for the session temp dir with the same placement as a real session's: the slot
+/// temp dir on macOS (MAC-SLOT-003), a per-session dir under `/tmp` on Linux.
+fn session_tmp_form(loc: &Locations) -> PathBuf {
+    if cfg!(target_os = "macos") {
+        loc.state_dir.join("slots/0/tmp")
+    } else {
+        PathBuf::from("/tmp/airlock-session")
+    }
+}
+
+/// The project file's state for the read-only commands.
+pub enum ProjectState {
+    None,
+    Trusted(ProjectFile),
+    /// Untrusted or changed since review: not applied.
+    Pending(ProjectFile),
+}
+
+/// The project root and the state of its `airlock.toml`.
+pub fn project(ctx: &Ctx) -> Result<(PathBuf, ProjectState), PolicyError> {
+    let root = sandbox_core::policy::root::discover_project_root(&ctx.cwd, &ctx.locations.home)?;
+    let state = match ProjectFile::load(&root)? {
+        None => ProjectState::None,
+        Some(f) => {
+            let trusted = TrustStore::open(&ctx.locations.state_dir)
+                .ok()
+                .and_then(|s| s.get(&root).ok().flatten())
+                .is_some_and(|e| e.sha256 == f.sha256);
+            if trusted {
+                ProjectState::Trusted(f)
+            } else {
+                ProjectState::Pending(f)
+            }
+        }
+    };
+    Ok((root, state))
+}
+
+/// Resolve the policy without applying an untrusted project file and without seeding.
+pub fn resolve_readonly(
+    ctx: &Ctx,
+    root: &Path,
+    state: &ProjectState,
+    preset_hint: Option<String>,
+) -> Result<ResolvedPolicy, PolicyError> {
+    let lctx = LoadContext {
+        project_root: root.to_path_buf(),
+        locations: ctx.locations.clone(),
+        tmp_dir: session_tmp_form(&ctx.locations),
+        platform: ctx.platform,
+        preset_hint,
+        launch_env: ctx.env.clone(),
+        interactive: false,
+    };
+    let mut providers = Resolver::default_providers(&lctx, Box::new(Refuse))?;
+    if !matches!(state, ProjectState::Trusted(_)) {
+        providers.retain(|p| p.id() != "project-file");
+    }
+    Resolver { providers }.resolve(&lctx, &mut sandbox_core::policy::resolve::NoHooks)
+}
+
+fn prov(p: &Provenance) -> String {
+    if p.line > 0 {
+        format!("[{} {}:{}:{}]", p.provider, p.source, p.line, p.col)
+    } else {
+        format!("[{} {}]", p.provider, p.source)
+    }
+}
+
+fn coverage(platform: Platform) -> Vec<&'static str> {
+    match platform {
+        Platform::MacOs => vec![
+            "filesystem: enforced by Seatbelt; denials are not individually observable",
+            "network: direct connections blocked by Seatbelt; every host decision is made and audited by the proxy",
+            "credentials and gated actions: enforced and audited by the proxy",
+            "limits: LAN hosts reachable through the proxy only when allowed; KERN_PROCARGS2 readable",
+        ],
+        Platform::Linux => vec![
+            "filesystem: enforced by Landlock; denials observed through the seccomp supervisor where supported",
+            "network: direct connections refused by the seccomp supervisor; every host decision is made and audited by the proxy",
+            "credentials and gated actions: enforced and audited by the proxy",
+        ],
+    }
+}
+
+fn pending_grants(f: &ProjectFile) -> Result<Vec<String>, String> {
+    let src = Source {
+        provider: "project-file".into(),
+        location: f.path.to_string_lossy().into_owned(),
+    };
+    parse_layer(&f.bytes, LayerKind::Project, src)
+        .map(|l| effective_grants(&l))
+        .map_err(|e| e.to_string())
+}
+
 // @spec CLI-POL-001, CLI-POL-002
 pub fn policy_explain(ctx: &Ctx, json: bool) -> Outcome {
-    let _ = (ctx, json);
-    todo!()
+    let (root, state) = match project(ctx) {
+        Ok(x) => x,
+        Err(e) => return fail(format!("airlock: {e}\n")),
+    };
+    let policy = match resolve_readonly(ctx, &root, &state, None) {
+        Ok(p) => p,
+        Err(e) => return fail(format!("airlock: {e}\n")),
+    };
+    let creds = sandbox_core::cred::credentials(&policy).unwrap_or_default();
+    let implicit = sandbox_core::cred::implicit_allows(&creds);
+    let builtin_gates = sandbox_core::gate::builtin_rules(
+        &policy
+            .git_hosts
+            .iter()
+            .map(|r| r.value.clone())
+            .collect::<Vec<_>>(),
+    );
+    let protected = builtin::protected_paths(ctx.platform);
+    let persistence = builtin::persistence_paths(ctx.platform);
+    type Pending = Option<(PathBuf, Result<Vec<String>, String>)>;
+    let (file_state, pending): (&str, Pending) = match &state {
+        ProjectState::None => ("none", None),
+        ProjectState::Trusted(_) => ("trusted", None),
+        ProjectState::Pending(f) => ("pending review", Some((f.path.clone(), pending_grants(f)))),
+    };
+    if json {
+        let paths = |v: &[sandbox_core::policy::resolve::PathRule]| -> Value {
+            v.iter()
+                .map(|r| json!({"path": r.path.to_string_lossy(), "provenance": prov(&r.prov)}))
+                .collect()
+        };
+        let v = json!({
+            "project_root": root.to_string_lossy(),
+            "project_file": file_state,
+            "presets": policy.presets,
+            "filesystem": {
+                "read": paths(&policy.filesystem.read),
+                "write": paths(&policy.filesystem.write),
+                "deny": paths(&policy.filesystem.deny),
+                "deny_write": paths(&policy.filesystem.deny_write),
+                "skipped": paths(&policy.filesystem.skipped),
+            },
+            "network": {
+                "allow": policy.network.allow.iter().map(|r| json!({"host": r.value.to_string(), "provenance": prov(&r.prov)})).collect::<Vec<_>>(),
+                "implicit_credential_allows": implicit.iter().map(|(n, h)| json!({"host": h.to_string(), "credential": n})).collect::<Vec<_>>(),
+                "loopback_ports": policy.network.loopback_ports.iter().map(|r| r.value).collect::<Vec<_>>(),
+                "unknown": format!("{:?}", policy.network.unknown).to_lowercase(),
+            },
+            "credentials": creds.iter().map(|c| json!({"name": c.name, "source": c.source.describe(), "destinations": c.destinations.iter().map(|d| d.host.to_string()).collect::<Vec<_>>(), "provenance": prov(&c.prov)})).collect::<Vec<_>>(),
+            "gates": policy.gates.iter().map(|r| json!({"id": r.value.id, "provenance": prov(&r.prov)})).collect::<Vec<_>>(),
+            "builtin_gates": builtin_gates.iter().map(|g| g.id.clone()).collect::<Vec<_>>(),
+            "protected_paths": protected,
+            "persistence_paths": persistence,
+            "coverage": coverage(ctx.platform),
+            "pending": pending.as_ref().map(|(p, g)| json!({"file": p.to_string_lossy(), "status": "pending review", "effective_grants": g.clone().unwrap_or_default(), "error": g.clone().err()})),
+            "policy_hash": policy.policy_hash.iter().map(|b| format!("{b:02x}")).collect::<String>(),
+        });
+        return ok(serde_json::to_string_pretty(&v).unwrap_or_default() + "\n");
+    }
+    let mut o = format!(
+        "Policy for {}\nProject file: {file_state}\n",
+        root.display()
+    );
+    if !policy.presets.is_empty() {
+        o.push_str(&format!("Presets: {}\n", policy.presets.join(", ")));
+    }
+    o.push_str("\nFilesystem:\n");
+    for (what, v) in [
+        ("read", &policy.filesystem.read),
+        ("write", &policy.filesystem.write),
+        ("deny", &policy.filesystem.deny),
+        ("deny_write", &policy.filesystem.deny_write),
+    ] {
+        for r in v {
+            o.push_str(&format!(
+                "  {what:<10} {}  {}\n",
+                r.path.display(),
+                prov(&r.prov)
+            ));
+        }
+    }
+    for r in &policy.filesystem.skipped {
+        o.push_str(&format!(
+            "  skipped    {} (missing at start)  {}\n",
+            r.literal.display(),
+            prov(&r.prov)
+        ));
+    }
+    o.push_str("\nNetwork:\n");
+    for r in &policy.network.allow {
+        o.push_str(&format!("  allow {}  {}\n", r.value, prov(&r.prov)));
+    }
+    for (n, h) in &implicit {
+        o.push_str(&format!("  allow {h}  [implicit: credential {n}]\n"));
+    }
+    for r in &policy.network.loopback_ports {
+        o.push_str(&format!("  loopback port {}  {}\n", r.value, prov(&r.prov)));
+    }
+    o.push_str(&format!(
+        "  unknown hosts: {}\n",
+        format!("{:?}", policy.network.unknown).to_lowercase()
+    ));
+    o.push_str("\nCredentials:\n");
+    if creds.is_empty() {
+        o.push_str("  none\n");
+    }
+    for c in &creds {
+        let hosts = c
+            .destinations
+            .iter()
+            .map(|d| d.host.to_string())
+            .collect::<Vec<_>>()
+            .join(", ");
+        o.push_str(&format!(
+            "  {} ({}) → {hosts}  {}\n",
+            c.name,
+            c.source.describe(),
+            prov(&c.prov)
+        ));
+    }
+    o.push_str("\nGated actions:\n");
+    for g in &builtin_gates {
+        o.push_str(&format!("  {}  [builtin]\n", g.id));
+    }
+    for r in &policy.gates {
+        o.push_str(&format!("  {}  {}\n", r.value.id, prov(&r.prov)));
+    }
+    o.push_str(&format!(
+        "\nProtected paths (never readable): {}\n",
+        protected.join(", ")
+    ));
+    o.push_str(&format!(
+        "Persistence paths (never writable): {}\n",
+        persistence.join(", ")
+    ));
+    o.push_str(&format!(
+        "\nCoverage on {}:\n",
+        if ctx.platform == Platform::MacOs {
+            "macOS"
+        } else {
+            "Linux"
+        }
+    ));
+    for c in coverage(ctx.platform) {
+        o.push_str(&format!("  {c}\n"));
+    }
+    if policy.presets.iter().any(|p| p == "claude-code") {
+        o.push_str("\nclaude-code: state lives in ~/.claude/.claude.json, seeded once from ~/.claude.json; delete it to re-seed.\n");
+    }
+    if let Some((p, g)) = pending {
+        o.push_str(&format!(
+            "\n{} is pending review and NOT applied. Review it with airlock policy trust.\n",
+            p.display()
+        ));
+        match g {
+            Ok(g) => {
+                o.push_str("Its effective grants would be:\n");
+                for l in g {
+                    o.push_str(&format!("  {l}\n"));
+                }
+            }
+            Err(e) => o.push_str(&format!("It doesn't parse: {e}\n")),
+        }
+    }
+    ok(o)
 }
 
 // @spec CLI-POL-003
-pub fn policy_trust(
-    ctx: &Ctx,
-    reviewer: &mut dyn sandbox_core::policy::trust::Reviewer,
-) -> Outcome {
-    let _ = (ctx, reviewer);
-    todo!()
+pub fn policy_trust(ctx: &Ctx, reviewer: &mut dyn Reviewer) -> Outcome {
+    if !ctx.interactive {
+        return fail("airlock: policy trust needs an interactive terminal\n".into());
+    }
+    let r = (|| {
+        let root =
+            sandbox_core::policy::root::discover_project_root(&ctx.cwd, &ctx.locations.home)?;
+        let file = ProjectFile::load(&root)?;
+        let store = TrustStore::open(&ctx.locations.state_dir).map_err(|e| PolicyError {
+            spec: "POL-TRUST-001",
+            file: None,
+            line: None,
+            col: None,
+            message: format!("cannot open the trust store: {e}"),
+        })?;
+        trust_gate(&store, &root, file.as_ref(), true, reviewer)
+    })();
+    use sandbox_core::policy::trust::TrustOutcome::*;
+    match r {
+        Ok(NoProjectFile) => ok("No airlock.toml in this project.\n".into()),
+        Ok(AlreadyTrusted) => ok("airlock.toml is already trusted.\n".into()),
+        Ok(Approved) => ok("airlock.toml trusted.\n".into()),
+        Ok(RemovalConfirmed) => {
+            ok("Removal of airlock.toml confirmed; its trust entry is cleared.\n".into())
+        }
+        Err(e) => fail(format!("airlock: {e}\n")),
+    }
 }
 
 // @spec CLI-POL-004
 pub fn policy_check(ctx: &Ctx) -> Outcome {
-    let _ = ctx;
-    todo!()
+    let mut errors = vec![];
+    let mut checked = vec![];
+    let user = ctx.locations.config_dir.join("config.toml");
+    if let Ok(b) = std::fs::read(&user) {
+        let src = Source {
+            provider: "user-file".into(),
+            location: user.to_string_lossy().into_owned(),
+        };
+        if let Err(e) = parse_layer(&b, LayerKind::User, src) {
+            errors.push(e.to_string());
+        }
+        checked.push(user);
+    }
+    match sandbox_core::policy::root::discover_project_root(&ctx.cwd, &ctx.locations.home)
+        .and_then(|r| ProjectFile::load(&r))
+    {
+        Ok(Some(f)) => {
+            let src = Source {
+                provider: "project-file".into(),
+                location: f.path.to_string_lossy().into_owned(),
+            };
+            if let Err(e) = parse_layer(&f.bytes, LayerKind::Project, src) {
+                errors.push(e.to_string());
+            }
+            checked.push(f.path);
+        }
+        Ok(None) => {}
+        Err(e) => errors.push(e.to_string()),
+    }
+    if errors.is_empty() {
+        let list = checked
+            .iter()
+            .map(|p| p.display().to_string())
+            .collect::<Vec<_>>()
+            .join(", ");
+        ok(if checked.is_empty() {
+            "No policy files to check.\n".into()
+        } else {
+            format!("valid: {list}\n")
+        })
+    } else {
+        fail(errors.iter().map(|e| format!("{e}\n")).collect())
+    }
 }
 
 /// Resolve a session `<id>` (prefix or `last`) to its log.
 // @spec CLI-CMD-004
 pub fn resolve_id(sessions_dir: &Path, id: &str) -> Result<PathBuf, String> {
-    let _ = (sessions_dir, id);
-    todo!()
+    use sandbox_core::audit::store::{ResolveError, resolve_session};
+    resolve_session(sessions_dir, id).map_err(|e| match e {
+        ResolveError::NotFound => {
+            format!("no session matches {id:?}; list them with airlock sessions")
+        }
+        ResolveError::Ambiguous(v) => format!("{id:?} matches several sessions: {}", v.join(", ")),
+    })
+}
+
+/// The session's `session.start` and `session.end` data, read from its log.
+fn log_summary(path: &Path) -> (Option<Value>, Option<Value>) {
+    let Ok(text) = std::fs::read_to_string(path) else {
+        return (None, None);
+    };
+    let mut start = None;
+    let mut end = None;
+    for l in text.lines() {
+        let Ok(v) = serde_json::from_str::<Value>(l) else {
+            continue;
+        };
+        match v["type"].as_str() {
+            Some("session.start") if start.is_none() => start = Some(v["data"].clone()),
+            Some("session.end") => end = Some(v["data"].clone()),
+            _ => {}
+        }
+    }
+    (start, end)
+}
+
+fn rfc3339(t: std::time::SystemTime) -> String {
+    sandbox_core::audit::time::format(t)
+        .chars()
+        .take(19)
+        .collect::<String>()
+        + "Z"
 }
 
 // @spec CLI-SES-001
 pub fn sessions(sessions_dir: &Path, limit: Option<usize>, json: bool) -> Outcome {
-    let _ = (sessions_dir, limit, json);
-    todo!()
+    let index = match sandbox_core::audit::store::read_index(sessions_dir) {
+        Ok(i) => i,
+        Err(e) => return fail(format!("airlock: cannot read the session index: {e}\n")),
+    };
+    let scrubber = sandbox_core::audit::scrub::Scrubber::new();
+    let mut rows: Vec<Value> = index
+        .iter()
+        .rev()
+        .map(|e| {
+            let (start, end) = log_summary(&sessions_dir.join(format!("{}.jsonl", e.session_id)));
+            let project = start.as_ref().and_then(|s| s["project_root"].as_str().map(str::to_string)).unwrap_or_default();
+            let argv: Vec<String> = start
+                .as_ref()
+                .and_then(|s| s["argv"].as_array().cloned())
+                .unwrap_or_default()
+                .iter()
+                .filter_map(|v| v.as_str().map(str::to_string))
+                .collect();
+            let command = scrubber.scrub_argv(&argv).join(" ");
+            let exit = end.as_ref().and_then(|e| e["exit_code"].as_i64());
+            json!({
+                "session_id": e.session_id,
+                "start": rfc3339(e.start),
+                "project": project,
+                "command": command,
+                "exit_code": exit,
+                "status": format!("{:?}", e.status).to_lowercase().replace("sealfailed", "seal_failed"),
+            })
+        })
+        .collect();
+    if let Some(n) = limit {
+        rows.truncate(n);
+    }
+    if json {
+        return ok(serde_json::to_string_pretty(&rows).unwrap_or_default() + "\n");
+    }
+    if rows.is_empty() {
+        return ok("No sessions.\n".into());
+    }
+    let mut o = String::new();
+    for r in &rows {
+        let exit = r["exit_code"]
+            .as_i64()
+            .map_or("-".to_string(), |c| c.to_string());
+        o.push_str(&format!(
+            "{}  {}  {}  exit {exit}  {}  {}\n",
+            r["session_id"].as_str().unwrap_or(""),
+            r["start"].as_str().unwrap_or(""),
+            r["status"].as_str().unwrap_or(""),
+            r["project"].as_str().unwrap_or(""),
+            r["command"].as_str().unwrap_or("")
+        ));
+    }
+    ok(o)
 }
 
 /// Write `bytes` to `out` (exclusive create) or return them for stdout.
@@ -60,10 +493,35 @@ pub fn sessions(sessions_dir: &Path, limit: Option<usize>, json: bool) -> Outcom
 pub fn export_output(
     bytes: &[u8],
     out: Option<&Path>,
-    stdout: &mut dyn std::io::Write,
+    stdout: &mut dyn Write,
 ) -> Result<(), String> {
-    let _ = (bytes, out, stdout);
-    todo!()
+    let Some(p) = out else {
+        return stdout
+            .write_all(bytes)
+            .and_then(|_| stdout.flush())
+            .map_err(|e| e.to_string());
+    };
+    let c = std::ffi::CString::new(p.as_os_str().as_bytes()).map_err(|_| "bad path".to_string())?;
+    // SAFETY: NUL-terminated path.
+    let fd = unsafe {
+        libc::open(
+            c.as_ptr(),
+            libc::O_WRONLY | libc::O_CREAT | libc::O_EXCL | libc::O_NOFOLLOW | libc::O_CLOEXEC,
+            0o600 as libc::c_uint,
+        )
+    };
+    if fd < 0 {
+        return Err(format!(
+            "{}: {}",
+            p.display(),
+            std::io::Error::last_os_error()
+        ));
+    }
+    // SAFETY: owned descriptor from open.
+    let mut f = std::fs::File::from(unsafe { OwnedFd::from_raw_fd(fd) });
+    f.write_all(bytes)
+        .and_then(|_| f.sync_all())
+        .map_err(|e| format!("{}: {e}", p.display()))
 }
 
 /// A finished session's guard items, as GATE stored them.
@@ -86,12 +544,278 @@ pub trait GuardSessions {
 
 // @spec CLI-GRD-001, CLI-GRD-002, CLI-GRD-003
 pub fn guard_review(id: Option<&str>, interactive: bool, store: &dyn GuardSessions) -> Outcome {
-    let _ = (id, interactive, store);
-    todo!()
+    if !interactive {
+        return fail("airlock: guard review needs an interactive terminal\n".into());
+    }
+    let all = store.list();
+    let pick = match id {
+        Some(q) => {
+            let q = q.to_ascii_uppercase();
+            let hits: Vec<&GuardSession> = all
+                .iter()
+                .filter(|s| s.session_id.to_ascii_uppercase().starts_with(&q))
+                .collect();
+            match hits.as_slice() {
+                [s] => (*s).clone(),
+                [] => {
+                    return fail(format!(
+                        "airlock: no session with guard items matches {q:?}\n"
+                    ));
+                }
+                _ => return fail(format!("airlock: {q:?} matches several sessions\n")),
+            }
+        }
+        None => match all.iter().rev().find(|s| s.unresolved > 0) {
+            Some(s) => s.clone(),
+            None => return ok("No session has unresolved guard items.\n".into()),
+        },
+    };
+    match sandbox_core::policy::persist::dir_id(&pick.project) {
+        Ok(id) if id == pick.project_id => {}
+        _ => {
+            return fail(format!(
+                "airlock: {} is no longer the directory session {} ran in (device and inode differ); refusing to change files there\n",
+                pick.project.display(),
+                pick.session_id
+            ));
+        }
+    }
+    match store.review(&pick) {
+        Ok(()) => ok(format!(
+            "Reviewed the guard items of session {}.\n",
+            pick.session_id
+        )),
+        Err(e) => fail(format!("airlock: {e}\n")),
+    }
+}
+
+fn platform_report(o: &mut String) -> bool {
+    #[cfg(target_os = "linux")]
+    {
+        let f = sandbox_linux::detect::detect();
+        o.push_str(&format!("Platform: Linux {}\n", f.kernel));
+        match &f.landlock {
+            Ok(abi) => o.push_str(&format!("  Landlock ABI {abi}\n")),
+            Err(e) => o.push_str(&format!("  Landlock unavailable: {e:?}\n")),
+        }
+        o.push_str(&format!(
+            "  seccomp user notification: {}\n  pidfd_open: {}  pidfd_getfd: {}\n",
+            f.seccomp_notify, f.pidfd_open, f.pidfd_getfd
+        ));
+        f.landlock.is_ok()
+    }
+    #[cfg(target_os = "macos")]
+    {
+        let v = sysctl_string("kern.osproductversion").unwrap_or_else(|| "unknown".into());
+        o.push_str(&format!("Platform: macOS {v}\n  Seatbelt: available\n"));
+        true
+    }
+}
+
+#[cfg(target_os = "macos")]
+fn sysctl_string(name: &str) -> Option<String> {
+    let c = std::ffi::CString::new(name).ok()?;
+    let mut len: libc::size_t = 0;
+    // SAFETY: size query with a null buffer.
+    if unsafe {
+        libc::sysctlbyname(
+            c.as_ptr(),
+            std::ptr::null_mut(),
+            &mut len,
+            std::ptr::null_mut(),
+            0,
+        )
+    } != 0
+    {
+        return None;
+    }
+    let mut buf = vec![0u8; len];
+    // SAFETY: buffer of the reported size.
+    if unsafe {
+        libc::sysctlbyname(
+            c.as_ptr(),
+            buf.as_mut_ptr().cast(),
+            &mut len,
+            std::ptr::null_mut(),
+            0,
+        )
+    } != 0
+    {
+        return None;
+    }
+    buf.truncate(len);
+    Some(
+        String::from_utf8_lossy(&buf)
+            .trim_end_matches('\0')
+            .to_string(),
+    )
+}
+
+fn git_version(path_dirs: &[PathBuf]) -> Option<String> {
+    let git = path_dirs
+        .iter()
+        .map(|d| d.join("git"))
+        .find(|p| p.is_file())
+        .unwrap_or_else(|| PathBuf::from("/usr/bin/git"));
+    let o = std::process::Command::new(git)
+        .arg("--version")
+        .env_clear()
+        .output()
+        .ok()?;
+    Some(String::from_utf8_lossy(&o.stdout).trim().to_string())
 }
 
 // @spec CLI-DOC-001, CLI-DOC-002
 pub fn doctor(ctx: &Ctx) -> Outcome {
-    let _ = ctx;
-    todo!()
+    let mut o = String::new();
+    let mut can_start = platform_report(&mut o);
+    let l = &ctx.locations;
+    o.push_str("\nDirectories:\n");
+    let items: Vec<_> = sandbox_core::policy::locations::integrity_items(l, None)
+        .into_iter()
+        .map(|mut i| {
+            i.optional = true;
+            i
+        })
+        .collect();
+    for (name, p) in [
+        ("config", &l.config_dir),
+        ("state", &l.state_dir),
+        ("cache", &l.cache_dir),
+    ] {
+        let note = if p.exists() {
+            ""
+        } else {
+            " (created on first run)"
+        };
+        o.push_str(&format!("  {name}: {}{note}\n", p.display()));
+    }
+    match sandbox_core::policy::locations::check_integrity(&items) {
+        Ok(()) => o.push_str("  integrity: ok\n"),
+        Err(e) => {
+            can_start = false;
+            o.push_str(&format!("  integrity: FAILED: {}\n", e.message));
+        }
+    }
+    let trust = l.cache_dir.join("trust");
+    match std::fs::metadata(&trust).and_then(|m| m.modified()) {
+        Ok(t) => {
+            let age = t.elapsed().unwrap_or_default().as_secs();
+            o.push_str(&format!(
+                "  trust files: {} (built {}h ago)\n",
+                trust.display(),
+                age / 3600
+            ));
+        }
+        Err(_) => o.push_str("  trust files: not built yet (built on first run)\n"),
+    }
+    if ctx.platform == Platform::MacOs {
+        let installed = std::fs::read(l.state_dir.join("ca/ca.der"))
+            .ok()
+            .is_some_and(|der| egress::trust_cmd::installed(&der, &crate::trust::SystemKeychain));
+        o.push_str(&format!(
+            "  airlock CA in the login Keychain: {}\n",
+            if installed {
+                "installed"
+            } else {
+                "not installed (airlock trust install)"
+            }
+        ));
+    }
+    match git_version(&ctx.path_dirs) {
+        Some(v) => {
+            let okv = egress::git::version_ok(&v);
+            o.push_str(&format!(
+                "\n{v}{}\n",
+                if okv == Some(false) {
+                    " (too old for airlock's git rewrites)"
+                } else {
+                    ""
+                }
+            ));
+        }
+        None => o.push_str("\ngit: not found\n"),
+    }
+    let agents = crate::init::detect_agents(&ctx.path_dirs);
+    o.push_str(&format!(
+        "Agents on PATH: {}\n",
+        if agents.is_empty() {
+            "none".into()
+        } else {
+            agents.join(", ")
+        }
+    ));
+    match project(ctx) {
+        Ok((root, state)) => {
+            o.push_str(&format!("Project: {}\n", root.display()));
+            let presets = match &state {
+                ProjectState::None => {
+                    "from the agent command (claude → claude-code, codex, cursor-agent)".to_string()
+                }
+                ProjectState::Trusted(_) | ProjectState::Pending(_) => {
+                    "from airlock.toml extends".to_string()
+                }
+            };
+            match &state {
+                ProjectState::Pending(f) => {
+                    o.push_str(&format!(
+                        "  {} is pending review: run airlock policy trust\n",
+                        f.path.display()
+                    ));
+                    if !ctx.interactive {
+                        can_start = false;
+                    }
+                    let src = Source {
+                        provider: "project-file".into(),
+                        location: f.path.to_string_lossy().into_owned(),
+                    };
+                    if let Err(e) = parse_layer(&f.bytes, LayerKind::Project, src) {
+                        o.push_str(&format!("  {e}\n"));
+                        can_start = false;
+                    }
+                }
+                ProjectState::Trusted(_) | ProjectState::None => {}
+            }
+            match resolve_readonly(ctx, &root, &state, None) {
+                Ok(p) => {
+                    o.push_str(&format!(
+                        "  presets: {} ({presets})\n",
+                        if p.presets.is_empty() {
+                            "none".into()
+                        } else {
+                            p.presets.join(", ")
+                        }
+                    ));
+                    let creds = sandbox_core::cred::credentials(&p).unwrap_or_default();
+                    o.push_str("Credentials that would be active:\n");
+                    if creds.is_empty() {
+                        o.push_str("  none\n");
+                    }
+                    for c in &creds {
+                        o.push_str(&format!("  {} ({})\n", c.name, c.source.describe()));
+                    }
+                }
+                Err(e) => {
+                    can_start = false;
+                    o.push_str(&format!("  policy: {e}\n"));
+                }
+            }
+        }
+        Err(e) => {
+            can_start = false;
+            o.push_str(&format!("Project: {e}\n"));
+        }
+    }
+    o.push_str(&format!(
+        "\n{}\n",
+        if can_start {
+            "A session can start here."
+        } else {
+            "A session can't start here; fix the items above."
+        }
+    ));
+    Outcome {
+        code: if can_start { 0 } else { 1 },
+        output: o,
+    }
 }

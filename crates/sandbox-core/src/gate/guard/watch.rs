@@ -15,6 +15,37 @@ pub struct Targets {
     pub files: Vec<(RawFd, OsString)>,
 }
 
+/// Wait until `fd` or `wake` is readable, or `timeout`. Returns (fd ready, woken); a poll
+/// error counts as `fd` ready.
+pub fn poll_pair(fd: RawFd, wake: RawFd, timeout: Duration) -> (bool, bool) {
+    let mut p = [
+        libc::pollfd {
+            fd,
+            events: libc::POLLIN,
+            revents: 0,
+        },
+        libc::pollfd {
+            fd: wake,
+            events: libc::POLLIN,
+            revents: 0,
+        },
+    ];
+    let n = unsafe {
+        libc::poll(
+            p.as_mut_ptr(),
+            if wake >= 0 { 2 } else { 1 },
+            timeout.as_millis() as libc::c_int,
+        )
+    };
+    if n < 0 {
+        return (
+            io::Error::last_os_error().kind() != io::ErrorKind::Interrupted,
+            false,
+        );
+    }
+    (p[0].revents != 0, wake >= 0 && p[1].revents != 0)
+}
+
 #[cfg(target_os = "linux")]
 pub struct Watch {
     fd: std::os::fd::OwnedFd,
@@ -49,16 +80,12 @@ impl Watch {
         }
         Ok(w)
     }
-    /// Wait up to `timeout`; true when something changed (or the queue overflowed).
-    pub fn wait(&self, timeout: Duration) -> bool {
+    /// Wait up to `timeout` or until `wake` is readable; true when something changed (or the
+    /// queue overflowed).
+    pub fn wait(&self, timeout: Duration, wake: RawFd) -> bool {
         use std::os::fd::AsRawFd;
-        let mut p = libc::pollfd {
-            fd: self.fd.as_raw_fd(),
-            events: libc::POLLIN,
-            revents: 0,
-        };
-        let n = unsafe { libc::poll(&mut p, 1, timeout.as_millis() as libc::c_int) };
-        if n <= 0 {
+        let (ready, _) = poll_pair(self.fd.as_raw_fd(), wake, timeout);
+        if !ready {
             return false;
         }
         let mut buf = [0u8; 4096];
@@ -147,11 +174,16 @@ impl Watch {
         }
         Ok(Watch { kq, _files: owned })
     }
-    pub fn wait(&self, timeout: Duration) -> bool {
+    pub fn wait(&self, timeout: Duration, wake: RawFd) -> bool {
         use std::os::fd::AsRawFd;
+        // A kqueue descriptor polls readable when events are pending.
+        let (ready, _) = poll_pair(self.kq.as_raw_fd(), wake, timeout);
+        if !ready {
+            return false;
+        }
         let ts = libc::timespec {
-            tv_sec: timeout.as_secs() as libc::time_t,
-            tv_nsec: timeout.subsec_nanos() as libc::c_long,
+            tv_sec: 0,
+            tv_nsec: 0,
         };
         let mut ev: [libc::kevent; 16] = unsafe { std::mem::zeroed() };
         let n = unsafe {

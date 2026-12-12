@@ -2,7 +2,7 @@
 
 ## In progress
 
-- Batch 4 Phase 5 written (CLI + REL): new crates `crates/airlock` (package `airlock`, lib `airlock_cli`, bin `airlock`) and `xtask`, every function a `todo!()` stub; 119 CLI and REL specs all cited by tests. Failures are `todo!()` or missing release files only; the 11 tests that pass check behaviour that already exists (POL base layer and presets, step-order constants, no-network and no-env invariants). Awaiting review of *Batch 4 Phase 5 decisions* under *Waiting on the user*
+- **Batch 4 Phase 6 (CLI + REL) in progress.** Phase 5 decisions taken on my recommendations, each easy to reverse (publish crates + versioned path deps, minimal pure-Rust D-Bus client, REL paths as proposed, `guard review` behind its seam). Done: parser, every CLI module, `init`, `secret`, read-only commands, `run` session orchestration (`session.rs`) and `main` dispatch. macOS: `cli_unit` 35/35, `cli_init` 14/14, `cli_cmds` 20/20, `cli_session` 7/8 (perf_002 open, below), the same on al-k515 and al-k68 (30 ms p50); workspace otherwise green on macOS and al-k515. End-to-end run checked by hand (kernel denial of `~/.ssh`, non-interactive network deny, exit-code passthrough, `sessions`/`verify`/`replay`, pty session). Next: OS secret stores (macOS Keychain FFI, Linux D-Bus Secret Service; `ostore.rs` is a placeholder that reports "not available"), REL artefacts and xtask, Linux VM runs, clippy
 - Batch 3 Phase 6 code complete: CRED 43/43, GATE 59/59, EGR 77/80 [x]; awaiting review of the items under *Waiting on the user*
 
 ## Up next
@@ -33,6 +33,16 @@
   - repo hygiene before first external PR: `LICENSE`, `NOTICE`, `SECURITY.md`, CLA Assistant, `CONTRIBUTING.md`, `CODE_OF_CONDUCT.md`
 
 ## Waiting on the user
+
+- **Batch 4 Phase 6 decisions, for review:**
+  - **macOS slot temp dir vs the protected state dir (cross-segment: MAC × POL):** MAC-SLOT-003 puts the agent's `TMPDIR` at `<state dir>/slots/<k>/tmp`, but POL-PROT-002 protects the state dir and POL-MERGE-004 rejects every grant beneath it, so every macOS session aborted. Applied, pending your call: POL's resolver exempts exactly the session temp dir, only when it lies strictly inside the state dir, from the state dir's protection (no other deny entry, no other path). Spec text not yet changed. Alternative: move the slot temp dir out of the state dir (MAC-SLOT-003, e.g. a per-user dir under `/private/tmp`), which needs squatting checks
+  - **CLI-PERF-002 (1.5 ms) conflicts with AUD-WR-005/006 as measured:** the test times the whole session around `/usr/bin/true`, which includes the seal's `F_FULLFSYNC` (AUD-WR-005) and the sessions-dir fsync (AUD-WR-006): about 25 ms on this Mac by themselves. Measured now: 42 ms p50 total; the agent is spawned about 8 ms after start. Found and fixed on the way: guard shutdown waited out a 200 ms watcher poll (wake pipe added). Decide: measure start-up only up to the agent's `exec` (my recommendation; the seal is after the agent's work), or relax AUD durability at seal. Phase 7 then optimizes the pre-spawn path (writer start about 5 ms, sandbox preparation, policy resolution)
+  - **`session.abort` reason `user_cancelled` added** (AUD-EVT-005, AUD LLD event table): CLI-RUN-007 cancels before spawn and needed a reason code
+  - **Test corrections:** `cli_session`'s log helper counted AUD's `index.jsonl` as a session log (now skipped); `cli_session` sets umask 022 for its fixtures (Ubuntu's 002 made the config group-writable, which the integrity check rightly refuses); `cli_cmds` `grd_002` moves the old project dir aside instead of deleting it (ext4 reused its inode at once); `cli_cmds` `sec_002` checks `keychain_item(name, binary)` (a struct) in place of a `security add-generic-password` argv
+  - **GATE-GRD-009 restore made atomic** (spec + LLD reworded, GATE segment): a hook with a file snapshot is no longer unlinked before the restored copy is renamed over it, so git never finds it missing. The old order made `gate_guard` `grd_006_009` flaky on Linux
+  - **Read-only commands resolve with the session temp dir's placement** (`<state>/slots/0/tmp` on macOS, `/tmp/airlock-session` on Linux) rather than `/tmp`, which overlapped homes under `/tmp`
+  - **One audit clock:** the session starts `audit::time::now_ns()` together with its wall-clock start and uses it for every record, as the proxy and GATE already did (records were out of order before)
+  - **Not wired yet:** `ttyname` fails inside the macOS sandbox (it enumerates `/dev`; MAC profile); `guard review` lists nothing until the GATE decision below
 
 - **Batch 4 Phase 5 decisions (CLI + REL), for review:**
   - **CLI LLD base layer narrowed** (*Built-in base layer*): it now lists only what POL's `base_layer` holds. Platform base grants stay with LNX/MAC and built-in gate rules with GATE (`[builtin]`). This closes the cross-segment item from Batch 3

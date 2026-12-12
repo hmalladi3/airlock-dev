@@ -414,7 +414,25 @@ pub fn merge_layers(
                 ),
             ));
         }
-        if let Some(d) = hits(&gk, &fs.deny, &deny_keys) {
+        // The session temp dir may lie strictly inside the state dir (macOS slot temp dir,
+        // MAC-SLOT-003); that one path is exempt from the state dir's protection.
+        let state_k = key(&ctx.locations.state_dir, ci);
+        let tmp_k = key(&ctx.tmp_dir, ci);
+        let session_tmp = *is_write
+            && (gk.0 == tmp_k || gk.1 == tmp_k)
+            && tmp_k.len() > state_k.len()
+            && keys_related(&tmp_k, &state_k);
+        let deny_hit = if session_tmp {
+            let rest: Vec<usize> = (0..fs.deny.len())
+                .filter(|i| deny_keys[*i].0 != state_k && deny_keys[*i].1 != state_k)
+                .collect();
+            let list: Vec<PathRule> = rest.iter().map(|i| fs.deny[*i].clone()).collect();
+            let lk: Vec<Keys> = rest.iter().map(|i| deny_keys[*i].clone()).collect();
+            hits(&gk, &list, &lk)
+        } else {
+            hits(&gk, &fs.deny, &deny_keys)
+        };
+        if let Some(d) = deny_hit {
             let mode = if *is_write { "write" } else { "read" };
             return Err(at(
                 "POL-MERGE-004",
