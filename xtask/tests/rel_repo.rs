@@ -1,0 +1,817 @@
+//! REL: build configuration, CI and release workflows, installers' packaging, repository
+//! deliverables, versioning and no-network.
+//!
+//! Workflow requirements are checked by reading the workflow files: the workflows are the
+//! implementation, and their runs on GitHub are the behavior.
+
+use std::path::{Path, PathBuf};
+
+fn repo() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .unwrap()
+        .to_path_buf()
+}
+
+fn read(rel: &str) -> String {
+    std::fs::read_to_string(repo().join(rel)).unwrap_or_else(|e| panic!("{rel}: {e}"))
+}
+
+fn has_all(rel: &str, text: &str, wants: &[&str]) {
+    for w in wants {
+        assert!(text.contains(w), "{rel} lacks {w:?}");
+    }
+}
+
+fn ci() -> String {
+    read(".github/workflows/ci.yml")
+}
+fn nightly() -> String {
+    read(".github/workflows/nightly.yml")
+}
+fn release() -> String {
+    read(".github/workflows/release.yml")
+}
+
+// ------------------------------------------------------------------------------------ build
+
+// @spec REL-BLD-001
+#[test]
+fn bld_001_linux_static() {
+    has_all(
+        "release.yml",
+        &release(),
+        &[
+            "x86_64-unknown-linux-musl",
+            "aarch64-unknown-linux-musl",
+            "+crt-static",
+        ],
+    );
+    assert!(
+        release().contains("static-pie linked") || release().contains("statically linked"),
+        "release.yml checks the binary is static"
+    );
+}
+
+// @spec REL-BLD-002
+#[test]
+fn bld_002_universal2() {
+    has_all(
+        "release.yml",
+        &release(),
+        &[
+            "aarch64-apple-darwin",
+            "x86_64-apple-darwin",
+            "lipo -create",
+            "MACOSX_DEPLOYMENT_TARGET: \"13.0\"",
+            "otool -L",
+        ],
+    );
+}
+
+// @spec REL-BLD-003
+#[test]
+fn bld_003_profile() {
+    let t: toml::Table = read("Cargo.toml").parse().unwrap();
+    let p = &t["profile"]["release"];
+    assert_eq!(p["lto"].as_str(), Some("fat"));
+    assert_eq!(p["codegen-units"].as_integer(), Some(1));
+    assert_eq!(p["opt-level"].as_integer(), Some(3));
+    assert!(
+        p.get("panic").is_none_or(|v| v.as_str() == Some("unwind")),
+        "panics unwind (PROC-PTY-006)"
+    );
+    assert_eq!(p["split-debuginfo"].as_str(), Some("packed"));
+    assert_eq!(p["strip"].as_str(), Some("symbols"));
+    has_all(
+        "release.yml",
+        &release(),
+        &[
+            "--locked",
+            "SOURCE_DATE_EPOCH",
+            "git log -1 --format=%ct",
+            "--remap-path-prefix",
+            ".dSYM",
+            ".debug",
+        ],
+    );
+    assert!(repo().join("rust-toolchain.toml").exists());
+}
+
+// @spec REL-BLD-004
+#[test]
+fn bld_004_size_in_ci() {
+    has_all("ci.yml", &ci(), &["cargo xtask size-check"]);
+    has_all("release.yml", &release(), &["cargo xtask size-check"]);
+}
+
+// ------------------------------------------------------------------------------ dependencies
+
+// @spec REL-DEP-001
+#[test]
+fn dep_001_deny() {
+    let t: toml::Table = read("deny.toml").parse().unwrap();
+    let allow: Vec<&str> = t["licenses"]["allow"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|v| v.as_str().unwrap())
+        .collect();
+    let mut want = [
+        "Apache-2.0",
+        "MIT",
+        "BSD-2-Clause",
+        "BSD-3-Clause",
+        "ISC",
+        "Zlib",
+        "Unicode-3.0",
+        "MPL-2.0",
+    ];
+    let mut got = allow.clone();
+    want.sort();
+    got.sort();
+    assert_eq!(got, want);
+    assert_eq!(t["sources"]["unknown-registry"].as_str(), Some("deny"));
+    has_all("ci.yml", &ci(), &["cargo deny check"]);
+}
+
+// @spec REL-DEP-002
+#[test]
+fn dep_002_third_party_licenses() {
+    assert!(repo().join("about.toml").exists() && repo().join("about.hbs").exists());
+    has_all(
+        "release.yml",
+        &release(),
+        &["cargo about generate", "THIRD_PARTY_LICENSES.html"],
+    );
+    has_all(
+        "airlock.rb",
+        &read("packaging/homebrew/airlock.rb"),
+        &["THIRD_PARTY_LICENSES.html"],
+    );
+}
+
+// @spec REL-DEP-003
+#[test]
+fn dep_003_build_scripts_offline() {
+    for e in walk(&repo().join("crates"))
+        .into_iter()
+        .chain(walk(&repo().join("xtask")))
+    {
+        if e.file_name().is_some_and(|n| n == "build.rs") {
+            let s = std::fs::read_to_string(&e).unwrap();
+            for banned in [
+                "TcpStream",
+                "reqwest",
+                "ureq",
+                "curl",
+                "http://",
+                "https://",
+                "Command::new(\"git\")",
+            ] {
+                assert!(!s.contains(banned), "{}: {banned}", e.display());
+            }
+        }
+    }
+}
+
+fn walk(dir: &Path) -> Vec<PathBuf> {
+    let mut out = vec![];
+    if let Ok(rd) = std::fs::read_dir(dir) {
+        for e in rd.flatten() {
+            let p = e.path();
+            if p.file_name().is_some_and(|n| n == "target") {
+                continue;
+            }
+            if p.is_dir() {
+                out.extend(walk(&p));
+            } else {
+                out.push(p);
+            }
+        }
+    }
+    out
+}
+
+// --------------------------------------------------------------------------------- signing
+
+// @spec REL-SIGN-001
+#[test]
+fn sign_001_macos() {
+    let r = release();
+    has_all(
+        "release.yml",
+        &r,
+        &[
+            "Developer ID Application",
+            "--options runtime",
+            "notarytool submit",
+            "--wait",
+            "stapler staple",
+            "codesign --verify --strict",
+            "spctl --assess",
+        ],
+    );
+    let codesign = r.find("codesign --sign").expect("signs");
+    let publish = r.find("gh release create").expect("publishes");
+    assert!(codesign < publish, "signing precedes publishing");
+}
+
+// @spec REL-SIGN-002
+#[test]
+fn sign_002_minisign() {
+    has_all(
+        "release.yml",
+        &release(),
+        &[
+            "SHA256SUMS",
+            "SHA256SUMS.minisig",
+            "minisign -S",
+            ".minisig",
+        ],
+    );
+}
+
+// @spec REL-SIGN-003
+#[test]
+fn sign_003_attestation() {
+    has_all(
+        "release.yml",
+        &release(),
+        &[
+            "actions/attest-build-provenance",
+            "attestations: write",
+            "id-token: write",
+        ],
+    );
+}
+
+// @spec REL-SIGN-004
+#[test]
+fn sign_004_tags_main_approval() {
+    let r = release();
+    has_all(
+        "release.yml",
+        &r,
+        &["tags:", "\"v*\"", "environment: release"],
+    );
+    assert!(
+        r.contains("merge-base --is-ancestor") && r.contains("origin/main"),
+        "tag must be on main"
+    );
+    assert!(!r.contains("pull_request"), "no PR trigger");
+}
+
+// @spec REL-SIGN-005
+#[test]
+fn sign_005_public_key_published() {
+    let key = public_key_from_install_sh();
+    assert!(read("README.md").contains(&key), "README");
+    assert!(read("SECURITY.md").contains(&key), "SECURITY.md");
+}
+
+fn public_key_from_install_sh() -> String {
+    let s = read("install.sh");
+    let line = s
+        .lines()
+        .find(|l| l.trim_start().starts_with("AIRLOCK_PUBKEY="))
+        .expect("AIRLOCK_PUBKEY= in install.sh");
+    let key = line
+        .split('=')
+        .nth(1)
+        .unwrap()
+        .trim_matches(|c| c == '"' || c == '\'')
+        .to_string();
+    assert!(
+        key.starts_with("RW") && key.len() == 56,
+        "a minisign public key: {key}"
+    );
+    key
+}
+
+// @spec REL-SIGN-006
+#[test]
+fn sign_006_adhoc() {
+    has_all("ci.yml", &ci(), &["codesign --sign - "]);
+    let c = ci();
+    for secret in ["APPLE_", "MINISIGN_", "NOTARY"] {
+        assert!(
+            !c.contains(secret),
+            "ci.yml needs no release secret {secret}"
+        );
+    }
+}
+
+// ------------------------------------------------------------------------------- installers
+
+// @spec REL-INST-001
+#[test]
+fn inst_001_homebrew() {
+    let f = read("packaging/homebrew/airlock.rb");
+    has_all(
+        "airlock.rb",
+        &f,
+        &[
+            "class Airlock < Formula",
+            "releases/download",
+            "sha256",
+            "bin.install \"airlock\"",
+            "LICENSE",
+            "NOTICE",
+        ],
+    );
+    assert!(
+        !f.contains("cargo") && !f.contains("depends_on \"rust\""),
+        "installs the signed binary, not a source build"
+    );
+    has_all("release.yml", &release(), &["airlock-sh/homebrew-tap"]);
+}
+
+// @spec REL-INST-002
+#[test]
+fn inst_002_cargo_install() {
+    let t: toml::Table = read("crates/airlock/Cargo.toml").parse().unwrap();
+    assert_eq!(t["bin"][0]["name"].as_str(), Some("airlock"));
+    assert!(
+        t["package"].get("publish").is_none(),
+        "the airlock crate is publishable"
+    );
+    // Every workspace crate airlock depends on must be publishable with a version.
+    for (name, dep) in deps(&t) {
+        if let Some(path) = dep.get("path").and_then(|p| p.as_str()) {
+            assert!(
+                dep.get("version").is_some(),
+                "{name} needs a version for crates.io"
+            );
+            let d: toml::Table = std::fs::read_to_string(
+                repo().join("crates/airlock").join(path).join("Cargo.toml"),
+            )
+            .unwrap()
+            .parse()
+            .unwrap();
+            assert!(
+                d["package"].get("publish").is_none(),
+                "{name} is publish = false"
+            );
+        }
+    }
+}
+
+fn deps(t: &toml::Table) -> Vec<(String, toml::Value)> {
+    let mut out: Vec<(String, toml::Value)> = t
+        .get("dependencies")
+        .and_then(|d| d.as_table())
+        .map(|d| d.iter().map(|(k, v)| (k.clone(), v.clone())).collect())
+        .unwrap_or_default();
+    if let Some(targets) = t.get("target").and_then(|t| t.as_table()) {
+        for (_, tt) in targets {
+            if let Some(d) = tt.get("dependencies").and_then(|d| d.as_table()) {
+                out.extend(d.iter().map(|(k, v)| (k.clone(), v.clone())));
+            }
+        }
+    }
+    out
+}
+
+// ---------------------------------------------------------------------------------------- CI
+
+// @spec REL-CI-001
+#[test]
+fn ci_001_pr_checks() {
+    let c = ci();
+    has_all(
+        "ci.yml",
+        &c,
+        &[
+            "pull_request",
+            "cargo fmt --all --check",
+            "cargo clippy --workspace --all-targets -- -D warnings",
+            "cargo test --workspace",
+            "cargo deny check",
+            "cargo xtask size-check",
+        ],
+    );
+}
+
+// @spec REL-CI-002
+#[test]
+fn ci_002_in_ci() {
+    has_all("ci.yml", &ci(), &["cargo xtask spec-check"]);
+}
+
+// @spec REL-CI-003
+#[test]
+fn ci_003_kernel_matrix() {
+    let c = ci();
+    has_all(
+        "ci.yml",
+        &c,
+        &[
+            "virtme-ng",
+            "\"5.13\"",
+            "\"5.15\"",
+            "\"5.19\"",
+            "\"6.1\"",
+            "\"6.2\"",
+            "\"6.7\"",
+            "\"6.10\"",
+            "\"6.12\"",
+            "stable",
+            "no-landlock",
+        ],
+    );
+}
+
+// @spec REL-CI-004
+#[test]
+fn ci_004_os_matrices() {
+    has_all(
+        "nightly.yml",
+        &nightly(),
+        &[
+            "schedule:",
+            "ubuntu:22.04",
+            "ubuntu:24.04",
+            "debian:12",
+            "rockylinux:9",
+            "fedora:latest",
+            "archlinux:latest",
+        ],
+    );
+    has_all("ci.yml", &ci(), &["macos-13", "macos-14", "macos-15"]);
+}
+
+// @spec REL-CI-005
+#[test]
+fn ci_005_post_release_smoke() {
+    let r = release();
+    has_all(
+        "release.yml",
+        &r,
+        &[
+            "install.sh",
+            "airlock doctor",
+            "airlock run --non-interactive --",
+            "macos-14",
+            "ubuntu-24.04",
+        ],
+    );
+    let publish = r.find("gh release create").unwrap();
+    let smoke = r.find("airlock doctor").unwrap();
+    assert!(smoke > publish, "smoke test runs after publishing");
+}
+
+// ---------------------------------------------------------------------------- compatibility
+
+fn scenarios() -> toml::Table {
+    read("compat/scenarios.toml").parse().unwrap()
+}
+
+fn names() -> Vec<String> {
+    scenarios()["scenario"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|s| s["name"].as_str().unwrap().to_string())
+        .collect()
+}
+
+// @spec REL-COMPAT-001
+#[test]
+fn compat_001_matrix() {
+    let n = names().join("\n");
+    for area in [
+        "git ",
+        "cargo ",
+        "npm ci",
+        "pnpm install",
+        "yarn",
+        "pip install",
+        "uv sync",
+        "pytest multiprocessing",
+        "go mod download",
+        "gh ",
+        "curl ",
+        "agent claude",
+        "agent codex",
+        "agent cursor-agent",
+        "tsserver",
+        "rust-analyzer",
+        "vite",
+        "pexpect",
+        "node-pty",
+        "node raw http",
+        "jvm",
+    ] {
+        assert!(n.contains(area), "scenario for {area:?}");
+    }
+    for s in scenarios()["scenario"].as_array().unwrap() {
+        let modes: Vec<&str> = s["modes"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|v| v.as_str().unwrap())
+            .collect();
+        assert!(
+            !modes.is_empty() && modes.iter().all(|m| ["fixture", "live"].contains(m)),
+            "{s}"
+        );
+    }
+    has_all("ci.yml", &ci(), &["cargo xtask compat --mode fixture"]);
+    has_all(
+        "nightly.yml",
+        &nightly(),
+        &["cargo xtask compat --mode live"],
+    );
+}
+
+// @spec REL-COMPAT-003
+#[test]
+fn compat_003_gated_checks() {
+    let n = names();
+    for g in [
+        "gate:github-git-auth",
+        "gate:claude-custom-key",
+        "gate:cursor-agent",
+        "gate:claude-interactive-hosts",
+        "gate:landlock-otrunc",
+        "gate:stacked-listener",
+        "gate:proc-children",
+    ] {
+        assert!(n.iter().any(|s| s == g), "{g}");
+    }
+}
+
+// @spec REL-COMPAT-004
+#[test]
+fn compat_004_results_recorded() {
+    // Each gate scenario names the LLD it affects; a reported scenario carries its result there.
+    for s in scenarios()["scenario"].as_array().unwrap() {
+        let name = s["name"].as_str().unwrap();
+        if let Some(id) = name.strip_prefix("gate:") {
+            let lld = s["affects"]
+                .as_str()
+                .unwrap_or_else(|| panic!("{name} names the LLD it affects"));
+            let status = s["status"].as_str().unwrap_or("pending");
+            if status == "reported" {
+                assert!(
+                    read(lld).contains(&format!("gate:{id}")),
+                    "{lld} records gate:{id}"
+                );
+            }
+        }
+    }
+}
+
+// --------------------------------------------------------------------------------- benchmark
+
+// @spec REL-BENCH-001
+#[test]
+fn bench_001_reference_hardware() {
+    let b = read("docs/bench.md");
+    has_all(
+        "docs/bench.md",
+        &b,
+        &[
+            "Apple Silicon",
+            "x86_64",
+            "Model",
+            "CPU",
+            "Memory",
+            "OS build",
+            "6.8",
+        ],
+    );
+}
+
+// @spec REL-BENCH-002
+#[test]
+fn bench_002_make_bench() {
+    let m = read("Makefile");
+    has_all("Makefile", &m, &["bench:", "bench-check:"]);
+    let b = read("bench/run.sh");
+    has_all(
+        "bench/run.sh",
+        &b,
+        &[
+            "hyperfine",
+            "--warmup",
+            "/usr/bin/true",
+            "docker run --rm alpine true",
+            "limactl shell",
+            "firecracker",
+            "tunnel",
+            "intercept",
+            "scrub",
+            "rss",
+            "cargo build",
+            "npm ci",
+            "fork",
+            "bench/results/",
+            ".json",
+            "| ",
+        ],
+    );
+}
+
+// @spec REL-BENCH-004
+#[test]
+fn bench_004_ci_relaxed() {
+    has_all("ci.yml", &ci(), &["make bench-check RELAX=3"]);
+    has_all(
+        "docs/release-checklist.md",
+        &read("docs/release-checklist.md"),
+        &["make bench-check", "reference hardware"],
+    );
+}
+
+// -------------------------------------------------------------------------------- no network
+
+// @spec REL-NET-001
+#[test]
+fn net_001_no_own_connections() {
+    for crate_dir in [
+        "crates/sandbox-core/src",
+        "crates/sandbox-linux/src",
+        "crates/sandbox-macos/src",
+        "crates/airlock/src",
+    ] {
+        for f in walk(&repo().join(crate_dir)) {
+            let s = std::fs::read_to_string(&f).unwrap_or_default();
+            for banned in [
+                "TcpStream::connect",
+                "UdpSocket::bind",
+                "to_socket_addrs",
+                "reqwest",
+                "ureq",
+                "sentry",
+                "telemetry::",
+                "update_check",
+            ] {
+                assert!(!s.contains(banned), "{}: {banned}", f.display());
+            }
+        }
+    }
+}
+
+// ------------------------------------------------------------------------------- repository
+
+// @spec REL-REPO-001
+#[test]
+fn repo_001_files() {
+    for f in [
+        "LICENSE",
+        "NOTICE",
+        "SECURITY.md",
+        "CONTRIBUTING.md",
+        "CODE_OF_CONDUCT.md",
+        "CHANGELOG.md",
+    ] {
+        assert!(repo().join(f).is_file(), "{f}");
+    }
+    assert!(read("LICENSE").contains("Apache License") && read("LICENSE").contains("Version 2.0"));
+    assert!(
+        read("CODE_OF_CONDUCT.md").contains("Contributor Covenant")
+            && read("CODE_OF_CONDUCT.md").contains("2.1")
+    );
+    assert!(read("CHANGELOG.md").contains("Keep a Changelog"));
+}
+
+// @spec REL-REPO-002
+#[test]
+fn repo_002_security() {
+    let s = read("SECURITY.md");
+    has_all(
+        "SECURITY.md",
+        &s,
+        &[
+            "Threat model",
+            "Out of scope",
+            "private vulnerability reporting",
+            "72 hours",
+            "7 days",
+            "90 days",
+            "Safe harbor",
+            "minisign -Vm",
+        ],
+    );
+    // The boundary is quoted verbatim from the HLD.
+    let hld = read("docs/high-level-design.md");
+    let start = hld
+        .find("## Threat model boundary")
+        .or_else(|| hld.find("## Threat Model Boundary"))
+        .expect("HLD section");
+    let body = &hld[start..];
+    let end = body[3..].find("\n## ").map_or(body.len(), |i| i + 3);
+    let first_para = body[..end]
+        .lines()
+        .skip(1)
+        .find(|l| !l.trim().is_empty())
+        .unwrap();
+    assert!(
+        s.contains(first_para.trim()),
+        "SECURITY.md quotes the HLD boundary"
+    );
+}
+
+// @spec REL-REPO-003
+#[test]
+fn repo_003_cla() {
+    let c = read(".github/workflows/cla.yml");
+    has_all(
+        "cla.yml",
+        &c,
+        &[
+            "pull_request_target",
+            "contributor-assistant/github-action",
+            "CLA.md",
+            "CCLA.md",
+        ],
+    );
+    assert!(repo().join("CLA.md").is_file() && repo().join("CCLA.md").is_file());
+}
+
+// @spec REL-REPO-004
+#[test]
+fn repo_004_readme_order() {
+    let r = read("README.md");
+    let order = [
+        "## Demo",
+        "brew install airlock-sh/tap/airlock",
+        "airlock init",
+        "airlock run -- claude",
+        "--yes",
+        "## Presets",
+        "## Benchmarks",
+        "## How it works",
+        "## Threat model",
+        "## Install",
+        "## Extending",
+        "## License",
+    ];
+    let mut at = 0;
+    for w in order {
+        let i = r[at..]
+            .find(w)
+            .unwrap_or_else(|| panic!("README: {w:?} missing or out of order"));
+        at += i + w.len();
+    }
+    let pitch = r
+        .lines()
+        .find(|l| !l.trim().is_empty() && !l.starts_with('#'))
+        .unwrap();
+    assert!(
+        r.find(pitch).unwrap() < r.find("## Demo").unwrap(),
+        "pitch first"
+    );
+    for gap in ["LAN", "KERN_PROCARGS2", "guard", "Keychain"] {
+        assert!(r.contains(gap), "documented gap {gap}");
+    }
+}
+
+// @spec REL-REPO-005
+#[test]
+fn repo_005_demo() {
+    use std::os::unix::fs::PermissionsExt;
+    let p = repo().join("demo/record.sh");
+    assert!(std::fs::metadata(&p).unwrap().permissions().mode() & 0o111 != 0);
+    let s = read("demo/record.sh");
+    has_all("demo/record.sh", &s, &["asciinema", "airlock run"]);
+    let agent = read("demo/fake-agent.sh");
+    has_all(
+        "demo/fake-agent.sh",
+        &agent,
+        &[".ssh/id_ed25519", "GITHUB_TOKEN", "git push --force"],
+    );
+    assert!(
+        !s.contains("ANTHROPIC_API_KEY") && !agent.contains("ANTHROPIC_API_KEY"),
+        "no API keys"
+    );
+}
+
+// -------------------------------------------------------------------------------- versioning
+
+// @spec REL-VER-001
+#[test]
+fn ver_001_semver() {
+    let t: toml::Table = read("Cargo.toml").parse().unwrap();
+    let v = t["workspace"]["package"]["version"].as_str().unwrap();
+    let parts: Vec<&str> = v.split('.').collect();
+    assert_eq!(parts.len(), 3, "{v}");
+    assert!(parts.iter().all(|p| p.parse::<u64>().is_ok()), "{v}");
+    assert_eq!(v, "0.1.0", "first release");
+}
+
+// @spec REL-VER-002
+#[test]
+fn ver_002_independent_versions() {
+    let core = read("crates/sandbox-core/src/lib.rs");
+    has_all("sandbox-core lib.rs", &core, &["unstable", "1.0"]);
+    let c =
+        std::fs::read_to_string(repo().join("crates/sandbox-core/src/policy/parse.rs")).unwrap();
+    assert!(
+        c.contains("POLICY_VERSION") || c.contains("version"),
+        "policy file version constant"
+    );
+    assert!(read("CONTRIBUTING.md").contains("versioned independently"));
+}

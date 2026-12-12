@@ -2,12 +2,12 @@
 
 ## In progress
 
-- Batch 3 Phase 6 code complete: CRED 43/43, GATE 59/59, EGR 81/81 (82 on Linux) green on macOS, al-k515 and al-k68; awaiting review of the items under *Waiting on the user*
+- Batch 4 Phase 5 written (CLI + REL): new crates `crates/airlock` (package `airlock`, lib `airlock_cli`, bin `airlock`) and `xtask`, every function a `todo!()` stub; 119 CLI and REL specs all cited by tests. Failures are `todo!()` or missing release files only; the 11 tests that pass check behaviour that already exists (POL base layer and presets, step-order constants, no-network and no-env invariants). Awaiting review of *Batch 4 Phase 5 decisions* under *Waiting on the user*
+- Batch 3 Phase 6 code complete: CRED 43/43, GATE 59/59, EGR 77/80 [x]; awaiting review of the items under *Waiting on the user*
 
 ## Up next
 
 - **EGR-MODE-002 test speed:** optional internal peek-timeout constructor for fast tests, keeping one integration test on the real 10 s default
-- **Base-layer content owned by other segments (cross-segment, CLI LLD):** the CLI LLD lists the platform base grants (LNX-FS-004, MAC) and the built-in gate rules (GATE-BI-001) as base-layer content, but POL's `base_layer` holds neither. GATE side decided in Batch 3 Phase 5: built-in rules are defined in code (`gate::builtin_rules`, `[builtin]` provenance; GATE LLD *Implementation Notes*). The sandboxes apply their base grants themselves. Remaining: narrow the CLI LLD's base-layer list in Batch 4
 - **Preset paths left out (CLI segment):** the `claude-code` preset's "npm global prefix" read and the `codex` preset's "codex install dir" read have no fixed path; the compiled-in presets omit them until the CLI defines how they are found
 - **PSL coupling:** `crates/sandbox-core/data/psl-rules.txt` is the rule list of the pinned `psl`; `data/psl-version` records its version and `build.rs` fails the build if `Cargo.lock` links a different one. Bump all three together
 
@@ -33,6 +33,24 @@
   - repo hygiene before first external PR: `LICENSE`, `NOTICE`, `SECURITY.md`, CLA Assistant, `CONTRIBUTING.md`, `CODE_OF_CONDUCT.md`
 
 ## Waiting on the user
+
+- **Batch 4 Phase 5 decisions (CLI + REL), for review:**
+  - **CLI LLD base layer narrowed** (*Built-in base layer*): it now lists only what POL's `base_layer` holds. Platform base grants stay with LNX/MAC and built-in gate rules with GATE (`[builtin]`). This closes the cross-segment item from Batch 3
+  - **`guard review` needs GATE work (cross-segment gap):** CLI-GRD-001..003 need GATE to persist, per session, the project dir's device and inode and each quarantined item's original path and mode, and to offer a review API for a finished session. Today Guard keeps only `<state>/guard/<session>/quarantine/NNNN-name` and `snapshot-review.json`. The CLI side tests against a `GuardSessions` trait seam. Decide: add GATE specs for the stored metadata and the offline review (GATE segment), or narrow CLI-GRD
+  - **`sessions` reads each log's `session.start` and `session.end`:** the audit index holds no project, command or exit code
+  - **REL-INST-002 vs `publish = false`:** `cargo install airlock --locked` from crates.io needs `sandbox-core`, `egress`, `sandbox-linux` and `sandbox-macos` published too. Phase 6 would remove the `publish = false` added in Batch 3 and give every path dependency a version, which also keeps cargo-deny's wildcard check passing. Alternative: narrow REL-INST-002 to `cargo install --git`
+  - **REL artefact paths the tests fix:**
+    - `.github/workflows/{ci,nightly,release,cla}.yml`
+    - `install.sh` at the repo root (published by Pages)
+    - `packaging/homebrew/airlock.rb` (template the release workflow PRs to the tap)
+    - `compat/scenarios.toml`: each scenario has `name`, `modes` (`fixture`/`live`); gate scenarios also carry `affects` (an LLD path) and `status`
+    - `bench/run.sh` behind `make bench` / `make bench-check RELAX=N`
+    - `docs/bench.md`, `docs/release-checklist.md`, `CLA.md` + `CCLA.md`, `demo/record.sh` + `demo/fake-agent.sh`, `about.toml` + `about.hbs`
+    - an `xtask` crate run as `cargo xtask spec-check | size-check | bench-check | compat | compat-report`, which needs a `.cargo/config.toml` alias
+  - **Release archive names:** `airlock-<target>.tar.gz`, with target `x86_64-unknown-linux-musl`, `aarch64-unknown-linux-musl` or `universal2-apple-darwin`. URLs are `releases/latest/download/…` or `releases/download/vX.Y.Z/…`
+  - **Gate scenarios named:** `gate:github-git-auth`, `gate:claude-custom-key`, `gate:cursor-agent`, `gate:claude-interactive-hosts` (open), and `gate:landlock-otrunc`, `gate:stacked-listener`, `gate:proc-children` (Linux, already settled). The settled macOS client checks are not required as scenarios
+  - **Session tests run sessions in a child copy of the test binary** (`--cli-session`) with an explicit environment snapshot and a temp home, so the production binary takes no test configuration (CLI-CMD-006). CLI-PERF-002 is measured the same way (session minus a direct `/usr/bin/true` from the same binary). It runs real sandboxes, so Linux results come from the Lima VMs
+  - **Linux `secret set` needs a D-Bus Secret Service client.** The REL LLD requires pure Rust (no `libdbus`). Choice for Phase 6: `zbus` (larger, async internals) or a minimal hand-written D-Bus client for the four Secret Service calls. I lean towards the minimal client for start-up size
 
 - **EGR implementation-time decisions, review requested:**
   - **HTTP/2 not bridged (EGR-TLS-003, EGR-TLS-006 left `[ ]`):** interception speaks HTTP/1.1 on both sides; `h2` is removed from the ALPN list passed upstream, so clients fall back to HTTP/1.1. The h2 header checks and `ENABLE_PUSH=0` settings exist as tested functions but aren't wired. Decide: bridge h2 (adds `tokio` + `h2`), or narrow the two specs to HTTP/1.1 for v1
@@ -82,6 +100,7 @@
 
 - 2026-12-10: F1 applied (`CLAUDE_CONFIG_DIR=~/.claude`, seed copy of `~/.claude.json`, state split documented: CLI-PRE-003/005/006, CLI-INIT-015, CLI-SEED-001); F2 applied (macOS codesign + spctl + SHA-256 fallback: REL-INST-005/007); Lima approved for Linux checks
 
+- 2026-12-11: Batch 4 Phase 5 written: `crates/airlock` and `xtask` stubs; `cli_unit`, `cli_init`, `cli_cmds`, `cli_session`, `rel_checks`, `rel_repo` and `rel_install` test suites fail only at `todo!()` or at missing release files
 - 2026-12-10: macOS empirical client checks run; results recorded in EGR (all six confirm design), CRED (Keychain unreachable under Seatbelt; placeholders accepted), CLI (`~/.claude.json` rename → F1; codex hosts/files), REL (LibreSSL can't verify → REL-INST-004 wording, F2)
 
 - 2026-12-10: Phase 4 findings E1–E8 applied: single inherited-env snapshot (CLI-RUN-005), complete `session.start` (CLI-RUN-006), foreground-pgrp in the interactive definition (CLI-INT-001, cascaded to POL/PROC/GATE terms), signal-aware pre-spawn waits (CLI-RUN-007), preset recorded when break-glass creates `airlock.toml` (POL-PERSIST-006), seeds after the trust gate with canonicalization after seeding (CLI-SEED-001–003, POL-TRUST-009), `seed_dirs` (CLI-PRE-003), POSIX shm off with an `init` hint (CLI-PRE-004, CLI-INIT-014)

@@ -1,0 +1,156 @@
+//! REL: spec citation check, binary size budget, bench bars, compatibility report.
+
+use std::path::Path;
+
+use serde_json::json;
+use xtask::{bench, compat, size, specs};
+
+fn repo() -> &'static Path {
+    Path::new(env!("CARGO_MANIFEST_DIR")).parent().unwrap()
+}
+
+fn write(root: &Path, rel: &str, text: &str) {
+    let p = root.join(rel);
+    std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+    std::fs::write(p, text).unwrap();
+}
+
+// @spec REL-CI-002
+#[test]
+fn ci_002_fixture() {
+    let d = tempfile::tempdir().unwrap();
+    let r = d.path();
+    write(
+        r,
+        "docs/specs/x-specs.md",
+        "- [x] **XA-001**: a.\n- [x] **XA-002**: b.\n- [ ] **XA-003**: c.\n- [D] **XA-004**: d.\n",
+    );
+    write(
+        r,
+        "crates/c/src/lib.rs",
+        "// @spec XA-001, XA-002\nfn a() {}\n// @spec XA-009\nfn b() {}\n",
+    );
+    write(
+        r,
+        "crates/c/tests/t.rs",
+        "// @spec XA-001\n#[test]\nfn t() {}\n",
+    );
+    let mut got = specs::check(r);
+    got.sort_by_key(|p| format!("{p:?}"));
+    assert_eq!(
+        got,
+        [
+            specs::Problem::UnknownId("crates/c/src/lib.rs".into(), 3, "XA-009".into()),
+            specs::Problem::Untested("XA-002".into())
+        ],
+        "code citations don't count as tests"
+    );
+}
+
+// @spec REL-CI-002
+#[test]
+fn ci_002_this_repo() {
+    let got = specs::check(repo());
+    assert!(got.is_empty(), "{got:#?}");
+}
+
+// @spec REL-BLD-004
+#[test]
+fn bld_004_size() {
+    assert!(size::check(size::Kind::Linux, "airlock", 12 * 1024 * 1024).is_ok());
+    let e = size::check(size::Kind::Linux, "airlock-x86_64", 12 * 1024 * 1024 + 1).unwrap_err();
+    assert!(e.contains("airlock-x86_64") && e.contains("12"), "{e}");
+    assert!(size::check(size::Kind::Universal2, "airlock", 24 * 1024 * 1024).is_ok());
+    assert!(size::check(size::Kind::Universal2, "airlock", 24 * 1024 * 1024 + 1).is_err());
+    assert!(
+        xtask::run(&[
+            "size-check".into(),
+            "--linux".into(),
+            file_of(13 << 20).to_str().unwrap().into()
+        ]) != 0
+    );
+}
+
+fn file_of(n: u64) -> std::path::PathBuf {
+    let d = tempfile::tempdir().unwrap().keep();
+    let p = d.join("airlock");
+    std::fs::File::create(&p).unwrap().set_len(n).unwrap();
+    p
+}
+
+fn results(startup: f64, p99: f64, rss: f64) -> serde_json::Value {
+    json!({
+        "host": "ref", "startup": {"warm": {"p50_ms": startup, "p95_ms": startup * 2.0}},
+        "latency": {"intercept_scrub": {"added_p50_ms": p99 / 2.0, "added_p99_ms": p99}, "tunnel": {"added_p50_ms": 0.01, "added_p99_ms": 0.02}},
+        "idle_rss_mb": rss
+    })
+}
+
+// @spec REL-BENCH-003
+#[test]
+fn bench_003_bars() {
+    assert_eq!(
+        bench::check(&results(0.8, 0.5, 9.0), 1.0).unwrap(),
+        Vec::<String>::new()
+    );
+    let m = bench::check(&results(1.6, 1.2, 16.0), 1.0).unwrap();
+    assert_eq!(m.len(), 3, "{m:?}");
+    assert!(
+        bench::check(&results(1.6, 1.2, 16.0), 3.0)
+            .unwrap()
+            .is_empty(),
+        "relaxed 3×"
+    );
+    assert!(
+        bench::check(&json!({"host": "x"}), 1.0).is_err(),
+        "missing results are an error, not a pass"
+    );
+    let d = tempfile::tempdir().unwrap();
+    let f = d.path().join("r.json");
+    std::fs::write(&f, results(1.6, 0.5, 9.0).to_string()).unwrap();
+    assert_ne!(
+        xtask::run(&["bench-check".into(), f.to_str().unwrap().into()]),
+        0
+    );
+    assert_eq!(
+        xtask::run(&[
+            "bench-check".into(),
+            f.to_str().unwrap().into(),
+            "--relax".into(),
+            "3".into()
+        ]),
+        0
+    );
+}
+
+// @spec REL-COMPAT-002
+#[test]
+fn compat_002_report() {
+    let d = tempfile::tempdir().unwrap();
+    write(
+        d.path(),
+        "macos-15.json",
+        r#"{"os":"macos-15","scenarios":[{"name":"git clone https","result":"pass"},{"name":"gate:cursor-agent","result":"fail","note":"x"}]}"#,
+    );
+    write(
+        d.path(),
+        "ubuntu-24.04.json",
+        r#"{"os":"ubuntu-24.04","scenarios":[{"name":"git clone https","result":"pass"}]}"#,
+    );
+    let md = compat::report(d.path()).unwrap();
+    assert!(
+        md.contains("generated") && md.contains("do not edit"),
+        "{md}"
+    );
+    for want in [
+        "macos-15",
+        "ubuntu-24.04",
+        "git clone https",
+        "gate:cursor-agent",
+        "pass",
+        "fail",
+    ] {
+        assert!(md.contains(want), "{want}:\n{md}");
+    }
+    assert_eq!(compat::report(d.path()).unwrap(), md, "deterministic");
+}

@@ -18,6 +18,21 @@ dependencies = [
 ]
 
 [[package]]
+name = "airlock"
+version = "0.1.0"
+dependencies = [
+ "airlock-testkit",
+ "egress",
+ "libc",
+ "sandbox-core",
+ "sandbox-linux",
+ "sandbox-macos",
+ "serde_json",
+ "tempfile",
+ "toml",
+]
+
+[[package]]
 name = "airlock-testkit"
 version = "0.1.0"
 dependencies = [
@@ -1983,6 +1998,17 @@ dependencies = [
  "rusticata-macros",
  "thiserror 2.0.21",
  "time",
+]
+
+[[package]]
+name = "xtask"
+version = "0.1.0"
+dependencies = [
+ "base64",
+ "ring",
+ "serde_json",
+ "tempfile",
+ "toml",
 ]
 
 [[package]]

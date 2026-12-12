@@ -1,0 +1,30 @@
+//! airlock's own exit codes (CLI-EXIT).
+
+/// airlock failed before the agent started (CLI-RUN-004).
+pub const PRESPAWN: i32 = 125;
+/// A usage error, any command.
+pub const USAGE: i32 = 2;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum CmdError {
+    Usage(String),
+    Failure(String),
+}
+
+/// The exit code of a command other than `run` and `verify`.
+// @spec CLI-EXIT-003
+pub fn command_code(r: &Result<(), CmdError>) -> i32 {
+    let _ = r;
+    todo!()
+}
+
+/// After the agent ran: the exit code to use and the line for the summary when airlock's audit
+/// or seal failed.
+// @spec CLI-EXIT-001, CLI-EXIT-002
+pub fn after_agent(
+    agent: &sandbox_core::proc::exit::AgentOutcome,
+    audit_failure: Option<&str>,
+) -> (sandbox_core::proc::exit::ExitPlan, Option<String>) {
+    let _ = (agent, audit_failure);
+    todo!()
+}

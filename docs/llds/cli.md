@@ -208,9 +208,11 @@ The content below is policy data compiled into POL's `BuiltinProvider`. Its exac
 ### Base layer (always present)
 
 - `filesystem.write`: `{project}`, `{tmp}`.
-- Platform base grants (LNX/MAC), protected and persistence paths (POL-PROT), `<cache dir>/trust` read (POL-PROT-004).
-- The credential catalog (CRED-CAT-001) and built-in gate rules (GATE-BI-001).
+- Protected and persistence paths (POL-PROT), `<cache dir>/trust` read (POL-PROT-004).
+- The credential catalog entries whose source variable is present (CRED-CAT-001, POL-PROV-007).
 - `network.allow`: empty. `network.unknown`: `"prompt"`.
+
+Two kinds of always-on content live outside this layer, with the segment that enforces them: the platform base grants are applied by the sandboxes themselves (LNX-FS-004, MAC), and the built-in gate rules are defined in code by GATE (GATE-BI-001, `[builtin]` provenance).
 
 ### Agent presets
 
