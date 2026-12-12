@@ -49,5 +49,15 @@ pub fn full_sync(f: &File) -> io::Result<()> {
     f.sync_all()
 }
 
+/// fsync(2), without macOS's F_FULLFSYNC.
+pub fn fsync(f: &File) -> io::Result<()> {
+    // SAFETY: fsync on a valid fd.
+    if unsafe { libc::fsync(f.as_raw_fd()) } == 0 {
+        Ok(())
+    } else {
+        Err(io::Error::last_os_error())
+    }
+}
+
 pub const O_NOFOLLOW: i32 = libc::O_NOFOLLOW;
 pub const O_CLOEXEC: i32 = libc::O_CLOEXEC;

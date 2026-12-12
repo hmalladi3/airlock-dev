@@ -737,7 +737,9 @@ impl AuditWriter {
                 .name("airlock-audit-watchdog".into())
                 .spawn(move || {
                     while !watch.stop.load(Ordering::SeqCst) {
-                        thread::sleep(poll);
+                        // Parked rather than asleep, so stopping unparks it at once and the
+                        // seal doesn't wait out a poll interval.
+                        thread::park_timeout(poll);
                         let busy = *watch.busy.lock().unwrap();
                         if let Some(t) = busy
                             && t.elapsed() > limit
@@ -797,6 +799,7 @@ impl AuditWriter {
         }
         if let Some((w, t)) = self.watchdog.take() {
             w.stop.store(true, Ordering::SeqCst);
+            t.thread().unpark();
             let _ = t.join();
         }
     }
@@ -804,8 +807,9 @@ impl AuditWriter {
 
 impl Drop for AuditWriter {
     fn drop(&mut self) {
-        if let Some((w, _)) = &self.watchdog {
+        if let Some((w, t)) = &self.watchdog {
             w.stop.store(true, Ordering::SeqCst);
+            t.thread().unpark();
         }
     }
 }

@@ -70,8 +70,26 @@ static PATTERNS: LazyLock<Vec<(&'static str, Regex)>> = LazyLock::new(|| {
         .collect()
 });
 
+/// A literal that every match of the corresponding `TOKEN_PATTERNS` entry contains. Checking
+/// these first keeps the common case (an ordinary value) from compiling the regexes, which costs
+/// about 0.4 ms of start-up.
+const ANCHORS: [&[&str]; 9] = [
+    &["-----BEGIN "],
+    &["ghp_", "gho_", "ghu_", "ghs_", "ghr_", "github_pat_"],
+    &["sk-ant-"],
+    &["sk-"],
+    &["AKIA", "ASIA"],
+    &["xoxa-", "xoxb-", "xoxp-", "xoxr-"],
+    &["eyJ"],
+    &["hooks.slack.com/services/"],
+    &["api.telegram.org/bot"],
+];
+
 /// Whether `s` matches any audit token pattern.
 pub fn matches_token_pattern(s: &str) -> bool {
+    if !ANCHORS.iter().flat_map(|a| a.iter()).any(|a| s.contains(a)) {
+        return false;
+    }
     PATTERNS.iter().any(|(_, re)| re.is_match(s))
 }
 
@@ -273,6 +291,9 @@ impl Scrubber {
     pub fn scrub_str(&self, s: &str) -> String {
         let redacted = self.redact_secrets(s);
         let mut out = redacted;
+        if !matches_token_pattern(&out) {
+            return out;
+        }
         for (kind, re) in PATTERNS.iter() {
             if re.is_match(&out) {
                 out = re
@@ -383,5 +404,44 @@ impl Scrubber {
             out.push(self.scrub_str(a));
         }
         out
+    }
+}
+
+#[cfg(test)]
+mod anchor_tests {
+    use super::*;
+
+    /// Every pattern's matches contain one of its anchors, so the pre-check never hides a match.
+    #[test]
+    fn every_sample_match_contains_an_anchor() {
+        let samples = [
+            "-----BEGIN RSA PRIVATE KEY-----abc",
+            "ghp_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "ghs_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "github_pat_aaaaaaaaaaaaaaaaaaaaaa",
+            "sk-ant-aaaaaaaaaaaaaaaaaaaaaaaa",
+            "sk-aaaaaaaaaaaaaaaaaaaaaaaa",
+            "AKIAAAAAAAAAAAAAAAAA",
+            "ASIAAAAAAAAAAAAAAAAA",
+            "xoxb-aaaaaaaaaaaa",
+            "eyJhbGci.eyJzdWIi.abcdefgh",
+            "https://hooks.slack.com/services/T0/B0/x",
+            "https://api.telegram.org/bot123:abc",
+        ];
+        for (i, (_, re)) in PATTERNS.iter().enumerate() {
+            for s in samples.iter().filter(|s| re.is_match(s)) {
+                for m in re.find_iter(s) {
+                    assert!(
+                        ANCHORS[i].iter().any(|a| m.as_str().contains(a)),
+                        "pattern {i} matched {:?} without an anchor",
+                        m.as_str()
+                    );
+                }
+            }
+        }
+        for s in samples {
+            assert!(matches_token_pattern(s), "{s}");
+        }
+        assert!(!matches_token_pattern("/usr/local/bin:/usr/bin"));
     }
 }

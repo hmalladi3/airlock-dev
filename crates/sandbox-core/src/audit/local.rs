@@ -107,12 +107,17 @@ impl AuditSink for LocalFileSink {
             return Err(io_err(&self.path, "locked by another process"));
         }
         self.file = Some(f);
+        // The header is written now and made durable by the first sync, at least a second later
+        // or at the seal, on the writer thread (AUD-WR-005 bounds how often, not how soon). A
+        // full sync during start-up would also stall the supervisor's own file operations.
         self.write_lines(&[header])?;
-        self.sync()?;
+        self.last_sync = Some(Instant::now());
+        // A plain fsync of the directory (AUD-WR-006). On macOS it isn't flushed past the drive
+        // cache by itself; the log's next F_FULLFSYNC flushes the whole cache, entry included.
         let dir = self.path.parent().unwrap_or(Path::new("."));
         let d = File::open(dir).map_err(|e| io_err(dir, e))?;
         self.stats.dir_syncs.fetch_add(1, Ordering::SeqCst);
-        d.sync_all().map_err(|e| io_err(dir, e))?;
+        sys::fsync(&d).map_err(|e| io_err(dir, e))?;
         Ok(())
     }
     // @spec AUD-WR-004, AUD-WR-005
