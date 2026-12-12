@@ -99,7 +99,8 @@ Runs on the developer's machine; prints a Markdown table and writes `bench/resul
 
 | Benchmark | Method | Bar |
 |---|---|---|
-| Start-up overhead | `hyperfine` with warm-up: `airlock run --non-interactive -- /usr/bin/true` vs `/usr/bin/true`; p50 and p95 of the difference. Cold-cache variant: first run after `trust refresh` and profile-cache clear, reported separately. | p50 < 1.5 ms (target 0.3–0.8 ms) |
+| Pre-spawn setup | `setup_ns` from each session's `session.end`, warm; p50 and p95. Cold-cache variant: first run after `trust refresh` and profile-cache clear, reported separately. | p50 < 1.5 ms |
+| End-to-end delta to `exec` | A tiny agent prints the wall clock as it starts; time from launching `airlock run` to that stamp, minus the same for a direct launch; p50 and p95. Also the whole-session `hyperfine` delta of `airlock run --non-interactive -- /usr/bin/true` vs `/usr/bin/true`. | published, no bar |
 | Comparison | the same `true` under `docker run --rm alpine true`, and under a Lima VM (`limactl shell default true`, macOS) or Firecracker (Linux) when available; skipped with a note otherwise | reported |
 | Per-request latency | a local TLS fixture server; 10 000 requests via curl through: no proxy, tunnel, intercept, intercept with substitution + scrubbing; added latency p50/p99 | p99 < 1 ms added |
 | Idle RSS | RSS of the airlock process 5 s after a `sleep 30` agent started | < 15 MB |

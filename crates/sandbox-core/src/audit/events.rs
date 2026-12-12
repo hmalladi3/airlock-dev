@@ -181,12 +181,17 @@ pub fn session_abort(ev_ns: u64, reason: AbortReason, detail: &str) -> Event {
 
 /// AUD-EVT-004. Counts and suppressed counts are filled in by the writer.
 // @spec AUD-EVT-004
-pub fn session_end(ev_ns: u64, exit_code: i32, duration_ns: u64) -> Event {
-    ev(
+/// `setup_ns` is airlock's pre-spawn setup time (CLI-PERF-002), when the agent was spawned.
+pub fn session_end(ev_ns: u64, exit_code: i32, duration_ns: u64, setup_ns: Option<u64>) -> Event {
+    let mut e = ev(
         ev_ns,
         EventType::SessionEnd,
         json!({"exit_code": exit_code, "duration_ns": u64_value(duration_ns)}),
-    )
+    );
+    if let Some(s) = setup_ns {
+        e.data.insert("setup_ns".into(), u64_value(s));
+    }
+    e
 }
 
 /// The parts of a URL that may be recorded (AUD-EVT-006): no userinfo, query keys only.

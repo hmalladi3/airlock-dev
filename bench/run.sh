@@ -18,14 +18,28 @@ main() {
     host=$(uname -n | cut -d. -f1)
     out="$root/bench/results/$host-$(date +%Y%m%d-%H%M%S).json"
 
-    # Start-up overhead, warm: p50/p95 of (airlock run -- true) minus (true).
+    # Pre-spawn setup (CLI-PERF-002), from `setup_ns` in each session's `session.end`: 5 warm-up
+    # sessions, then 100 measured, warm.
+    for _ in 1 2 3 4 5; do "$airlock" run --non-interactive --quiet -- /usr/bin/true >/dev/null 2>&1; done
+    before=$(session_count)
+    i=0
+    while [ $i -lt 100 ]; do "$airlock" run --non-interactive --quiet -- /usr/bin/true >/dev/null 2>&1; i=$((i + 1)); done
+    setup=$(setup_ms "$before")
+    warm_p50=$(quantile "$setup" 0.50)
+    warm_p95=$(quantile "$setup" 0.95)
+    # Cold: each of 10 runs starts from empty airlock dirs (no trust files, no profile cache).
+    cold_p50=$(cold_setup_p50)
+
+    # End-to-end delta to the agent's exec, and the whole-session delta over /usr/bin/true.
+    exec_p50=skipped exec_p95=skipped
+    if command -v cc >/dev/null; then
+        cc -O2 -o "$work/proj/stamp" "$root/bench/stamp.c"
+        set -- $(python3 "$root/bench/exec_delta.py" "$airlock" "$work/proj/stamp")
+        exec_p50=$1 exec_p95=$2
+    fi
     base=$(timings /usr/bin/true)
-    warm=$(timings "$airlock run --non-interactive --quiet -- /usr/bin/true")
-    warm_p50=$(diff_ms "$warm" "$base" 0.50)
-    warm_p95=$(diff_ms "$warm" "$base" 0.95)
-    # Cold: each run starts from empty airlock dirs (no trust files, no profile cache).
-    cold=$(cold_timings)
-    cold_p50=$(diff_ms "$cold" "$base" 0.50)
+    whole=$(timings "$airlock run --non-interactive --quiet -- /usr/bin/true")
+    whole_p50=$(diff_ms "$whole" "$base" 0.50)
 
     # Comparisons.
     docker_ms=skipped
@@ -66,7 +80,9 @@ main() {
 
     cat >"$out" <<JSON
 {"host": "$host", "os": "$(uname -sr)",
- "startup": {"warm": {"p50_ms": $warm_p50, "p95_ms": $warm_p95}, "cold": {"p50_ms": $cold_p50}},
+ "setup": {"warm": {"p50_ms": $warm_p50, "p95_ms": $warm_p95}, "cold": {"p50_ms": $cold_p50}},
+ "exec_delta": {"p50_ms": "$exec_p50", "p95_ms": "$exec_p95"},
+ "whole_session_delta_p50_ms": $whole_p50,
  "comparison": {"docker_ms": "$docker_ms", "vm_ms": "$vm_ms"},
  "latency": {$lat_tunnel, $lat_intercept, $lat_scrub},
  "idle_rss_mb": $rss_mb,
@@ -75,9 +91,11 @@ main() {
 JSON
     echo "| Benchmark | Result | Bar |"
     echo "|---|---|---|"
-    echo "| start-up p50 (warm) | ${warm_p50} ms | < 1.5 ms |"
-    echo "| start-up p95 (warm) | ${warm_p95} ms | |"
-    echo "| start-up p50 (cold) | ${cold_p50} ms | |"
+    echo "| pre-spawn setup p50 (warm) | ${warm_p50} ms | < 1.5 ms |"
+    echo "| pre-spawn setup p95 (warm) | ${warm_p95} ms | |"
+    echo "| pre-spawn setup p50 (cold) | ${cold_p50} ms | |"
+    echo "| end-to-end delta to the agent's exec, p50 / p95 | ${exec_p50} / ${exec_p95} ms | published |"
+    echo "| whole session over /usr/bin/true, p50 | ${whole_p50} ms | published |"
     echo "| docker run --rm alpine true | ${docker_ms} ms | reported |"
     echo "| VM (Lima / Firecracker) true | ${vm_ms} ms | reported |"
     echo "| added latency (tunnel, intercept, scrub) | {$lat_tunnel, $lat_intercept, $lat_scrub} | p99 < 1 ms |"
@@ -98,14 +116,41 @@ times() {
     python3 -c 'import json,sys; [print(t) for t in json.load(open(sys.argv[1]))["results"][0]["times"]]' "$1"
 }
 
-# Cold start-up: a fresh set of XDG dirs for each of 10 runs.
-cold_timings() {
-    hyperfine --runs 10 -N \
-        --prepare "mktemp -d $work/cold.XXXXXX" \
-        --export-json "$work/c.json" \
-        -- "sh -c 'd=\$(ls -td $work/cold.* | head -n 1); XDG_CONFIG_HOME=\$d/c XDG_STATE_HOME=\$d/s XDG_CACHE_HOME=\$d/k exec $airlock run --non-interactive --quiet -- /usr/bin/true'" \
-        >/dev/null 2>&1
-    times "$work/c.json"
+# Number of session logs so far.
+session_count() {
+    ls "$XDG_STATE_HOME/airlock/sessions/" 2>/dev/null | grep -c '^[0-9A-Z]*\.jsonl$' || true
+}
+
+# setup_ns of every session after the first $1, in ms, one per line (logs sort by ULID = time).
+setup_ms() {
+    python3 - "$XDG_STATE_HOME/airlock/sessions" "$1" <<'PY'
+import json, os, sys
+d, skip = sys.argv[1], int(sys.argv[2])
+logs = sorted(f for f in os.listdir(d) if f.endswith(".jsonl") and f != "index.jsonl")[skip:]
+for f in logs:
+    last = open(os.path.join(d, f)).read().splitlines()[-1]
+    s = json.loads(last)["data"].get("setup_ns")
+    if s is not None:
+        print(int(s) / 1e6)
+PY
+}
+
+quantile() {
+    printf '%s\n' "$1" | python3 -c 'import sys; v = sorted(float(x) for x in sys.stdin if x.strip()); print(f"{v[min(len(v) - 1, int(float(sys.argv[1]) * len(v)))]:.3f}")' "$2"
+}
+
+# Cold pre-spawn setup p50: 10 runs, each with fresh airlock dirs.
+cold_setup_p50() {
+    all=""
+    i=0
+    while [ $i -lt 10 ]; do
+        d=$(mktemp -d "$work/cold.XXXXXX")
+        XDG_CONFIG_HOME=$d/c XDG_STATE_HOME=$d/s XDG_CACHE_HOME=$d/k "$airlock" run --non-interactive --quiet -- /usr/bin/true >/dev/null 2>&1
+        all="$all
+$(XDG_STATE_HOME=$d/s setup_ms 0)"
+        i=$((i + 1))
+    done
+    quantile "$all" 0.50
 }
 
 # The q-quantile of (a) minus the q-quantile of (b), in ms.

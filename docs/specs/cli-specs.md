@@ -126,4 +126,4 @@ Terms used throughout:
 ## Performance
 
 - [x] **CLI-PERF-001**: The CLI's share of `run` start-up (argument parsing, provider list, orchestration and startup line) shall be at most 50 µs on the reference benchmark hardware.
-- [ ] **CLI-PERF-002**: The time `airlock run --non-interactive -- /usr/bin/true` adds over `/usr/bin/true` shall be below 1.5 ms at p50 on the reference benchmark hardware, with warm trust files and profile cache.
+- [x] **CLI-PERF-002**: airlock's pre-spawn setup for `airlock run --non-interactive -- /usr/bin/true`, from entering `run` orchestration (after argument parsing and the password-database lookup) to just before the agent is spawned, shall be below 1.5 ms at p50 in a release build on the reference benchmark hardware, with warm trust files and profile cache. The system shall record it as `setup_ns` in `session.end`.

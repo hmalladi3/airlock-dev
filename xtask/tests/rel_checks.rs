@@ -80,7 +80,7 @@ fn file_of(n: u64) -> std::path::PathBuf {
 
 fn results(startup: f64, p99: f64, rss: f64) -> serde_json::Value {
     json!({
-        "host": "ref", "startup": {"warm": {"p50_ms": startup, "p95_ms": startup * 2.0}},
+        "host": "ref", "setup": {"warm": {"p50_ms": startup, "p95_ms": startup * 2.0}},
         "latency": {"intercept_scrub": {"added_p50_ms": p99 / 2.0, "added_p99_ms": p99}, "tunnel": {"added_p50_ms": 0.01, "added_p99_ms": 0.02}},
         "idle_rss_mb": rss
     })

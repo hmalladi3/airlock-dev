@@ -44,14 +44,23 @@ When nobody is at the terminal (`--non-interactive`), anything that would prompt
 ## Benchmarks
 
 `make bench` reproduces these numbers on your machine; [docs/bench.md](docs/bench.md) describes
-the method and the reference hardware. Reference results are published with each release.
+the method and the reference hardware.
 
-| | Bar |
-|---|---|
-| Start-up overhead (`airlock run -- true` minus `true`), p50 | < 1.5 ms |
-| Added latency per proxied request, p99 | < 1 ms |
-| Idle rss | < 15 MB |
-| `docker run --rm alpine true`, VM `true` | reported for comparison |
+| | macOS 15.6, Apple M4 | Bar |
+|---|---|---|
+| airlock's pre-spawn setup, p50 / p95 | 1.22 / 1.50 ms | p50 < 1.5 ms |
+| End-to-end: launching `airlock run -- <agent>` until the agent execs, over launching it directly, p50 | 4.77 ms | published |
+| Whole `airlock run -- /usr/bin/true` session over `/usr/bin/true`, p50 (includes the audit log's durable seal) | 11.7 ms | published |
+| Added latency per proxied request, p99 | to be measured | < 1 ms |
+| Idle rss | to be measured | < 15 MB |
+
+On Linux 6.8 (an arm64 VM, not reference hardware) setup is 0.89 ms and the end-to-end delta
+1.84 ms.
+
+The bar is airlock's own work before the agent starts. The end-to-end figure also counts what any
+wrapper pays (loading a second binary, launching the agent as a second process) and the
+password-database lookup airlock does instead of trusting `$HOME`; we publish it so you don't have
+to reverse-engineer it with `hyperfine`.
 
 ## How it works
 

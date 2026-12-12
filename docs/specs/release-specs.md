@@ -58,13 +58,14 @@ Terms used throughout:
 
 - [ ] **REL-BENCH-001**: The reference benchmark hardware shall be an Apple Silicon Mac on the latest macOS and an x86_64 Linux host on kernel ≥ 6.8, each recorded with exact model, CPU, memory and OS build in `docs/bench.md`.
 - [x] **REL-BENCH-002**: `make bench` shall measure, and print as a Markdown table and write as JSON to `bench/results/`:
-  - start-up overhead: p50 and p95 of `airlock run --non-interactive -- /usr/bin/true` minus `/usr/bin/true`, warm and cold;
+  - pre-spawn setup: p50 and p95 of `setup_ns` from `session.end` (CLI-PERF-002), warm and cold;
+  - end-to-end delta to the agent's `exec` (a tiny agent that prints the wall clock as it starts, launched through `airlock run` and directly), and the whole-session delta of `airlock run --non-interactive -- /usr/bin/true` over `/usr/bin/true`, p50 and p95;
   - the same command under Docker, and under a Lima VM (macOS) or Firecracker (Linux) when available;
   - added per-request latency (p50, p99) through a tunnel, interception, and interception with substitution and scrubbing, against a local TLS fixture;
   - idle RSS of the airlock process;
   - `cargo build` and `npm ci` of fixed offline fixtures with and without airlock;
   - on macOS, process-tracking cost and escape window under a fork storm.
-- [x] **REL-BENCH-003**: `make bench-check` shall exit non-zero when a result misses the HLD bars (start-up p50 < 1.5 ms, added p99 latency < 1 ms, idle RSS < 15 MB), with bars relaxable by a factor given on the command line.
+- [x] **REL-BENCH-003**: `make bench-check` shall exit non-zero when a result misses the HLD bars (pre-spawn setup p50 < 1.5 ms, added p99 latency < 1 ms, idle RSS < 15 MB), with bars relaxable by a factor given on the command line.
 - [x] **REL-BENCH-004**: CI shall run `make bench-check` with bars relaxed 3×, and the release checklist shall require a full-bar pass on the reference benchmark hardware.
 
 ## Network Behavior

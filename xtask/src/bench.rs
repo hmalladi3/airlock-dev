@@ -30,8 +30,8 @@ pub fn check(results: &Value, relax: f64) -> Result<Vec<String>, String> {
         }
     };
     bar(
-        "start-up p50",
-        num(results, &["startup", "warm", "p50_ms"])?,
+        "pre-spawn setup p50",
+        num(results, &["setup", "warm", "p50_ms"])?,
         STARTUP_P50_MS,
         "ms",
     );

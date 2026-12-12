@@ -1462,6 +1462,9 @@ pub fn run(args: RunArgs, env: SessionEnv) -> i32 {
         Some(p) => (Some(p.master), Some(p.slave)),
         None => (None, None),
     };
+    // Pre-spawn setup ends here (CLI-PERF-002); `t0` was taken on entering `run`, after argument
+    // parsing and the password-database lookup.
+    let setup_ns = t0.elapsed().as_nanos() as u64;
     let spawned = spawn::spawn(&cmd, SpawnOptions { pty_slave: slave }, &mut sandbox);
     let pid = match spawned {
         Ok(s) => s.pid,
@@ -1490,7 +1493,7 @@ pub fn run(args: RunArgs, env: SessionEnv) -> i32 {
                 g.stop();
             }
             if let Some(w) = audit_state.writer.take() {
-                w.seal(events::session_end(now_ns(t0), plan.code, now_ns(t0)));
+                w.seal(events::session_end(now_ns(t0), plan.code, now_ns(t0), None));
             }
             return plan.code;
         }
@@ -1701,10 +1704,14 @@ pub fn run(args: RunArgs, env: SessionEnv) -> i32 {
     }
     let degraded = audit.handle.is_degraded();
     let plan_code = sandbox_core::proc::exit::plan_exit(&outcome).code;
-    let seal = audit_state
-        .writer
-        .take()
-        .map(|w| w.seal(events::session_end(now_ns(t0), plan_code, now_ns(t0))));
+    let seal = audit_state.writer.take().map(|w| {
+        w.seal(events::session_end(
+            now_ns(t0),
+            plan_code,
+            now_ns(t0),
+            Some(setup_ns),
+        ))
+    });
     let _ = sandbox_core::audit::store::prune(&sessions_dir, SystemTime::now(), set.retention);
     #[cfg(target_os = "linux")]
     let _ = std::fs::remove_dir_all(&tmp_dir);

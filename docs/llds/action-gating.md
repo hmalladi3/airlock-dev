@@ -254,8 +254,8 @@ Every guard operation on `{project}` uses **directory handles opened at session 
 - operations relative to those handles (`openat`, `unlinkat`, `renameat`), with `O_NOFOLLOW` on every final component.
 
 The guard never follows a symlink the agent could have planted. Its own storage is `<state dir>/guard/<session>/`, a protected path the agent can't touch:
-- snapshots of hook and config bytes;
-- quarantined files.
+- snapshots of hook and config bytes, in one file `snapshot` (records `<name>\t<len>\n<bytes>\n`), written once at session start and again when the guarded set is re-resolved;
+- quarantined files, in `quarantine/`, created on first use.
 
 ### Mechanism
 

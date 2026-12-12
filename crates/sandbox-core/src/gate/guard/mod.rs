@@ -408,13 +408,19 @@ impl St {
         self.hooks = None;
         self.hook_snap.clear();
         self.configs.clear();
+        // Every snapshot goes into one file, `snapshot`, as records `<name>\t<len>\n<bytes>\n`:
+        // one file creation rather than one per hook and config file (GATE-GRD-004).
+        let mut out: Vec<u8> = Vec::new();
+        let mut record = |name: &str, bytes: &[u8]| {
+            out.extend_from_slice(format!("{name}\t{}\n", bytes.len()).as_bytes());
+            out.extend_from_slice(bytes);
+            out.push(b'\n');
+        };
         if let Some(h) = &set.hooks_dir
             && let Some((parent, name)) = open_parent(&self.project, &self.project_path, h)
             && let Ok(d) = parent.sub(&name)
         {
             if !empty {
-                let snapdir = self.gdir.join("snapshot/hooks");
-                let _ = std::fs::create_dir_all(&snapdir);
                 for n in d.entries().unwrap_or_default() {
                     let snap = match d.lstat(&n) {
                         Ok(Some((Kind::File { mode }, _, _))) => d
@@ -429,15 +435,13 @@ impl St {
                         let bytes = match &s {
                             HookSnap::File { bytes, .. } | HookSnap::Link(bytes) => bytes,
                         };
-                        let _ = write_private(&snapdir.join(&n), bytes);
+                        record(&format!("hooks/{}", n.to_string_lossy()), bytes);
                         self.hook_snap.insert(n, s);
                     }
                 }
             }
             self.hooks = Some((d, h.clone()));
         }
-        let snapdir = self.gdir.join("snapshot/config");
-        let _ = std::fs::create_dir_all(&snapdir);
         for (i, path) in set.config_files.iter().enumerate() {
             let Some((dir, name)) = open_parent(&self.project, &self.project_path, path) else {
                 continue;
@@ -447,7 +451,7 @@ impl St {
             } else {
                 dir.read(&name).ok().flatten().unwrap_or_default()
             };
-            let _ = write_private(&snapdir.join(format!("{i}")), &snap);
+            record(&format!("config/{i}"), &snap);
             self.configs.push(Cfg {
                 dir,
                 name,
@@ -456,6 +460,7 @@ impl St {
                 fresh: empty,
             });
         }
+        let _ = write_private(&self.gdir.join("snapshot"), &out);
     }
 
     fn read_rel(&self, path: &Path) -> Option<Vec<u8>> {
@@ -479,6 +484,11 @@ impl St {
         let (link, mode) = (mode.is_none(), mode.unwrap_or(0o755));
         self.qn += 1;
         let qdir = self.gdir.join("quarantine");
+        // Created on first use, not at start: most sessions never quarantine anything.
+        {
+            use std::os::unix::fs::DirBuilderExt;
+            let _ = std::fs::DirBuilder::new().mode(0o700).create(&qdir);
+        }
         let qpath = qdir.join(format!("{:04}-{}", self.qn, name.to_string_lossy()));
         let _ = write_private(&qpath, content);
         if unlink {
@@ -774,7 +784,7 @@ impl Guard {
         std::fs::DirBuilder::new()
             .recursive(true)
             .mode(0o700)
-            .create(gdir.join("quarantine"))?;
+            .create(&gdir)?;
         let pdir = Dir::open(project)?;
         let ptr = ptr_of(&pdir);
         let mut st = St {
