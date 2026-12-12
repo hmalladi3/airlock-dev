@@ -333,6 +333,7 @@ fn prune_does_nothing_while_another_prune_holds_the_lock() {
     }
     let lock = OpenOptions::new()
         .create(true)
+        .truncate(false)
         .write(true)
         .open(dir.join(".prune.lock"))
         .unwrap();
@@ -396,7 +397,7 @@ fn line_vec(log: &[u8]) -> Vec<Vec<u8>> {
 fn join(lines: &[Vec<u8>]) -> Vec<u8> {
     lines
         .iter()
-        .flat_map(|l| l.iter().copied().chain([b'\n']))
+        .flat_map(|l| l.iter().copied().chain(*b"\n"))
         .collect()
 }
 

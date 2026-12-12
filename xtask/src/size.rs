@@ -12,6 +12,17 @@ pub enum Kind {
 /// `Err` names the binary, its size and the budget.
 // @spec REL-BLD-004
 pub fn check(kind: Kind, name: &str, bytes: u64) -> Result<(), String> {
-    let _ = (kind, name, bytes);
-    todo!()
+    let max = match kind {
+        Kind::Linux => LINUX_MAX,
+        Kind::Universal2 => UNIVERSAL2_MAX,
+    };
+    if bytes <= max {
+        return Ok(());
+    }
+    let mb = |b: u64| b as f64 / (1024.0 * 1024.0);
+    Err(format!(
+        "{name} is {:.2} MB, over the {} MB budget",
+        mb(bytes),
+        max / (1024 * 1024)
+    ))
 }

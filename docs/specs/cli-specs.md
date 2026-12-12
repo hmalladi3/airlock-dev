@@ -10,120 +10,120 @@ Terms used throughout:
 
 ## Command Surface
 
-- [ ] **CLI-CMD-001**: The system shall provide the commands `run`, `init`, `sessions`, `replay`, `verify`, `export`, `trust` (`install`, `uninstall`, `refresh`, `rotate`), `secret` (`set`, `rm`, `list`, `reset-placeholders`), `guard review`, `policy` (`explain`, `trust`, `check`), `doctor`, `completions` and `version`.
-- [ ] **CLI-CMD-002**: For `run`, the system shall treat every argument after `--`, or after the first non-option argument, as the command and its arguments, and pass them to the agent unchanged.
-- [ ] **CLI-CMD-003**: If a command line contains an unknown command or option, then the system shall print usage and exit 2. It shall not accept abbreviated option or command names.
-- [ ] **CLI-CMD-004**: The system shall accept as a session `<id>` any unique prefix of a session ULID, or `last`.
-- [ ] **CLI-CMD-005**: `airlock version` shall print the version, target triple, git commit, and whether the binary is a signed release build.
-- [ ] **CLI-CMD-006**: The system shall not read any environment variable to configure policy, protection, prompting or presets.
+- [x] **CLI-CMD-001**: The system shall provide the commands `run`, `init`, `sessions`, `replay`, `verify`, `export`, `trust` (`install`, `uninstall`, `refresh`, `rotate`), `secret` (`set`, `rm`, `list`, `reset-placeholders`), `guard review`, `policy` (`explain`, `trust`, `check`), `doctor`, `completions` and `version`.
+- [x] **CLI-CMD-002**: For `run`, the system shall treat every argument after `--`, or after the first non-option argument, as the command and its arguments, and pass them to the agent unchanged.
+- [x] **CLI-CMD-003**: If a command line contains an unknown command or option, then the system shall print usage and exit 2. It shall not accept abbreviated option or command names.
+- [x] **CLI-CMD-004**: The system shall accept as a session `<id>` any unique prefix of a session ULID, or `last`.
+- [x] **CLI-CMD-005**: `airlock version` shall print the version, target triple, git commit, and whether the binary is a signed release build.
+- [x] **CLI-CMD-006**: The system shall not read any environment variable to configure policy, protection, prompting or presets.
 
 ## Interactive
 
-- [ ] **CLI-INT-001**: The system shall consider a session interactive if and only if stdin is a terminal, stdout is a terminal, airlock is in the terminal's foreground process group at start, and `--non-interactive` is not set.
-- [ ] **CLI-INT-002**: When `run` starts a non-interactive session, the startup line shall state that unknown hosts and gated actions will be denied.
+- [x] **CLI-INT-001**: The system shall consider a session interactive if and only if stdin is a terminal, stdout is a terminal, airlock is in the terminal's foreground process group at start, and `--non-interactive` is not set.
+- [x] **CLI-INT-002**: When `run` starts a non-interactive session, the startup line shall state that unknown hosts and gated actions will be denied.
 
 ## Session Start-up
 
-- [ ] **CLI-RUN-001**: The system shall perform session start-up in this order: argument parsing; nested-session check; signal blocking (PROC-SPAWN-001); inherited-environment snapshot; platform detection; location resolution and integrity checks (POL); audit sink opening with records held in memory; preset hint; policy layer loading and trust gate; seed files and dirs; completion of policy resolution; credential stripping and own-environment scrub (CRED); then audit writer start, sandbox preparation, proxy start, guard set-up, startup line, and agent spawn.
-- [ ] **CLI-RUN-002**: The system shall not start any thread before the credential own-environment scrub (CRED-ENV-007) has completed.
-- [ ] **CLI-RUN-003**: The system shall run the background trust rebuild, the git-config conflict scan and the ancestor-environment scan only after the agent has been executed.
-- [ ] **CLI-RUN-004**: If start-up fails before the agent is executed, including when the developer cancels a review with Ctrl-C, then the system shall print a one-line reason naming the fix, record `session.abort` (AUD-EVT-005), and exit 125.
-- [ ] **CLI-RUN-005**: Before any variable is stripped or zeroed, the system shall copy the inherited environment once into supervisor memory, and components shall read inherited values (EGR-UP-001, EGR-TRUST-003, EGR-ENV-005, CRED-SRC-001) only from that copy.
-- [ ] **CLI-RUN-006**: The system shall write `session.start` when the audit writer starts, containing the detected kernel features and, when resolution succeeded, `policy_hash`. If start-up aborts earlier, it shall write `session.start` with the fields known at that point, followed by `session.abort`.
-- [ ] **CLI-RUN-007**: While waiting for developer input before the agent is spawned, the system shall wait on terminal input and on the blocked signals together, and shall treat a Ctrl-C byte, `SIGINT`, `SIGTERM` or `SIGHUP` as cancellation with reason `user_cancelled`.
+- [x] **CLI-RUN-001**: The system shall perform session start-up in this order: argument parsing; nested-session check; signal blocking (PROC-SPAWN-001); inherited-environment snapshot; platform detection; location resolution and integrity checks (POL); audit sink opening with records held in memory; preset hint; policy layer loading and trust gate; seed files and dirs; completion of policy resolution; credential stripping and own-environment scrub (CRED); then audit writer start, sandbox preparation, proxy start, guard set-up, startup line, and agent spawn.
+- [x] **CLI-RUN-002**: The system shall not start any thread before the credential own-environment scrub (CRED-ENV-007) has completed.
+- [x] **CLI-RUN-003**: The system shall run the background trust rebuild, the git-config conflict scan and the ancestor-environment scan only after the agent has been executed.
+- [x] **CLI-RUN-004**: If start-up fails before the agent is executed, including when the developer cancels a review with Ctrl-C, then the system shall print a one-line reason naming the fix, record `session.abort` (AUD-EVT-005), and exit 125.
+- [x] **CLI-RUN-005**: Before any variable is stripped or zeroed, the system shall copy the inherited environment once into supervisor memory, and components shall read inherited values (EGR-UP-001, EGR-TRUST-003, EGR-ENV-005, CRED-SRC-001) only from that copy.
+- [x] **CLI-RUN-006**: The system shall write `session.start` when the audit writer starts, containing the detected kernel features and, when resolution succeeded, `policy_hash`. If start-up aborts earlier, it shall write `session.start` with the fields known at that point, followed by `session.abort`.
+- [x] **CLI-RUN-007**: While waiting for developer input before the agent is spawned, the system shall wait on terminal input and on the blocked signals together, and shall treat a Ctrl-C byte, `SIGINT`, `SIGTERM` or `SIGHUP` as cancellation with reason `user_cancelled`.
 
 ## Preset Hint
 
-- [ ] **CLI-HINT-001**: Where the project has no `airlock.toml`, the system shall supply a preset hint (POL-PROV-005): `claude-code` when the command's basename is `claude`, `codex` for `codex`, `cursor-agent` for `cursor-agent`, and the matching preset when the command is `npx`, `pnpm dlx` or `bunx` followed by `@anthropic-ai/claude-code` or `@openai/codex`.
-- [ ] **CLI-HINT-002**: Where `--preset <name>` is given and the project has no `airlock.toml`, the system shall use it as the preset hint instead of detection.
-- [ ] **CLI-HINT-003**: If `--preset` is given while the project has an `airlock.toml`, then the system shall exit 125 with an error naming the file's `extends` key.
-- [ ] **CLI-HINT-004**: Where the project has no `airlock.toml` and no preset hint applies, the startup line shall suggest `airlock init`.
+- [x] **CLI-HINT-001**: Where the project has no `airlock.toml`, the system shall supply a preset hint (POL-PROV-005): `claude-code` when the command's basename is `claude`, `codex` for `codex`, `cursor-agent` for `cursor-agent`, and the matching preset when the command is `npx`, `pnpm dlx` or `bunx` followed by `@anthropic-ai/claude-code` or `@openai/codex`.
+- [x] **CLI-HINT-002**: Where `--preset <name>` is given and the project has no `airlock.toml`, the system shall use it as the preset hint instead of detection.
+- [x] **CLI-HINT-003**: If `--preset` is given while the project has an `airlock.toml`, then the system shall exit 125 with an error naming the file's `extends` key.
+- [x] **CLI-HINT-004**: Where the project has no `airlock.toml` and no preset hint applies, the startup line shall suggest `airlock init`.
 
 ## Nested Sessions
 
-- [ ] **CLI-NEST-001**: The system shall set `AIRLOCK_SESSION` to the session id in the agent's environment (PROC-SPAWN-009).
-- [ ] **CLI-NEST-002**: If `airlock run` starts with `AIRLOCK_SESSION` present in its environment, then the system shall exit 125 with the message `already inside airlock session <id>`.
+- [x] **CLI-NEST-001**: The system shall set `AIRLOCK_SESSION` to the session id in the agent's environment (PROC-SPAWN-009).
+- [x] **CLI-NEST-002**: If `airlock run` starts with `AIRLOCK_SESSION` present in its environment, then the system shall exit 125 with the message `already inside airlock session <id>`.
 
 ## Terminal Output
 
-- [ ] **CLI-OUT-001**: Before spawning the agent, the system shall print the startup line to stderr: session id, session sigil, preset, number of allowed hosts, active credentials with their hosts, and the replay command.
-- [ ] **CLI-OUT-002**: When a component emits a notice after the agent is spawned, the system shall print it to stderr immediately if the session is non-interactive, and hold it for the session-end summary if the session is interactive.
-- [ ] **CLI-OUT-003**: While an interactive session's agent is running, the system shall write nothing to the developer's terminal except GATE overlays.
-- [ ] **CLI-OUT-004**: With `--quiet`, the system shall shorten the startup line to `airlock [<sigil>]`, and omit the session-end summary when the session had no denials, prompts, guard actions or notices.
-- [ ] **CLI-OUT-005**: Where `--unsafe-no-kernel-sandbox` is in effect, the system shall print, before the startup line, a framed banner naming each lost protection (LNX-UNSAFE-002), and repeat it in the session-end summary. `--quiet` shall not suppress it.
-- [ ] **CLI-OUT-006**: The system shall use colour only when stderr is a terminal and `NO_COLOR` is unset.
+- [x] **CLI-OUT-001**: Before spawning the agent, the system shall print the startup line to stderr: session id, session sigil, preset, number of allowed hosts, active credentials with their hosts, and the replay command.
+- [x] **CLI-OUT-002**: When a component emits a notice after the agent is spawned, the system shall print it to stderr immediately if the session is non-interactive, and hold it for the session-end summary if the session is interactive.
+- [x] **CLI-OUT-003**: While an interactive session's agent is running, the system shall write nothing to the developer's terminal except GATE overlays.
+- [x] **CLI-OUT-004**: With `--quiet`, the system shall shorten the startup line to `airlock [<sigil>]`, and omit the session-end summary when the session had no denials, prompts, guard actions or notices.
+- [x] **CLI-OUT-005**: Where `--unsafe-no-kernel-sandbox` is in effect, the system shall print, before the startup line, a framed banner naming each lost protection (LNX-UNSAFE-002), and repeat it in the session-end summary. `--quiet` shall not suppress it.
+- [x] **CLI-OUT-006**: The system shall use colour only when stderr is a terminal and `NO_COLOR` is unset.
 
 ## Session-End Summary
 
-- [ ] **CLI-SUM-001**: After the terminal is restored (PROC-STOP-011), the system shall print a summary to stderr with: session id; duration; the agent's exit status; counts of allowed and denied requests, prompts by outcome, and credential injections; up to 5 most-denied hosts with the `network.allow` fix; foreign-credential hints (CRED-CHK-005); guard items with the `airlock guard review` command; held notices; the seal status; and the replay command.
+- [x] **CLI-SUM-001**: After the terminal is restored (PROC-STOP-011), the system shall print a summary to stderr with: session id; duration; the agent's exit status; counts of allowed and denied requests, prompts by outcome, and credential injections; up to 5 most-denied hosts with the `network.allow` fix; foreign-credential hints (CRED-CHK-005); guard items with the `airlock guard review` command; held notices; the seal status; and the replay command.
 
 ## Exit Codes
 
-- [ ] **CLI-EXIT-001**: When the agent ran, `run` shall exit as specified by PROC's exit-status rules.
-- [ ] **CLI-EXIT-002**: If an audit failure or seal failure occurs after the agent was spawned, then the system shall keep the agent's exit outcome, report the failure in the session-end summary, and record it in the session's index status.
-- [ ] **CLI-EXIT-003**: Commands other than `run` and `verify` shall exit 0 on success, 1 on failure, and 2 on usage errors. `verify` shall use AUD's exit codes.
+- [x] **CLI-EXIT-001**: When the agent ran, `run` shall exit as specified by PROC's exit-status rules.
+- [x] **CLI-EXIT-002**: If an audit failure or seal failure occurs after the agent was spawned, then the system shall keep the agent's exit outcome, report the failure in the session-end summary, and record it in the session's index status.
+- [x] **CLI-EXIT-003**: Commands other than `run` and `verify` shall exit 0 on success, 1 on failure, and 2 on usage errors. `verify` shall use AUD's exit codes.
 
 ## `init`
 
-- [ ] **CLI-INIT-001**: If `airlock.toml` exists at the project root and `--force` is not given, then `init` shall exit 1 naming `airlock policy explain`.
-- [ ] **CLI-INIT-002**: If `--force` is given and the existing `airlock.toml` doesn't match its trust entry, then `init` shall exit 1 naming `airlock policy trust`.
-- [ ] **CLI-INIT-003**: `init` shall select the agent preset from `--preset`, else from `claude`, `codex` and `cursor-agent` found on `PATH`. If more than one is found, it shall ask (interactive) or exit 1 requiring `--preset` (non-interactive).
-- [ ] **CLI-INIT-004**: `init` shall add toolchain presets to `extends` for marker files in the project root: `rust` for `Cargo.toml`; `node` for `package.json`; `python` for `pyproject.toml`, `requirements*.txt` or `uv.lock`; `go` for `go.mod`.
-- [ ] **CLI-INIT-005**: `init` shall show the proposed file and its effective grants, and write it only after confirmation, or with `--yes`. Non-interactive without `--yes`, it shall print the proposal and exit 1.
-- [ ] **CLI-INIT-006**: `init` shall write `airlock.toml` through POL's persist procedure (POL-PERSIST-001 to POL-PERSIST-005).
-- [ ] **CLI-INIT-007**: `init` shall not perform network I/O.
-- [ ] **CLI-INIT-008**: `init` shall list the catalog credentials that would be active, by name and host.
-- [ ] **CLI-INIT-009**: Where the selected preset is `claude-code` and no `anthropic`, `anthropic-auth` or `claude-oauth` credential would be active, `init` shall explain that the macOS Keychain login is unreachable inside the sandbox, and offer to store a token from `claude setup-token` with `airlock secret set claude-oauth`.
-- [ ] **CLI-INIT-010**: Where `ANTHROPIC_API_KEY` is set, `init` shall state that it takes precedence and blocks subscription authentication (CRED-CHK-004).
-- [ ] **CLI-INIT-011**: On macOS, for each active `env:` credential, `init` shall offer to move it with `airlock secret set <name>` and print the shell-profile line to remove.
-- [ ] **CLI-INIT-012**: `init` shall print the CRED-WARN-003 warning when the selected preset grants read access to an existing agent credential file.
-- [ ] **CLI-INIT-013**: On macOS, when `gh` or `go` is on `PATH`, `init` shall suggest `airlock trust install`.
-- [ ] **CLI-INIT-014**: When `init` adds the `python` preset, it shall state that `multiprocessing` needs POSIX shared memory, which is off by default, and that `[ipc] posix_shm = true` in the user config enables it.
+- [x] **CLI-INIT-001**: If `airlock.toml` exists at the project root and `--force` is not given, then `init` shall exit 1 naming `airlock policy explain`.
+- [x] **CLI-INIT-002**: If `--force` is given and the existing `airlock.toml` doesn't match its trust entry, then `init` shall exit 1 naming `airlock policy trust`.
+- [x] **CLI-INIT-003**: `init` shall select the agent preset from `--preset`, else from `claude`, `codex` and `cursor-agent` found on `PATH`. If more than one is found, it shall ask (interactive) or exit 1 requiring `--preset` (non-interactive).
+- [x] **CLI-INIT-004**: `init` shall add toolchain presets to `extends` for marker files in the project root: `rust` for `Cargo.toml`; `node` for `package.json`; `python` for `pyproject.toml`, `requirements*.txt` or `uv.lock`; `go` for `go.mod`.
+- [x] **CLI-INIT-005**: `init` shall show the proposed file and its effective grants, and write it only after confirmation, or with `--yes`. Non-interactive without `--yes`, it shall print the proposal and exit 1.
+- [x] **CLI-INIT-006**: `init` shall write `airlock.toml` through POL's persist procedure (POL-PERSIST-001 to POL-PERSIST-005).
+- [x] **CLI-INIT-007**: `init` shall not perform network I/O.
+- [x] **CLI-INIT-008**: `init` shall list the catalog credentials that would be active, by name and host.
+- [x] **CLI-INIT-009**: Where the selected preset is `claude-code` and no `anthropic`, `anthropic-auth` or `claude-oauth` credential would be active, `init` shall explain that the macOS Keychain login is unreachable inside the sandbox, and offer to store a token from `claude setup-token` with `airlock secret set claude-oauth`.
+- [x] **CLI-INIT-010**: Where `ANTHROPIC_API_KEY` is set, `init` shall state that it takes precedence and blocks subscription authentication (CRED-CHK-004).
+- [x] **CLI-INIT-011**: On macOS, for each active `env:` credential, `init` shall offer to move it with `airlock secret set <name>` and print the shell-profile line to remove.
+- [x] **CLI-INIT-012**: `init` shall print the CRED-WARN-003 warning when the selected preset grants read access to an existing agent credential file.
+- [x] **CLI-INIT-013**: On macOS, when `gh` or `go` is on `PATH`, `init` shall suggest `airlock trust install`.
+- [x] **CLI-INIT-014**: When `init` adds the `python` preset, it shall state that `multiprocessing` needs POSIX shared memory, which is off by default, and that `[ipc] posix_shm = true` in the user config enables it.
 
 ## `secret`
 
-- [ ] **CLI-SEC-001**: `secret set <name>` shall read the value from the terminal with echo disabled, or from stdin with `--stdin`, validate it (CRED-SRC-007), and store it as `os-store:airlock/<name>`.
-- [ ] **CLI-SEC-002**: On macOS, `secret set` shall store a generic-password item with service `airlock` and account `<name>` in the login keychain, with an access list that trusts the airlock binary's code-signing designated requirement.
-- [ ] **CLI-SEC-003**: On Linux, `secret set` shall store a Secret Service item with attributes `service=airlock` and `account=<name>`. If no Secret Service provider is available, then it shall exit 1 naming the missing service.
-- [ ] **CLI-SEC-004**: When `<name>` is a catalog credential, `secret set` shall write or update a user-layer `[[credentials]]` entry with the catalog entry's fields and `source = "os-store:airlock/<name>"`. It shall edit the user config preserving formatting, through an exclusively created temp file renamed into place.
-- [ ] **CLI-SEC-005**: If `<name>` is not a catalog credential and the user layer has no entry with source `os-store:airlock/<name>`, then `secret set` shall print a `[[credentials]]` template and exit 1 without storing the value.
-- [ ] **CLI-SEC-006**: `secret rm <name>` shall delete the stored item and leave the user-layer entry in place.
-- [ ] **CLI-SEC-007**: `secret list` shall print credential names and sources, and never values.
-- [ ] **CLI-SEC-008**: `secret reset-placeholders` shall run CRED-PH-003 and warn that tools that remembered a key will ask again.
+- [x] **CLI-SEC-001**: `secret set <name>` shall read the value from the terminal with echo disabled, or from stdin with `--stdin`, validate it (CRED-SRC-007), and store it as `os-store:airlock/<name>`.
+- [x] **CLI-SEC-002**: On macOS, `secret set` shall store a generic-password item with service `airlock` and account `<name>` in the login keychain, with an access list that trusts the airlock binary's code-signing designated requirement.
+- [x] **CLI-SEC-003**: On Linux, `secret set` shall store a Secret Service item with attributes `service=airlock` and `account=<name>`. If no Secret Service provider is available, then it shall exit 1 naming the missing service.
+- [x] **CLI-SEC-004**: When `<name>` is a catalog credential, `secret set` shall write or update a user-layer `[[credentials]]` entry with the catalog entry's fields and `source = "os-store:airlock/<name>"`. It shall edit the user config preserving formatting, through an exclusively created temp file renamed into place.
+- [x] **CLI-SEC-005**: If `<name>` is not a catalog credential and the user layer has no entry with source `os-store:airlock/<name>`, then `secret set` shall print a `[[credentials]]` template and exit 1 without storing the value.
+- [x] **CLI-SEC-006**: `secret rm <name>` shall delete the stored item and leave the user-layer entry in place.
+- [x] **CLI-SEC-007**: `secret list` shall print credential names and sources, and never values.
+- [x] **CLI-SEC-008**: `secret reset-placeholders` shall run CRED-PH-003 and warn that tools that remembered a key will ask again.
 
 ## `policy`, `sessions`, `guard`, `doctor`
 
-- [ ] **CLI-POL-001**: `policy explain` shall print the resolved policy with each rule's provenance, implicit credential allows, built-in rules, protected and persistence paths, and the platform's effective coverage, as text or with `--json` as JSON.
-- [ ] **CLI-POL-002**: `policy explain` shall not apply an untrusted or changed project file. It shall show it as pending review, with its effective grants.
-- [ ] **CLI-POL-003**: `policy trust` shall run POL's review flow without starting a session, and exit 1 when non-interactive.
-- [ ] **CLI-POL-004**: `policy check` shall parse and validate every layer without trusting or applying any, and exit 0 if valid or 1 with POL's `file:line:col` errors.
-- [ ] **CLI-SES-001**: `sessions` shall list sessions from the audit index with id, start time, project, scrubbed command, exit status and index status.
-- [ ] **CLI-SES-002**: `export -o <file>` shall create the output file exclusively, failing if it exists. Without `-o`, `export` shall write to stdout.
+- [x] **CLI-POL-001**: `policy explain` shall print the resolved policy with each rule's provenance, implicit credential allows, built-in rules, protected and persistence paths, and the platform's effective coverage, as text or with `--json` as JSON.
+- [x] **CLI-POL-002**: `policy explain` shall not apply an untrusted or changed project file. It shall show it as pending review, with its effective grants.
+- [x] **CLI-POL-003**: `policy trust` shall run POL's review flow without starting a session, and exit 1 when non-interactive.
+- [x] **CLI-POL-004**: `policy check` shall parse and validate every layer without trusting or applying any, and exit 0 if valid or 1 with POL's `file:line:col` errors.
+- [x] **CLI-SES-001**: `sessions` shall list sessions from the audit index with id, start time, project, scrubbed command, exit status and index status.
+- [x] **CLI-SES-002**: `export -o <file>` shall create the output file exclusively, failing if it exists. Without `-o`, `export` shall write to stdout.
 - [ ] **CLI-GRD-001**: `guard review` shall run only in an interactive terminal. Without `<id>`, it shall select the newest session with unresolved guard items.
 - [ ] **CLI-GRD-002**: If the session's project directory no longer has the device and inode recorded for the session, then `guard review` shall refuse and exit 1.
 - [ ] **CLI-GRD-003**: `guard review` shall apply GATE's review choices and safe file operations (GATE-GRD-005, GATE-GRD-014).
-- [ ] **CLI-DOC-001**: `doctor` shall report, without modifying anything: the platform and detected kernel features (LNX-DET-001) or macOS version and slot availability; the config, state and cache dirs and their integrity results; trust-file age and Keychain installation status; git version; detected agents and the preset `run` would use; and the credentials that would be active, by name and source.
-- [ ] **CLI-DOC-002**: `doctor` shall exit 0 if a session could start in the current directory, and 1 otherwise.
+- [x] **CLI-DOC-001**: `doctor` shall report, without modifying anything: the platform and detected kernel features (LNX-DET-001) or macOS version and slot availability; the config, state and cache dirs and their integrity results; trust-file age and Keychain installation status; git version; detected agents and the preset `run` would use; and the credentials that would be active, by name and source.
+- [x] **CLI-DOC-002**: `doctor` shall exit 0 if a session could start in the current directory, and 1 otherwise.
 
 ## Built-in Base Layer and Presets
 
-- [ ] **CLI-BASE-001**: The built-in base layer shall grant `filesystem.write` to `{project}` and `{tmp}`, allow no network hosts, and set `network.unknown = "prompt"`.
-- [ ] **CLI-PRE-001**: The system shall compile in the agent presets `claude-code`, `codex` and `cursor-agent`, and the toolchain presets `rust`, `node`, `python` and `go`, with the filesystem and network grants listed in the CLI LLD's preset tables.
-- [ ] **CLI-PRE-002**: No preset shall grant write access to a persistence path or include credentials or telemetry-only hosts.
-- [ ] **CLI-PRE-003**: The presets shall declare these seeds: `claude-code` — dir `~/.claude`, file `~/.claude/.claude.json` as a copy of `~/.claude.json`, or `{}` if that doesn't exist; `codex` — `~/.codex`; `cursor-agent` — `~/.cursor`; `rust` — `~/.cargo/registry`, `~/.cargo/git`; `node` — `~/.npm`; `python` — `~/.cache/pip`, `~/.cache/uv`; `go` — `~/go/pkg/mod` and the Go build cache.
-- [ ] **CLI-PRE-004**: No preset shall set `[ipc] posix_shm`.
-- [ ] **CLI-PRE-005**: Where `CLAUDE_CONFIG_DIR` is not set in the inherited environment, the `claude-code` preset shall set it to `~/.claude` in the agent's environment. Where it is set, the preset shall grant write on that directory instead of `~/.claude` and declare no seeds.
-- [ ] **CLI-INIT-015**: When the selected preset is `claude-code`, `init` shall state that sessions inside airlock keep Claude Code's state in `~/.claude/.claude.json`, seeded once from `~/.claude.json`, and that the two no longer sync afterwards.
-- [ ] **CLI-PRE-006**: The `claude-code` preset shall not grant write on `~/.claude.json`.
-- [ ] **CLI-SEED-001**: After the trust gate and before path canonicalization, `run` and `init` shall create each seed directory declared by an applied preset that doesn't exist, with mode `0700` and missing parents under home created the same way, and then each seed file that doesn't exist, with its declared content (or a copy of its declared source file, read without following symlinks, or the declared fallback content if the source doesn't exist) and mode `0600`. Every creation shall be exclusive, relative to a directory handle, and shall not follow symlinks. Existing files and directories shall never be modified.
-- [ ] **CLI-SEED-002**: The system shall accept seed files and dirs only from compiled-in presets, and only at paths under home that are outside protected and persistence paths.
-- [ ] **CLI-SEED-003**: The system shall create seed files and dirs only for presets applied by the preset hint, the built-in, managed or user layers, or a project file that has passed the trust gate.
+- [x] **CLI-BASE-001**: The built-in base layer shall grant `filesystem.write` to `{project}` and `{tmp}`, allow no network hosts, and set `network.unknown = "prompt"`.
+- [x] **CLI-PRE-001**: The system shall compile in the agent presets `claude-code`, `codex` and `cursor-agent`, and the toolchain presets `rust`, `node`, `python` and `go`, with the filesystem and network grants listed in the CLI LLD's preset tables.
+- [x] **CLI-PRE-002**: No preset shall grant write access to a persistence path or include credentials or telemetry-only hosts.
+- [x] **CLI-PRE-003**: The presets shall declare these seeds: `claude-code` — dir `~/.claude`, file `~/.claude/.claude.json` as a copy of `~/.claude.json`, or `{}` if that doesn't exist; `codex` — `~/.codex`; `cursor-agent` — `~/.cursor`; `rust` — `~/.cargo/registry`, `~/.cargo/git`; `node` — `~/.npm`; `python` — `~/.cache/pip`, `~/.cache/uv`; `go` — `~/go/pkg/mod` and the Go build cache.
+- [x] **CLI-PRE-004**: No preset shall set `[ipc] posix_shm`.
+- [x] **CLI-PRE-005**: Where `CLAUDE_CONFIG_DIR` is not set in the inherited environment, the `claude-code` preset shall set it to `~/.claude` in the agent's environment. Where it is set, the preset shall grant write on that directory instead of `~/.claude` and declare no seeds.
+- [x] **CLI-INIT-015**: When the selected preset is `claude-code`, `init` shall state that sessions inside airlock keep Claude Code's state in `~/.claude/.claude.json`, seeded once from `~/.claude.json`, and that the two no longer sync afterwards.
+- [x] **CLI-PRE-006**: The `claude-code` preset shall not grant write on `~/.claude.json`.
+- [x] **CLI-SEED-001**: After the trust gate and before path canonicalization, `run` and `init` shall create each seed directory declared by an applied preset that doesn't exist, with mode `0700` and missing parents under home created the same way, and then each seed file that doesn't exist, with its declared content (or a copy of its declared source file, read without following symlinks, or the declared fallback content if the source doesn't exist) and mode `0600`. Every creation shall be exclusive, relative to a directory handle, and shall not follow symlinks. Existing files and directories shall never be modified.
+- [x] **CLI-SEED-002**: The system shall accept seed files and dirs only from compiled-in presets, and only at paths under home that are outside protected and persistence paths.
+- [x] **CLI-SEED-003**: The system shall create seed files and dirs only for presets applied by the preset hint, the built-in, managed or user layers, or a project file that has passed the trust gate.
 
 ## User Settings
 
-- [ ] **CLI-SET-001**: The system shall pass `[session] shutdown_grace` to PROC as the graceful shutdown period, and `[audit]` retention limits and `internal_domains` to AUD, from the resolved user layer.
+- [x] **CLI-SET-001**: The system shall pass `[session] shutdown_grace` to PROC as the graceful shutdown period, and `[audit]` retention limits and `internal_domains` to AUD, from the resolved user layer.
 
 ## Performance
 
-- [ ] **CLI-PERF-001**: The CLI's share of `run` start-up (argument parsing, provider list, orchestration and startup line) shall be at most 50 µs on the reference benchmark hardware.
+- [x] **CLI-PERF-001**: The CLI's share of `run` start-up (argument parsing, provider list, orchestration and startup line) shall be at most 50 µs on the reference benchmark hardware.
 - [ ] **CLI-PERF-002**: The time `airlock run --non-interactive -- /usr/bin/true` adds over `/usr/bin/true` shall be below 1.5 ms at p50 on the reference benchmark hardware, with warm trust files and profile cache.

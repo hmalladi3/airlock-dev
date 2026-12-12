@@ -2,7 +2,7 @@
 
 ## In progress
 
-- **Batch 4 Phase 6 (CLI + REL) in progress.** Phase 5 decisions taken on my recommendations, each easy to reverse (publish crates + versioned path deps, minimal pure-Rust D-Bus client, REL paths as proposed, `guard review` behind its seam). Done: parser, every CLI module, `init`, `secret`, read-only commands, `run` session orchestration (`session.rs`) and `main` dispatch. macOS: `cli_unit` 35/35, `cli_init` 14/14, `cli_cmds` 20/20, `cli_session` 7/8 (perf_002 open, below), the same on al-k515 and al-k68 (30 ms p50); workspace otherwise green on macOS and al-k515. End-to-end run checked by hand (kernel denial of `~/.ssh`, non-interactive network deny, exit-code passthrough, `sessions`/`verify`/`replay`, pty session). OS secret stores done: `sandbox_macos::keychain` (Security.framework FFI; the item is created by the airlock binary, so the keychain's default access list trusts its designated requirement, and replacing deletes and re-creates it) and `sandbox_linux::secret_service` (hand-written D-Bus client, about 600 lines, no new dependencies). Checked: macOS round trip (ignored test, run by hand), Linux round trip under `dbus-run-session` + gnome-keyring on al-k515, and `airlock secret set/list/rm` end to end there. Next: REL artefacts and xtask
+- **Batch 4 Phase 6 (CLI + REL) code complete, awaiting review** (decisions under *Waiting on the user*). CLI: every command implemented; `cli_session` 7/8 on macOS, al-k515 and al-k68 (CLI-PERF-002 open). REL: release/CI/nightly/CLA workflows, `install.sh`, Homebrew formula template, `cargo xtask` (spec-check, size-check, bench-check, compat, compat-report), compat scenarios, `make bench`, repository documents and README; `rel_checks` 5/5, `rel_install` 7/7, `rel_repo` 34/34. CLI 74/78 and REL 40/41 specs `[x]`
 - Batch 3 Phase 6 code complete: CRED 43/43, GATE 59/59, EGR 77/80 [x]; awaiting review of the items under *Waiting on the user*
 
 ## Up next
@@ -28,9 +28,12 @@
   - claim the `airlock-sh` GitHub organization and create `airlock-sh/airlock` and `airlock-sh/homebrew-tap`
   - enroll `airlock-sh` in the Apple Developer Program ($99/yr) for Developer ID signing + notarization
   - check `airlock` / `airlock-cli` on crates.io and Homebrew; if `airlock` is taken, use crate `airlock-cli` with `[[bin]] name = "airlock"`
-  - generate the release minisign key (CI secret + offline backup)
-  - record the reference benchmark hardware in `docs/bench.md`
-  - repo hygiene before first external PR: `LICENSE`, `NOTICE`, `SECURITY.md`, CLA Assistant, `CONTRIBUTING.md`, `CODE_OF_CONDUCT.md`
+  - generate the release minisign key (CI secret + offline backup) and **replace the placeholder public key** (`RWRm7hZ0…`, random, no secret key exists) in `install.sh`, `README.md` and `SECURITY.md`
+  - replace the placeholder Apple Team ID `AIRLOCKSH0` in `install.sh` (macOS codesign fallback requirement)
+  - add the release secrets to the `release` environment: `APPLE_CERT_P12`, `APPLE_CERT_PASSWORD`, `APPLE_TEAM_ID`, `APPLE_NOTARY_KEY`/`_KEY_ID`/`_ISSUER`, `MINISIGN_KEY`, `MINISIGN_PASSWORD`, `TAP_TOKEN`; enable branch protection on `main`, private vulnerability reporting, and CLA Assistant
+  - choose the reference benchmark hardware and fill the `TBD` cells in `docs/bench.md` (REL-BENCH-001 stays `[ ]` until then), then publish reference numbers in the README
+  - have a lawyer look at `CLA.md`/`CCLA.md` (adapted from the ASF ICLA v2.2 / CCLA r190612, "the Project" = the maintainers)
+  - none of the workflows has run on GitHub yet: expect a round of fixes on the first PR and the first tag (cross builds, `.dwp` paths, notarization of a bare Mach-O)
 
 ## Waiting on the user
 
@@ -44,6 +47,9 @@
   - **One audit clock:** the session starts `audit::time::now_ns()` together with its wall-clock start and uses it for every record, as the proxy and GATE already did (records were out of order before)
   - **gnome-keyring installed in al-k515** (with `libsecret-tools`) for the Secret Service tests; the test skips when no provider is running or the keyring is locked
   - **Not wired yet:** `ttyname` fails inside the macOS sandbox (it enumerates `/dev`; MAC profile); `guard review` lists nothing until the GATE decision below
+  - **REL choices:** the `[profile.release]` uses `split-debuginfo = "packed"` + `strip = "symbols"` so `.debug`/`.dSYM` ship separately; compat runs scenarios in-process from `cargo xtask compat` (no `compat/run.sh`); scenarios that need a server (git, npm, curl) run live only until local fixture servers exist; bench request latency reports `null` until `bench/latency.py` (TLS fixture client) exists; library crates are publishable with versioned path deps; README limitations kept under `### Security limitations` inside `## Threat model` so MAC-GAP-001 and REL-REPO-004 both hold; old clippy findings in test files fixed so CI's `-D warnings` passes
+  - **macOS compat fixture findings (the per-PR compat job fails until these are resolved or the scenarios changed):** (1) `git init` inside the sandbox can't read `~/.gitconfig` and xcrun can't write its cache in the real `$TMPDIR` (`/var/folders/…`), so the git hook scenario fails: decide whether the base grants a read of `~/.gitconfig` and points xcrun's cache at the slot tmp; (2) `pty.fork()` → "out of pty devices" (`/dev/ptmx` not allowed; same root as `ttyname`; LNX/MAC Open Q1): pexpect/node-pty break; (3) `uname` → "Operation not permitted" (the profile lacks the `kern.ostype`/`kern.version` sysctl reads); (4) `node -e` crashes at start-up loading `os` (likely the same sysctl or `getpwuid` read); (5) the `multiprocessing` scenario expects a denial but macOS `Lock` uses `sem_open`, not `shm_open`, so it passes: the scenario needs a macOS-specific expectation. All MAC segment, each needs your decision
+  - **`aud_writer` `open_run_is_flushed_within_about_a_second…` is timing-sensitive:** fails under the full parallel workspace run on macOS, passes alone
 
 - **Batch 4 Phase 5 decisions (CLI + REL), for review:**
   - **CLI LLD base layer narrowed** (*Built-in base layer*): it now lists only what POL's `base_layer` holds. Platform base grants stay with LNX/MAC and built-in gate rules with GATE (`[builtin]`). This closes the cross-segment item from Batch 3

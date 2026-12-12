@@ -125,7 +125,7 @@ fn init_003_agent_detection() {
     let b = setup();
     exe(&b.bin, "codex");
     std::fs::write(b.bin.join("claude"), "not executable").unwrap();
-    assert_eq!(init::detect_agents(&[b.bin.clone()]), ["codex"]);
+    assert_eq!(init::detect_agents(std::slice::from_ref(&b.bin)), ["codex"]);
     let o = init::run(
         &args(None, true, false),
         &ienv(&b, &[], false),
@@ -138,7 +138,7 @@ fn init_003_agent_detection() {
     exe(&b.bin, "claude");
     exe(&b.bin, "cursor-agent");
     assert_eq!(
-        init::detect_agents(&[b.bin.clone()]),
+        init::detect_agents(std::slice::from_ref(&b.bin)),
         ["claude-code", "cursor-agent"]
     );
     let o = init::run(

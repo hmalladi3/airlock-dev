@@ -1,0 +1,108 @@
+# Per pull request (REL-CI-001..004, REL-BLD-004, REL-DEP-001, REL-COMPAT-001, REL-BENCH-004).
+# Needs no release secret: macOS builds are ad-hoc signed (REL-SIGN-006).
+name: ci
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  checks:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup show
+      - run: cargo fmt --all --check
+      - run: cargo clippy --workspace --all-targets -- -D warnings
+      - run: cargo xtask spec-check
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-deny
+      - run: cargo deny check
+
+  size:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup target add x86_64-unknown-linux-musl && sudo apt-get install -y musl-tools
+      - run: RUSTFLAGS="-C target-feature=+crt-static" cargo build --release --locked --target x86_64-unknown-linux-musl -p airlock
+      - run: cargo xtask size-check --linux target/x86_64-unknown-linux-musl/release/airlock
+
+  # The Linux suite on each kernel, in VMs booted with virtme-ng (REL-CI-003).
+  linux-kernels:
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        kernel: ["5.13", "5.15", "5.19", "6.1", "6.2", "6.7", "6.10", "6.12", "stable", "no-landlock"]
+    steps:
+      - uses: actions/checkout@v4
+      - run: sudo apt-get update && sudo apt-get install -y qemu-system-x86 busybox-static python3-pip && pip install virtme-ng
+      - run: cargo test --workspace --no-run --locked
+      - name: cargo test --workspace (kernel ${{ matrix.kernel }})
+        run: |
+          case "${{ matrix.kernel }}" in
+            no-landlock) kver=6.8; extra="--kconfig-disable SECURITY_LANDLOCK" ;;
+            stable) kver=stable; extra="" ;;
+            *) kver="${{ matrix.kernel }}"; extra="" ;;
+          esac
+          vng --run "v$kver" $extra --user root --rwdir "$PWD" -- \
+            "cd $PWD && cargo test --workspace --locked --offline"
+
+  macos:
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [macos-13, macos-14, macos-15]
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@v4
+      - run: cargo test --workspace --locked
+      - run: cargo build --release --locked -p airlock
+      - run: codesign --sign - --force target/release/airlock
+      - run: target/release/airlock version
+
+  universal2-size:
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup target add aarch64-apple-darwin x86_64-apple-darwin
+      - run: |
+          for t in aarch64-apple-darwin x86_64-apple-darwin; do
+            MACOSX_DEPLOYMENT_TARGET=13.0 cargo build --release --locked --target "$t" -p airlock
+          done
+          lipo -create -output airlock target/aarch64-apple-darwin/release/airlock target/x86_64-apple-darwin/release/airlock
+          codesign --sign - --force airlock
+      - run: cargo xtask size-check --universal2 airlock
+
+  compat:
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [ubuntu-24.04, macos-15]
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@v4
+      - run: cargo build --release --locked -p airlock
+      - run: cargo xtask compat --mode fixture --out compat/results
+      - uses: actions/upload-artifact@v4
+        with:
+          name: compat-${{ matrix.runner }}
+          path: compat/results
+
+  bench:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - run: sudo apt-get install -y hyperfine
+      - run: make bench
+      # Hosted runners are noisy: bars relaxed 3x. The release checklist requires a full-bar
+      # pass on the reference hardware.
+      - run: make bench-check RELAX=3

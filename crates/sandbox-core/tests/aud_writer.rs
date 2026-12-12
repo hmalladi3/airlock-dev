@@ -32,7 +32,9 @@ fn types(v: &[Value]) -> Vec<String> {
         .collect()
 }
 
-fn notices() -> (Arc<Mutex<Vec<Notice>>>, Arc<dyn Fn(Notice) + Send + Sync>) {
+type NoticeLog = Arc<Mutex<Vec<Notice>>>;
+
+fn notices() -> (NoticeLog, Arc<dyn Fn(Notice) + Send + Sync>) {
     let got = Arc::new(Mutex::new(vec![]));
     let g = got.clone();
     (got, Arc::new(move |n| g.lock().unwrap().push(n)))

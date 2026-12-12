@@ -1,0 +1,206 @@
+# Releases: v* tags on protected main only, behind the `release` environment's manual approval
+# (REL-SIGN-004). Builds every target (REL-BLD-001..004), signs and notarizes macOS
+# (REL-SIGN-001), signs every artifact with minisign (REL-SIGN-002), attests provenance
+# (REL-SIGN-003), publishes, updates the Homebrew tap (REL-INST-001), then installs the published
+# release with install.sh and smoke-tests it (REL-CI-005).
+name: release
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  guard:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: the tag must be on main
+        run: |
+          git fetch origin main
+          git merge-base --is-ancestor "$GITHUB_SHA" origin/main
+
+  linux:
+    needs: guard
+    runs-on: ubuntu-24.04
+    strategy:
+      matrix:
+        target: [x86_64-unknown-linux-musl, aarch64-unknown-linux-musl]
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup target add ${{ matrix.target }}
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cross
+      - name: build (static, reproducible)
+        run: |
+          export SOURCE_DATE_EPOCH=$(git log -1 --format=%ct)
+          export RUSTFLAGS="-C target-feature=+crt-static --remap-path-prefix=$PWD=/airlock --remap-path-prefix=$HOME/.cargo=/cargo"
+          cross build --release --locked --target ${{ matrix.target }} -p airlock
+      - name: check the binary is static
+        run: |
+          f=target/${{ matrix.target }}/release/airlock
+          file "$f" | tee /dev/stderr | grep -E "static-pie linked|statically linked"
+      - run: cargo xtask size-check --linux target/${{ matrix.target }}/release/airlock
+      - name: debug symbols
+        run: |
+          d=target/${{ matrix.target }}/release
+          if [ -f "$d/airlock.dwp" ]; then cp "$d/airlock.dwp" "airlock-${{ matrix.target }}.debug"; else cp "$d/deps/airlock-"*.dwp "airlock-${{ matrix.target }}.debug" 2>/dev/null || touch "airlock-${{ matrix.target }}.debug"; fi
+      - uses: actions/upload-artifact@v4
+        with:
+          name: bin-${{ matrix.target }}
+          path: |
+            target/${{ matrix.target }}/release/airlock
+            airlock-${{ matrix.target }}.debug
+
+  macos:
+    needs: guard
+    runs-on: macos-15
+    environment: release
+    env:
+      MACOSX_DEPLOYMENT_TARGET: "13.0"
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup target add aarch64-apple-darwin x86_64-apple-darwin
+      - name: build both architectures
+        run: |
+          export SOURCE_DATE_EPOCH=$(git log -1 --format=%ct)
+          export RUSTFLAGS="--remap-path-prefix=$PWD=/airlock --remap-path-prefix=$HOME/.cargo=/cargo"
+          for t in aarch64-apple-darwin x86_64-apple-darwin; do
+            cargo build --release --locked --target "$t" -p airlock
+          done
+          lipo -create -output airlock target/aarch64-apple-darwin/release/airlock target/x86_64-apple-darwin/release/airlock
+          mkdir airlock.dSYM-all
+          for t in aarch64-apple-darwin x86_64-apple-darwin; do
+            cp -R "target/$t/release/airlock.dSYM" "airlock.dSYM-all/airlock-$t.dSYM"
+          done
+          tar -czf airlock-universal2-apple-darwin.dSYM.tar.gz airlock.dSYM-all
+      - name: only system libraries
+        run: |
+          otool -L airlock | tail -n +2 | awk '{print $1}' | tee /dev/stderr \
+            | grep -vE '^(/usr/lib/|/System/Library/)' && exit 1 || true
+      - run: cargo xtask size-check --universal2 airlock
+      - name: codesign with the Developer ID Application certificate
+        env:
+          APPLE_CERT_P12: ${{ secrets.APPLE_CERT_P12 }}
+          APPLE_CERT_PASSWORD: ${{ secrets.APPLE_CERT_PASSWORD }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+        run: |
+          kc=$RUNNER_TEMP/release.keychain-db
+          security create-keychain -p "" "$kc"
+          security set-keychain-settings "$kc"
+          security unlock-keychain -p "" "$kc"
+          echo "$APPLE_CERT_P12" | base64 --decode > "$RUNNER_TEMP/cert.p12"
+          security import "$RUNNER_TEMP/cert.p12" -k "$kc" -P "$APPLE_CERT_PASSWORD" -T /usr/bin/codesign
+          security set-key-partition-list -S apple-tool:,apple: -s -k "" "$kc"
+          security list-keychains -d user -s "$kc"
+          codesign --sign "Developer ID Application: airlock-sh ($APPLE_TEAM_ID)" \
+            --options runtime --timestamp --identifier sh.airlock.airlock --force airlock
+          codesign --verify --strict --verbose=2 airlock
+      - name: notarize and staple
+        env:
+          APPLE_NOTARY_KEY: ${{ secrets.APPLE_NOTARY_KEY }}
+          APPLE_NOTARY_KEY_ID: ${{ secrets.APPLE_NOTARY_KEY_ID }}
+          APPLE_NOTARY_ISSUER: ${{ secrets.APPLE_NOTARY_ISSUER }}
+        run: |
+          echo "$APPLE_NOTARY_KEY" > "$RUNNER_TEMP/notary.p8"
+          ditto -c -k airlock airlock.zip
+          xcrun notarytool submit airlock.zip --key "$RUNNER_TEMP/notary.p8" \
+            --key-id "$APPLE_NOTARY_KEY_ID" --issuer "$APPLE_NOTARY_ISSUER" --wait
+          # A bare Mach-O can't hold a ticket; stapling applies where supported, and Gatekeeper
+          # checks the notarization online otherwise.
+          xcrun stapler staple airlock || true
+          spctl --assess --type execute --verbose airlock
+      - uses: actions/upload-artifact@v4
+        with:
+          name: bin-universal2-apple-darwin
+          path: |
+            airlock
+            airlock-universal2-apple-darwin.dSYM.tar.gz
+
+  publish:
+    needs: [linux, macos]
+    runs-on: ubuntu-24.04
+    environment: release
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-about
+      - run: cargo about generate about.hbs > THIRD_PARTY_LICENSES.html
+      - name: archives
+        run: |
+          mkdir out
+          for t in x86_64-unknown-linux-musl aarch64-unknown-linux-musl universal2-apple-darwin; do
+            s=$(mktemp -d)
+            if [ "$t" = universal2-apple-darwin ]; then cp dist/bin-$t/airlock "$s/"; else cp dist/bin-$t/target/$t/release/airlock "$s/"; fi
+            chmod 755 "$s/airlock"
+            cp LICENSE NOTICE THIRD_PARTY_LICENSES.html "$s/"
+            tar --sort=name --mtime="@$(git log -1 --format=%ct)" --owner=0 --group=0 --numeric-owner \
+              -czf "out/airlock-$t.tar.gz" -C "$s" .
+          done
+          cp dist/bin-*/airlock-*.debug out/ 2>/dev/null || true
+          cp dist/bin-universal2-apple-darwin/airlock-universal2-apple-darwin.dSYM.tar.gz out/
+          (cd out && sha256sum * > SHA256SUMS)
+      - name: minisign
+        env:
+          MINISIGN_KEY: ${{ secrets.MINISIGN_KEY }}
+          MINISIGN_PASSWORD: ${{ secrets.MINISIGN_PASSWORD }}
+        run: |
+          sudo apt-get install -y minisign
+          echo "$MINISIGN_KEY" > "$RUNNER_TEMP/minisign.key"
+          for f in out/*; do
+            echo "$MINISIGN_PASSWORD" | minisign -S -s "$RUNNER_TEMP/minisign.key" -m "$f" -t "airlock ${GITHUB_REF_NAME} $(basename "$f")"
+          done
+          ls out/SHA256SUMS out/SHA256SUMS.minisig out/*.tar.gz.minisig
+      - uses: actions/attest-build-provenance@v2
+        with:
+          subject-path: out/*.tar.gz
+      - name: gh release create
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release create "$GITHUB_REF_NAME" --verify-tag --title "$GITHUB_REF_NAME" --notes-file CHANGELOG.md out/*
+      - name: update the Homebrew tap (airlock-sh/homebrew-tap)
+        env:
+          GH_TOKEN: ${{ secrets.TAP_TOKEN }}
+        run: |
+          v=${GITHUB_REF_NAME#v}
+          sed -e "s/@VERSION@/$v/g" \
+              -e "s/@SHA_MAC@/$(grep ' airlock-universal2-apple-darwin.tar.gz$' out/SHA256SUMS | cut -d' ' -f1)/" \
+              -e "s/@SHA_LINUX_X86_64@/$(grep ' airlock-x86_64-unknown-linux-musl.tar.gz$' out/SHA256SUMS | cut -d' ' -f1)/" \
+              -e "s/@SHA_LINUX_AARCH64@/$(grep ' airlock-aarch64-unknown-linux-musl.tar.gz$' out/SHA256SUMS | cut -d' ' -f1)/" \
+              packaging/homebrew/airlock.rb > airlock.rb
+          gh repo clone airlock-sh/homebrew-tap tap
+          cp airlock.rb tap/Formula/airlock.rb
+          cd tap && git checkout -b "airlock-$v" && git add Formula/airlock.rb \
+            && git -c user.name=hmalladi3 -c user.email=hmalladi3@users.noreply.github.com commit -m "airlock $v" \
+            && git push origin "airlock-$v" && gh pr create --fill
+
+  # After publishing: install the release with install.sh and run a smoke session.
+  smoke:
+    needs: publish
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [ubuntu-24.04, ubuntu-22.04, macos-14, macos-15]
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@v4
+      - run: sh install.sh --version "$GITHUB_REF_NAME"
+      - run: ~/.local/bin/airlock version
+      - run: ~/.local/bin/airlock doctor
+      - run: cd "$(mktemp -d)" && ~/.local/bin/airlock run --non-interactive -- /bin/sh -c 'echo inside airlock'

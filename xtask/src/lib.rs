@@ -5,9 +5,125 @@ pub mod compat;
 pub mod size;
 pub mod specs;
 
+const USAGE: &str = "usage: cargo xtask spec-check
+       cargo xtask size-check (--linux | --universal2) <file>…
+       cargo xtask bench-check <results.json> [--relax N]
+       cargo xtask compat --mode fixture|live [--out <results-dir>]
+       cargo xtask compat-report <results-dir> <out.md>";
+
+fn repo() -> std::path::PathBuf {
+    std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .parent()
+        .expect("repo root")
+        .to_path_buf()
+}
+
 /// `spec-check`, `size-check <file>…`, `bench-check <results.json> [--relax N]`,
 /// `compat-report <results-dir> <out.md>`. Returns the exit code.
 pub fn run(args: &[String]) -> i32 {
-    let _ = args;
-    todo!()
+    let a: Vec<&str> = args.iter().map(String::as_str).collect();
+    match a.as_slice() {
+        ["spec-check"] => {
+            let p = specs::check(&repo());
+            for x in &p {
+                match x {
+                    specs::Problem::UnknownId(f, l, id) => {
+                        eprintln!("{f}:{l}: unknown spec id {id}")
+                    }
+                    specs::Problem::Untested(id) => {
+                        eprintln!("{id} is marked [x] but no test cites it")
+                    }
+                }
+            }
+            (!p.is_empty()) as i32
+        }
+        ["size-check", kind, files @ ..] if !files.is_empty() => {
+            let k = match *kind {
+                "--linux" => size::Kind::Linux,
+                "--universal2" => size::Kind::Universal2,
+                _ => return usage(),
+            };
+            let mut code = 0;
+            for f in files {
+                match std::fs::metadata(f) {
+                    Ok(m) => {
+                        if let Err(e) = size::check(k, f, m.len()) {
+                            eprintln!("{e}");
+                            code = 1;
+                        } else {
+                            println!("{f}: {} bytes, within budget", m.len());
+                        }
+                    }
+                    Err(e) => {
+                        eprintln!("{f}: {e}");
+                        code = 1;
+                    }
+                }
+            }
+            code
+        }
+        ["bench-check", file, rest @ ..] => {
+            let relax = match rest {
+                [] => 1.0,
+                ["--relax", n] => match n.parse::<f64>() {
+                    Ok(r) if r >= 1.0 => r,
+                    _ => return usage(),
+                },
+                _ => return usage(),
+            };
+            let v: serde_json::Value = match std::fs::read_to_string(file)
+                .map_err(|e| e.to_string())
+                .and_then(|t| serde_json::from_str(&t).map_err(|e| e.to_string()))
+            {
+                Ok(v) => v,
+                Err(e) => {
+                    eprintln!("{file}: {e}");
+                    return 1;
+                }
+            };
+            match bench::check(&v, relax) {
+                Ok(m) if m.is_empty() => {
+                    println!("all bars met (relax {relax}×)");
+                    0
+                }
+                Ok(m) => {
+                    for x in m {
+                        eprintln!("miss: {x}");
+                    }
+                    1
+                }
+                Err(e) => {
+                    eprintln!("{e}");
+                    1
+                }
+            }
+        }
+        ["compat-report", dir, out] => match compat::report(std::path::Path::new(dir)) {
+            Ok(md) => match std::fs::write(out, md) {
+                Ok(()) => 0,
+                Err(e) => {
+                    eprintln!("{out}: {e}");
+                    1
+                }
+            },
+            Err(e) => {
+                eprintln!("{e}");
+                1
+            }
+        },
+        ["compat", "--mode", mode, rest @ ..] if *mode == "fixture" || *mode == "live" => {
+            let out = match rest {
+                [] => "compat/results".to_string(),
+                ["--out", d] => d.to_string(),
+                _ => return usage(),
+            };
+            compat::run_suite(&repo(), mode, std::path::Path::new(&out))
+        }
+        _ => usage(),
+    }
+}
+
+fn usage() -> i32 {
+    eprintln!("{USAGE}");
+    2
 }

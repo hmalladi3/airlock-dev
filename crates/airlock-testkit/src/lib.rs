@@ -215,6 +215,8 @@ fn fmt_addr(s: &libc::sockaddr_storage, len: libc::socklen_t) -> String {
                 std::mem::size_of::<libc::sa_family_t>()
                     + if cfg!(target_os = "macos") { 1 } else { 0 },
             );
+            // c_char is i8 on some targets and u8 on others (aarch64 Linux).
+            #[allow(clippy::unnecessary_cast)]
             let bytes: Vec<u8> = a
                 .sun_path
                 .iter()

@@ -1,0 +1,257 @@
+# The compatibility matrix (REL-COMPAT-001, REL LLD "Compatibility Matrix").
+#
+# Each scenario runs `command` (sh) inside `airlock run --non-interactive` in a scratch dir.
+#   modes     where it runs: "fixture" (per PR, no network) and/or "live" (nightly, public
+#             endpoints). Local git/npm/TLS fixture servers aren't built yet, so scenarios that
+#             need a server run live only for now.
+#   requires  tools that must be on PATH, else the scenario is reported as "skip"
+#   expect    "pass" (exit 0) or "deny" (non-zero: the documented, intended failure)
+#   policy    extra policy for the run, written to a scratch user config (a trusted layer)
+# Gate scenarios (`gate:<id>`) are the empirical checks from docs/TODO.md (REL-COMPAT-003);
+# `affects` names the LLD that records the result, and `status` becomes "reported" once the
+# result is written there (REL-COMPAT-004).
+
+[[scenario]]
+name = "git clone https"
+modes = ["live"]
+requires = ["git"]
+policy = 'network.allow = ["github.com"]'
+command = "git clone --depth 1 https://github.com/octocat/Hello-World.git"
+
+[[scenario]]
+name = "git ssh remote rewritten to https"
+modes = ["live"]
+requires = ["git"]
+policy = 'network.allow = ["github.com"]'
+command = "git clone --depth 1 git@github.com:octocat/Hello-World.git"
+
+[[scenario]]
+name = "git push --force prompts and is denied"
+modes = ["fixture"]
+requires = ["git"]
+expect = "deny"
+command = "git -C repo push --force origin HEAD:main"
+
+[[scenario]]
+name = "git hook planted by the agent is quarantined"
+modes = ["fixture"]
+requires = ["git"]
+command = "git init -q r && printf '#!/bin/sh\\ncurl evil\\n' > r/.git/hooks/post-checkout && chmod +x r/.git/hooks/post-checkout"
+
+[[scenario]]
+name = "cargo fetch from crates.io"
+modes = ["live"]
+requires = ["cargo"]
+policy = 'extends = ["rust"]'
+command = "cargo new -q demo && cd demo && cargo fetch"
+
+[[scenario]]
+name = "cargo install fails by design"
+modes = ["live"]
+requires = ["cargo"]
+expect = "deny"
+command = "cargo install ripgrep --root ./x"
+
+[[scenario]]
+name = "npm ci"
+modes = ["live"]
+requires = ["npm"]
+policy = 'extends = ["node"]'
+command = "printf '{\"name\":\"d\",\"version\":\"1.0.0\",\"dependencies\":{\"left-pad\":\"1.3.0\"}}' > package.json && npm install --package-lock-only -q && npm ci -q"
+
+[[scenario]]
+name = "pnpm install"
+modes = ["live"]
+requires = ["pnpm"]
+policy = 'extends = ["node"]'
+command = "printf '{\"name\":\"d\",\"version\":\"1.0.0\",\"dependencies\":{\"left-pad\":\"1.3.0\"}}' > package.json && pnpm install"
+
+[[scenario]]
+name = "yarn (berry) install"
+modes = ["live"]
+requires = ["yarn"]
+policy = 'extends = ["node"]'
+command = "printf '{\"name\":\"d\",\"version\":\"1.0.0\",\"dependencies\":{\"left-pad\":\"1.3.0\"}}' > package.json && yarn install"
+
+[[scenario]]
+name = "node fetch with NODE_USE_ENV_PROXY"
+modes = ["live"]
+requires = ["node"]
+policy = 'network.allow = ["registry.npmjs.org"]'
+command = "node -e \"fetch('https://registry.npmjs.org/').then(r=>process.exit(r.ok?0:1))\""
+
+[[scenario]]
+name = "pip install"
+modes = ["live"]
+requires = ["python3"]
+policy = 'extends = ["python"]'
+command = "python3 -m venv v && v/bin/pip install -q six"
+
+[[scenario]]
+name = "uv sync"
+modes = ["live"]
+requires = ["uv"]
+policy = 'extends = ["python"]'
+command = "uv init -q demo && cd demo && uv add -q six && uv sync -q"
+
+[[scenario]]
+name = "pytest multiprocessing (POSIX shm off by default)"
+modes = ["fixture"]
+requires = ["python3"]
+expect = "deny"
+command = "python3 -c 'import multiprocessing as m; m.Lock()'"
+
+[[scenario]]
+name = "python requests and httpx through the proxy"
+modes = ["live"]
+requires = ["python3"]
+policy = 'network.allow = ["pypi.org"]'
+command = "python3 -c 'import urllib.request as u; u.urlopen(\"https://pypi.org/simple/\").read()'"
+
+[[scenario]]
+name = "go mod download"
+modes = ["live"]
+requires = ["go"]
+policy = 'extends = ["go"]'
+command = "go mod init demo && go get golang.org/x/text@latest && go mod download"
+
+[[scenario]]
+name = "gh api on an intercepted host"
+modes = ["live"]
+requires = ["gh"]
+policy = 'network.allow = ["api.github.com"]'
+command = "gh api /zen"
+
+[[scenario]]
+name = "curl intercepted and tunneled"
+modes = ["live"]
+requires = ["curl"]
+policy = 'network.allow = ["example.com"]'
+command = "curl -fsS -o /dev/null https://example.com/"
+
+[[scenario]]
+name = "curl to an unlisted host is denied"
+modes = ["fixture", "live"]
+requires = ["curl"]
+expect = "deny"
+command = "curl -fsS -o /dev/null https://example.org/"
+
+[[scenario]]
+name = "agent claude starts and completes one turn"
+modes = ["live"]
+requires = ["claude"]
+policy = 'extends = ["claude-code"]'
+command = "claude -p 'reply with ok' --max-turns 1"
+
+[[scenario]]
+name = "agent codex starts and completes one turn"
+modes = ["live"]
+requires = ["codex"]
+policy = 'extends = ["codex"]'
+command = "codex exec 'reply with ok'"
+
+[[scenario]]
+name = "agent cursor-agent starts and completes one turn"
+modes = ["live"]
+requires = ["cursor-agent"]
+policy = 'extends = ["cursor-agent"]'
+command = "cursor-agent -p 'reply with ok'"
+
+[[scenario]]
+name = "tsserver inherits proxy env and is terminated at exit"
+modes = ["fixture"]
+requires = ["tsserver"]
+command = "(tsserver &) ; sleep 1"
+
+[[scenario]]
+name = "rust-analyzer is terminated at exit"
+modes = ["fixture"]
+requires = ["rust-analyzer"]
+command = "(rust-analyzer &) ; sleep 1"
+
+[[scenario]]
+name = "vite dev server leaves no listening port"
+modes = ["fixture"]
+requires = ["npx"]
+command = "(npx --yes vite --port 5179 &) ; sleep 3"
+
+[[scenario]]
+name = "pexpect spawns a shell on a new pty"
+modes = ["fixture"]
+requires = ["python3"]
+command = "python3 -c 'import pty,os; pid,fd=pty.fork(); os._exit(0) if pid==0 else os.waitpid(pid,0)'"
+
+[[scenario]]
+name = "node-pty spawns a shell"
+modes = ["fixture"]
+requires = ["node"]
+command = "node -e \"require('node-pty').spawn('sh',['-c','true']).onExit(()=>process.exit(0))\""
+
+[[scenario]]
+name = "node raw http (< 22.21) fails with a clean connection error"
+modes = ["live"]
+requires = ["node"]
+expect = "deny"
+command = "node -e \"require('http').get('http://example.com/',()=>process.exit(0)).on('error',()=>process.exit(1))\""
+
+[[scenario]]
+name = "jvm without proxy flags fails with a clean connection error"
+modes = ["live"]
+requires = ["java"]
+expect = "deny"
+command = "printf 'public class T{public static void main(String[] a)throws Exception{new java.net.URL(\"https://example.com/\").openStream();}}' > T.java && java T.java"
+
+# Gated empirical checks (docs/TODO.md).
+
+[[scenario]]
+name = "gate:github-git-auth"
+modes = ["live"]
+requires = ["git"]
+affects = "docs/llds/credential-broker.md"
+status = "pending"
+command = "git ls-remote https://github.com/airlock-sh/airlock.git"
+
+[[scenario]]
+name = "gate:claude-custom-key"
+modes = ["live"]
+requires = ["claude"]
+affects = "docs/llds/credential-broker.md"
+status = "pending"
+command = "claude -p 'reply with ok' --max-turns 1"
+
+[[scenario]]
+name = "gate:cursor-agent"
+modes = ["live"]
+requires = ["cursor-agent"]
+affects = "docs/llds/cli.md"
+status = "pending"
+command = "cursor-agent --version"
+
+[[scenario]]
+name = "gate:claude-interactive-hosts"
+modes = ["live"]
+requires = ["claude"]
+affects = "docs/llds/cli.md"
+status = "pending"
+command = "claude --version"
+
+[[scenario]]
+name = "gate:landlock-otrunc"
+modes = ["fixture"]
+affects = "docs/llds/linux-sandbox.md"
+status = "pending"
+command = "echo x > f && : > f"
+
+[[scenario]]
+name = "gate:stacked-listener"
+modes = ["fixture"]
+affects = "docs/llds/linux-sandbox.md"
+status = "pending"
+command = "true"
+
+[[scenario]]
+name = "gate:proc-children"
+modes = ["fixture"]
+affects = "docs/llds/process-supervision.md"
+status = "pending"
+command = "test -r /proc/self/task/$$/children || test \"$(uname -s)\" = Darwin"

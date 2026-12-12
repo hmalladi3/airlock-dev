@@ -1,0 +1,62 @@
+# Nightly: the suite on every supported distribution, and the compatibility suite against live
+# endpoints (REL-CI-004, REL-COMPAT-001/002).
+name: nightly
+
+on:
+  schedule:
+    - cron: "17 3 * * *"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  distros:
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        image: ["ubuntu:22.04", "ubuntu:24.04", "debian:12", "rockylinux:9", "fedora:latest", "archlinux:latest"]
+    container:
+      image: ${{ matrix.image }}
+      options: --privileged
+    steps:
+      - name: toolchain prerequisites
+        run: |
+          if command -v apt-get >/dev/null; then apt-get update && apt-get install -y curl gcc git make;
+          elif command -v dnf >/dev/null; then dnf install -y gcc git make;
+          elif command -v pacman >/dev/null; then pacman -Syu --noconfirm gcc git make; fi
+          curl -fsSL --proto '=https' https://sh.rustup.rs | sh -s -- -y --default-toolchain none
+      - uses: actions/checkout@v4
+      - run: . "$HOME/.cargo/env" && cargo test --workspace --locked
+
+  compat-live:
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [ubuntu-22.04, ubuntu-24.04, macos-13, macos-14, macos-15]
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/checkout@v4
+      - run: cargo build --release --locked -p airlock
+      - run: cargo xtask compat --mode live --out compat/results
+      - uses: actions/upload-artifact@v4
+        with:
+          name: compat-live-${{ matrix.runner }}
+          path: compat/results
+
+  compat-report:
+    needs: compat-live
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: compat-live-*
+          path: compat/results
+          merge-multiple: true
+      - run: cargo xtask compat-report compat/results docs/compat.md
+      - uses: actions/upload-artifact@v4
+        with:
+          name: compat-md
+          path: docs/compat.md

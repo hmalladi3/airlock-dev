@@ -1,0 +1,5 @@
+# The stable toolchain releases are built with (REL-LLD Build Targets: MSRV is "latest stable").
+[toolchain]
+channel = "1.99.0"
+components = ["rustfmt", "clippy"]
+profile = "minimal"

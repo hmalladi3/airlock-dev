@@ -753,7 +753,8 @@ fn pre_001_presets() {
     // cursor-agent waits for its gated check (TODO: cursor-agent files and hosts, REL-COMPAT-004).
     // The npm global prefix (claude-code) and codex install dir reads have no fixed path yet
     // (TODO: preset paths left out).
-    let table: &[(&str, &[&str], &[&str], &[&str])] = &[
+    type Row<'a> = (&'a str, &'a [&'a str], &'a [&'a str], &'a [&'a str]);
+    let table: &[Row] = &[
         (
             "claude-code",
             &[
