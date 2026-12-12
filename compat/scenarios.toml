@@ -5,7 +5,9 @@
 #             endpoints). Local git/npm/TLS fixture servers aren't built yet, so scenarios that
 #             need a server run live only for now.
 #   requires  tools that must be on PATH, else the scenario is reported as "skip"
-#   expect    "pass" (exit 0) or "deny" (non-zero: the documented, intended failure)
+#   probe     a shell command run outside the sandbox first; non-zero also means "skip"
+#   expect    "pass" (exit 0) or "deny" (non-zero: the documented, intended failure);
+#             `expect_macos` / `expect_linux` override it on that OS
 #   policy    extra policy for the run, written to a scratch user config (a trusted layer)
 # Gate scenarios (`gate:<id>`) are the empirical checks from docs/TODO.md (REL-COMPAT-003);
 # `affects` names the LLD that records the result, and `status` becomes "reported" once the
@@ -31,6 +33,23 @@ modes = ["fixture"]
 requires = ["git"]
 expect = "deny"
 command = "git -C repo push --force origin HEAD:main"
+
+[[scenario]]
+name = "git reads the global config"
+modes = ["fixture"]
+requires = ["git"]
+command = "git init -q r && git -C r status --short && { test ! -e ~/.gitconfig || git config --global --list >/dev/null; }"
+
+[[scenario]]
+name = "uname"
+modes = ["fixture"]
+command = "uname -a"
+
+[[scenario]]
+name = "node starts"
+modes = ["fixture"]
+requires = ["node"]
+command = "node -e 'console.log(require(\"os\").cpus().length, require(\"os\").release())'"
 
 [[scenario]]
 name = "git hook planted by the agent is quarantined"
@@ -98,7 +117,19 @@ command = "uv init -q demo && cd demo && uv add -q six && uv sync -q"
 name = "pytest multiprocessing (POSIX shm off by default)"
 modes = ["fixture"]
 requires = ["python3"]
+# Linux semaphores live in /dev/shm; macOS uses sem_open, which the profile allows (MAC-BASE-011).
 expect = "deny"
+expect_macos = "pass"
+command = "python3 -c 'import multiprocessing as m; m.Lock()'"
+
+[[scenario]]
+name = "pytest multiprocessing with [ipc] posix_shm"
+modes = ["fixture"]
+requires = ["python3"]
+policy = """
+[ipc]
+posix_shm = true
+"""
 command = "python3 -c 'import multiprocessing as m; m.Lock()'"
 
 [[scenario]]
@@ -176,15 +207,31 @@ requires = ["npx"]
 command = "(npx --yes vite --port 5179 &) ; sleep 3"
 
 [[scenario]]
-name = "pexpect spawns a shell on a new pty"
+name = "pexpect spawns a shell on a new pty (off by default)"
 modes = ["fixture"]
 requires = ["python3"]
+expect = "deny"
 command = "python3 -c 'import pty,os; pid,fd=pty.fork(); os._exit(0) if pid==0 else os.waitpid(pid,0)'"
 
 [[scenario]]
-name = "node-pty spawns a shell"
+name = "pexpect spawns a shell on a new pty with [terminal] new_ptys"
+modes = ["fixture"]
+requires = ["python3"]
+policy = """
+[terminal]
+new_ptys = true
+"""
+command = "python3 -c 'import pty,os; pid,fd=pty.fork(); os._exit(0) if pid==0 else os.waitpid(pid,0)'"
+
+[[scenario]]
+name = "node-pty spawns a shell with [terminal] new_ptys"
 modes = ["fixture"]
 requires = ["node"]
+probe = "node -e \"require.resolve('node-pty')\""
+policy = """
+[terminal]
+new_ptys = true
+"""
 command = "node -e \"require('node-pty').spawn('sh',['-c','true']).onExit(()=>process.exit(0))\""
 
 [[scenario]]

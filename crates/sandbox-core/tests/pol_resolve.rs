@@ -612,6 +612,15 @@ fn posix_shm_true_if_any_layer_sets_it() {
     );
 }
 
+// @spec POL-MERGE-013
+#[test]
+fn new_ptys_only_from_user_layer() {
+    let w = World::new();
+    assert!(!merge_ok(&w, &[]).new_ptys);
+    assert!(!merge_ok(&w, &[(User, "[terminal]\nnew_ptys = false\n")]).new_ptys);
+    assert!(merge_ok(&w, &[(User, "[terminal]\nnew_ptys = true\n")]).new_ptys);
+}
+
 // ------------------------------------------------------------------ POL-PROT
 
 // @spec POL-PROT-001

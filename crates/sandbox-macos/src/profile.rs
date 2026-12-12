@@ -19,6 +19,9 @@ pub const SYSCTL_NAMES: &[&str] = &[
     "kern.osrelease",
     "kern.ostype",
     "kern.osproductversion",
+    // uname(3), so `uname` and Node's `os` module.
+    "kern.version",
+    "hw.machine",
     "kern.argmax",
     "kern.hostname",
     "kern.boottime",
@@ -113,6 +116,9 @@ pub struct Host {
     pub xcode_present: bool,
     /// The dyld shared-cache directories present on this OS.
     pub dyld_cache_dirs: Vec<PathBuf>,
+    /// The canonical Darwin per-user temp dir (`confstr(_CS_DARWIN_USER_TEMP_DIR)`), for
+    /// xcrun's cache (MAC-BASE-015).
+    pub user_temp: Option<PathBuf>,
 }
 
 impl Host {
@@ -132,8 +138,33 @@ impl Host {
             homebrew: homebrew.into(),
             xcode_present: Path::new(XCODE).is_dir(),
             dyld_cache_dirs,
+            user_temp: darwin_user_temp(),
         }
     }
+}
+
+#[cfg(target_os = "macos")]
+fn darwin_user_temp() -> Option<PathBuf> {
+    use std::os::unix::ffi::OsStrExt;
+    let mut buf = [0u8; 1024];
+    // SAFETY: the buffer and its length are valid.
+    let n = unsafe {
+        libc::confstr(
+            libc::_CS_DARWIN_USER_TEMP_DIR,
+            buf.as_mut_ptr().cast(),
+            buf.len(),
+        )
+    };
+    if n == 0 || n > buf.len() {
+        return None;
+    }
+    let p = Path::new(std::ffi::OsStr::from_bytes(&buf[..n - 1]));
+    p.canonicalize().ok()
+}
+
+#[cfg(not(target_os = "macos"))]
+fn darwin_user_temp() -> Option<PathBuf> {
+    None
 }
 
 /// Per-slot values. Fixed for a slot, so the profile is cacheable (MAC-SLOT-005).
@@ -184,7 +215,7 @@ fn subpaths<'a>(paths: impl IntoIterator<Item = &'a Path>) -> String {
 }
 
 /// Generate the profile.
-// @spec MAC-BASE-001, MAC-BASE-002, MAC-BASE-003, MAC-BASE-004, MAC-BASE-005, MAC-BASE-006, MAC-BASE-007, MAC-BASE-008, MAC-BASE-009, MAC-BASE-010, MAC-BASE-011, MAC-BASE-012
+// @spec MAC-BASE-001, MAC-BASE-002, MAC-BASE-003, MAC-BASE-004, MAC-BASE-005, MAC-BASE-006, MAC-BASE-007, MAC-BASE-008, MAC-BASE-009, MAC-BASE-010, MAC-BASE-011, MAC-BASE-012, MAC-BASE-014, MAC-BASE-015
 // @spec MAC-FS-001, MAC-FS-002, MAC-FS-003, MAC-FS-004, MAC-FS-005, MAC-FS-006, MAC-NET-001, MAC-NET-002, MAC-NET-003, MAC-NET-004, MAC-NET-005, MAC-SLOT-005
 // @spec MAC-ESC-001, MAC-ESC-002, MAC-ESC-003, MAC-ESC-004, MAC-ESC-005
 pub fn generate(spec: &SandboxSpec, slot: &SlotValues, host: &Host) -> Profile {
@@ -287,6 +318,13 @@ pub fn generate(spec: &SandboxSpec, slot: &SlotValues, host: &Host) -> Profile {
     ));
     line("; Slot marker: sandbox_check on it identifies this slot's processes".into());
     line(format!("(allow file-read* (literal {}))", ps(&slot.marker)));
+    if let Some(t) = &host.user_temp {
+        line("; xcrun's tool-path cache: read only, after the var/folders deny".into());
+        line(format!(
+            "(allow file-read* (literal {}))",
+            ps(&t.join("xcrun_db"))
+        ));
+    }
 
     line("; Policy grants".into());
     for p in &read {
@@ -343,6 +381,14 @@ pub fn generate(spec: &SandboxSpec, slot: &SlotValues, host: &Host) -> Profile {
     }
     for p in &spec.deny_write {
         line(format!("(deny file-write* file-link (subpath {}))", ps(p)));
+    }
+    if spec.new_ptys {
+        line("; [terminal] new_ptys: the agent may create ptys and open their slaves".into());
+        line("(allow pseudo-tty)".into());
+        line(
+            "(allow file-read* file-write* (literal \"/dev/ptmx\") (regex #\"^/dev/ttys[0-9]+$\"))"
+                .into(),
+        );
     }
     Profile { text: t, skipped }
 }

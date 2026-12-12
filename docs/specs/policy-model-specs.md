@@ -43,7 +43,7 @@ Terms used throughout:
 - [x] **POL-FILE-005**: The system shall reject duplicates within a single layer: a repeated path in the same filesystem list, a repeated domain pattern, a repeated loopback port, a repeated unix-socket path, a repeated `[[credentials]]` `name`, or a repeated `[[gate]]` `id`.
 - [x] **POL-FILE-006**: If any policy file fails to parse or validate, then the system shall report the file path, line, column, and the violated rule, and shall abort session start.
 - [x] **POL-FILE-007**: Compiled-in presets shall contain neither `extends` nor `[[credentials]]`.
-- [x] **POL-FILE-008**: The system shall accept `[warnings]`, `[session]`, `[audit]` and `[gating] prompt_timeout` only in the user layer, `[env]` only in the user and managed layers, and `[ipc]` in every layer except the project layer. It shall reject them in any other layer.
+- [x] **POL-FILE-008**: The system shall accept `[warnings]`, `[session]`, `[audit]` and `[gating] prompt_timeout` and `[terminal]` only in the user layer, `[env]` only in the user and managed layers, and `[ipc]` in every layer except the project layer. It shall reject them in any other layer.
 - [x] **POL-FILE-009**: The system shall require `[gating] prompt_timeout` to be an integer from 10 to 600, `[gating] git_hosts` entries to be exact hostnames, `network.unknown` to be `"prompt"` or `"deny"`, `[session] shutdown_grace` to be an integer from 0 to 30, `[audit] retention_days` to be at least 7, `[audit] retention_sessions` to be at least 20, `[audit] internal_domains` entries to follow the domain grammar, and `[ipc] posix_shm` to be a boolean.
 
 ## Path Grammar
@@ -75,7 +75,7 @@ Terms used throughout:
 - [x] **POL-MERGE-001**: The system shall merge `filesystem.read`, `filesystem.write`, `network.allow`, `network.loopback_ports` and `network.unix_sockets` as the union across all layers.
 - [x] **POL-MERGE-002**: The system shall merge `filesystem.deny` and `filesystem.deny_write` as the union across all layers. A deny takes precedence over any allow, whichever layer either came from.
 - [x] **POL-MERGE-003**: When a `[[credentials]]` `name` or `[[gate]]` `id` appears in more than one layer, the system shall let a user-layer entry replace a built-in or preset entry, and shall reject every other cross-layer collision.
-- [x] **POL-MERGE-004**: The system shall reject any resolved `read` or `write` path that equals, is an ancestor of, or is a descendant of a `deny` path or protected path.
+- [x] **POL-MERGE-004**: The system shall reject any resolved `read` or `write` path that equals, is an ancestor of, or is a descendant of a `deny` path or protected path. One exemption: a `write` grant equal to the session temp dir (`{tmp}`), in its literal or canonical form, that lies strictly inside the state dir is not checked against the state dir's own protection (macOS slot temp dirs, MAC-SLOT-003); every other deny still applies to it.
 - [x] **POL-MERGE-005**: The system shall reject any resolved `write` path that equals, is an ancestor of, or is a descendant of a `deny_write` path or persistence path.
 - [x] **POL-MERGE-006**: The system shall reject `deny` and `deny_write` entries located inside `{project}`.
 - [x] **POL-MERGE-007**: The system shall compute `policy_hash` as the SHA-256 of a canonical serialization of the resolved policy.
@@ -83,6 +83,7 @@ Terms used throughout:
 - [x] **POL-MERGE-009**: The system shall merge `[gating] git_hosts`, `[gating] protected_refs`, `[guard] review_paths` and `[env] pass` as the union across the layers that may declare them.
 - [x] **POL-MERGE-010**: The system shall resolve `network.unknown` to `"deny"` if any layer sets `"deny"`, and to `"prompt"` otherwise.
 - [x] **POL-MERGE-011**: The system shall resolve `[ipc] posix_shm` to `true` if any layer sets it to `true`, and to `false` otherwise.
+- [x] **POL-MERGE-013**: The system shall resolve `[terminal] new_ptys` to `true` if the user layer sets it to `true`, and to `false` otherwise.
 
 ## Protected and Persistence Paths
 

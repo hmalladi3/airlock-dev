@@ -199,6 +199,7 @@ fn user_only_tables() {
         "[session]\nshutdown_grace = 5\n",
         "[audit]\nretention_days = 30\n",
         "[gating]\nprompt_timeout = 60\n",
+        "[terminal]\nnew_ptys = true\n",
     ] {
         accepts(User, body);
         rejects(Managed, &bundle(body), "POL-FILE-008");
@@ -223,6 +224,21 @@ fn ipc_everywhere_but_project() {
     accepts(Managed, &bundle(body));
     accepts(Preset, body);
     assert_eq!(accepts(User, body).ipc_posix_shm, Some(true));
+}
+
+// @spec POL-FILE-008
+#[test]
+fn terminal_new_ptys_parses() {
+    assert_eq!(
+        accepts(User, "[terminal]\nnew_ptys = true\n").terminal_new_ptys,
+        Some(true)
+    );
+    assert_eq!(
+        accepts(User, "[terminal]\nnew_ptys = false\n").terminal_new_ptys,
+        Some(false)
+    );
+    rejects(User, "[terminal]\nnew_ptys = 1\n", "POL-FILE-009");
+    rejects(User, "[terminal]\nother = true\n", "POL-FILE-001");
 }
 
 // @spec POL-FILE-009
@@ -733,7 +749,7 @@ fn extends_edge_cases() {
 // @spec POL-FILE-008, POL-PROJ-002, POL-PROJ-008, POL-MGD-006
 #[test]
 fn table_by_layer_matrix() {
-    let tables: [(&str, &str, [bool; 4]); 10] = [
+    let tables: [(&str, &str, [bool; 4]); 11] = [
         // body, name, [Preset, Managed, User, Project]
         (
             "[warnings]\nenv_credential = false\n",
@@ -760,6 +776,11 @@ fn table_by_layer_matrix() {
             "[ipc]\nposix_shm = true\n",
             "ipc",
             [true, true, true, false],
+        ),
+        (
+            "[terminal]\nnew_ptys = true\n",
+            "terminal",
+            [false, false, true, false],
         ),
         (
             "[gating]\ngit_hosts = [\"git.x.example\"]\n",

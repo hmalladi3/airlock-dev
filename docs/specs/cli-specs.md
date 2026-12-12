@@ -107,7 +107,7 @@ Terms used throughout:
 
 ## Built-in Base Layer and Presets
 
-- [x] **CLI-BASE-001**: The built-in base layer shall grant `filesystem.write` to `{project}` and `{tmp}`, allow no network hosts, and set `network.unknown = "prompt"`.
+- [x] **CLI-BASE-001**: The built-in base layer shall grant `filesystem.write` to `{project}` and `{tmp}`, `filesystem.read` to `~/.gitconfig`, `~/.config/git/config`, `~/.config/git/ignore` and `~/.config/git/attributes`, allow no network hosts, and set `network.unknown = "prompt"`.
 - [x] **CLI-PRE-001**: The system shall compile in the agent presets `claude-code`, `codex` and `cursor-agent`, and the toolchain presets `rust`, `node`, `python` and `go`, with the filesystem and network grants listed in the CLI LLD's preset tables.
 - [x] **CLI-PRE-002**: No preset shall grant write access to a persistence path or include credentials or telemetry-only hosts.
 - [x] **CLI-PRE-003**: The presets shall declare these seeds: `claude-code` — dir `~/.claude`, file `~/.claude/.claude.json` as a copy of `~/.claude.json`, or `{}` if that doesn't exist; `codex` — `~/.codex`; `cursor-agent` — `~/.cursor`; `rust` — `~/.cargo/registry`, `~/.cargo/git`; `node` — `~/.npm`; `python` — `~/.cache/pip`, `~/.cache/uv`; `go` — `~/go/pkg/mod` and the Go build cache.

@@ -315,6 +315,32 @@ fn run_op(w: &[&str], sock: &mut libc::c_int) -> String {
             "write" => open_res(w[1], libc::O_WRONLY),
             "create" => open_res(w[1], libc::O_WRONLY | libc::O_CREAT),
             "trunc_ro" => open_res(w[1], libc::O_RDONLY | libc::O_TRUNC),
+            // Create a pty and open its slave, as pexpect and node-pty do.
+            "openpty" => {
+                let m = libc::posix_openpt(libc::O_RDWR | libc::O_NOCTTY);
+                if m < 0 {
+                    return format!("errno {}", errno());
+                }
+                if libc::grantpt(m) != 0 || libc::unlockpt(m) != 0 {
+                    let e = errno();
+                    libc::close(m);
+                    return format!("errno {e}");
+                }
+                let name = libc::ptsname(m);
+                let r = if name.is_null() {
+                    format!("errno {}", errno())
+                } else {
+                    let sfd = libc::open(name, libc::O_RDWR | libc::O_NOCTTY);
+                    if sfd < 0 {
+                        format!("errno {}", errno())
+                    } else {
+                        libc::close(sfd);
+                        "ok".into()
+                    }
+                };
+                libc::close(m);
+                r
+            }
             "ls" => match std::fs::read_dir(w[1]) {
                 Ok(mut d) => match d.next() {
                     Some(Err(e)) => format!("errno {}", e.raw_os_error().unwrap_or(0)),

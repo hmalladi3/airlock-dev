@@ -128,7 +128,7 @@ pub struct LinuxSandbox {
 
 impl LinuxSandbox {
     /// Prepare every artifact the child needs (paths as C strings, the BPF program).
-    // @spec LNX-FS-002, LNX-FS-003, LNX-FS-004, LNX-FS-005, LNX-FS-006, LNX-FS-007, LNX-FS-009, LNX-UNSAFE-001
+    // @spec LNX-FS-002, LNX-FS-003, LNX-FS-004, LNX-FS-005, LNX-FS-006, LNX-FS-007, LNX-FS-009, LNX-FS-010, LNX-UNSAFE-001
     pub fn prepare(
         spec: &SandboxSpec,
         layers: &Layers,
@@ -172,6 +172,9 @@ impl LinuxSandbox {
         }
         if spec.posix_shm {
             add(Path::new("/dev/shm"), write);
+        }
+        if spec.new_ptys {
+            add(Path::new("/dev/pts"), write);
         }
 
         let bpf = seccomp::build(&FilterOptions {

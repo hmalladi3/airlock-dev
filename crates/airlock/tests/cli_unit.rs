@@ -719,6 +719,19 @@ fn base_001_layer() {
         writes.contains(&"{project}") && writes.contains(&"{tmp}"),
         "{writes:?}"
     );
+    let reads: Vec<&str> = l.filesystem.read.iter().map(|r| r.value.as_str()).collect();
+    for p in [
+        "~/.gitconfig",
+        "~/.config/git/config",
+        "~/.config/git/ignore",
+        "~/.config/git/attributes",
+    ] {
+        assert!(reads.contains(&p), "{p}: {reads:?}");
+    }
+    assert!(
+        !reads.iter().any(|r| r.contains("credentials")),
+        "{reads:?}"
+    );
     assert!(l.network.allow.is_empty());
     assert_eq!(
         l.network.unknown.as_ref().map(|r| r.value),

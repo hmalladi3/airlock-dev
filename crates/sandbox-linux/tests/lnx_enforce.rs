@@ -446,6 +446,17 @@ mod lnx {
         assert_eq!(r[0], "ok", "{r:?}");
     }
 
+    // @spec LNX-FS-010
+    pub fn fs_010_new_ptys_opt_in() {
+        let s = session();
+        let (_st, r) = s.run(&s.spec(), "openpty");
+        assert!(r[0].starts_with("errno"), "off by default: {r:?}");
+        let mut spec = s.spec();
+        spec.new_ptys = true;
+        let (_st, r) = s.run(&spec, "openpty");
+        assert_eq!(r[0], "ok", "{r:?}");
+    }
+
     // @spec LNX-UNSAFE-001
     pub fn unsafe_001_available_layers_still_apply() {
         let s = session();
@@ -1248,6 +1259,7 @@ mod lnx {
             t!(fs_006_007_curated_proc_no_tmp_no_shm),
             t!(fs_008_tmpdir),
             t!(fs_009_posix_shm_opt_in),
+            t!(fs_010_new_ptys_opt_in),
             t!(unsafe_001_available_layers_still_apply),
             t!(self_001_supervisor_nondumpable),
             t!(self_002_no_credential_in_supervisor_argv),

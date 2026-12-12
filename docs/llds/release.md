@@ -88,7 +88,7 @@ A CI suite (`compat/`) runs real tools inside `airlock run` against live public 
 | curl | Apple `/usr/bin/curl` and Homebrew curl, intercepted and tunneled |
 | Agents | `claude`, `codex`, `cursor-agent` start, authenticate (API key and subscription token), complete one tool-using turn against a fixture repo |
 | Long-lived children | `tsserver`, `rust-analyzer`, `vite` dev server: inherit proxy and trust env, are terminated at exit, leave no listening ports |
-| pty programs | `pexpect`, `node-pty` spawning a shell (LNX/MAC Open Q1: measure breakage of new ptys) |
+| pty programs | `pexpect`, `node-pty` spawning a shell: denied by default, passing with the user-layer `[terminal] new_ptys` switch |
 | Proxy-ignoring clients | Node < 22.21 raw `http`, JVM without proxy flags: documented failure mode is a clean connection error |
 
 **Gated empirical checks.** The ten client-behavior checks and three Linux kernel checks recorded in TODO are implemented as named matrix scenarios (`gate:<id>`). Phase 5 tests for the affected components are written only after these scenarios report, and each result updates the LLD it affects.

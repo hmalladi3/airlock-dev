@@ -157,6 +157,14 @@ pub fn protected_paths(platform: Platform) -> Vec<String> {
     v.into_iter().map(String::from).collect()
 }
 
+/// git's global config files the base layer grants as `read` (CLI-BASE-001).
+pub const GIT_CONFIG_READ: &[&str] = &[
+    "~/.gitconfig",
+    "~/.config/git/config",
+    "~/.config/git/ignore",
+    "~/.config/git/attributes",
+];
+
 /// Persistence (`deny_write`) paths of the built-in base layer, unexpanded (POL-PROT-003).
 // @spec POL-PROT-003
 pub fn persistence_paths(platform: Platform) -> Vec<String> {
@@ -280,7 +288,7 @@ fn lossy(p: &Path) -> String {
 ///
 /// The fixed content is built directly rather than parsed, to stay inside the resolution budget
 /// (POL-PERF-001); each rule gets its own provenance line in `builtin:base`.
-// @spec POL-PROT-002, POL-PROT-004, POL-PROV-005, POL-PROV-007
+// @spec POL-PROT-002, POL-PROT-004, POL-PROV-005, POL-PROV-007, CLI-BASE-001
 pub fn base_layer(
     loc: &Locations,
     platform: Platform,
@@ -336,6 +344,10 @@ pub fn base_layer(
         .filesystem
         .read
         .push(rule(lossy(&loc.cache_dir.join("trust"))));
+    // git's global config, so `git` works in the project; still persistence paths (no write).
+    for p in GIT_CONFIG_READ {
+        layer.filesystem.read.push(rule((*p).to_string()));
+    }
     layer.filesystem.write.push(rule("{project}".into()));
     layer.filesystem.write.push(rule("{tmp}".into()));
     layer.filesystem.deny = deny.into_iter().map(&mut rule).collect();

@@ -74,6 +74,8 @@ pub struct ResolvedPolicy {
     pub shutdown_grace: Option<u32>,
     pub audit: AuditSection,
     pub posix_shm: bool,
+    /// `[terminal] new_ptys`, from the user layer only (POL-MERGE-013).
+    pub new_ptys: bool,
     /// Presets applied, in order.
     pub presets: Vec<String>,
     pub provider_ids: Vec<String>,
@@ -233,7 +235,7 @@ fn merge_named<T>(
 /// project-layer path restrictions, merge, validation and `policy_hash` (POL-MERGE-001 to 011).
 /// `layers` must be in provider order; each layer's `kind` must be set.
 // @spec POL-MERGE-001, POL-MERGE-002, POL-MERGE-003, POL-MERGE-004, POL-MERGE-005, POL-MERGE-006, POL-MERGE-007
-// @spec POL-MERGE-008, POL-MERGE-009, POL-MERGE-010, POL-MERGE-011, POL-PATH-005, POL-PATH-007, POL-PROJ-005, POL-LOC-004
+// @spec POL-MERGE-008, POL-MERGE-009, POL-MERGE-010, POL-MERGE-011, POL-MERGE-013, POL-PATH-005, POL-PATH-007, POL-PROJ-005, POL-LOC-004
 pub fn merge_layers(
     layers: &[PolicyLayer],
     ctx: &LoadContext,
@@ -288,6 +290,7 @@ pub fn merge_layers(
     let mut shutdown_grace = None;
     let mut audit = AuditSection::default();
     let mut posix_shm = false;
+    let mut new_ptys = false;
     let mut provider_ids: Vec<String> = vec![];
 
     fn union<T: Clone, K: PartialEq>(
@@ -373,6 +376,9 @@ pub fn merge_layers(
             audit = a.clone();
         }
         posix_shm |= l.ipc_posix_shm == Some(true);
+        if k == LayerKind::User {
+            new_ptys |= l.terminal_new_ptys == Some(true);
+        }
     }
 
     // POL-MERGE-006: no denies inside {project}.
@@ -486,6 +492,7 @@ pub fn merge_layers(
         shutdown_grace,
         audit,
         posix_shm,
+        new_ptys,
         presets,
         provider_ids,
         policy_hash: [0; 32],
@@ -611,6 +618,8 @@ fn policy_hash(r: &ResolvedPolicy) -> [u8; 32] {
     h.doms("internal_domains", r.audit.internal_domains.iter());
     h.tag("posix_shm");
     h.n(r.posix_shm as u64);
+    h.tag("new_ptys");
+    h.n(r.new_ptys as u64);
     h.strs("presets", r.presets.iter().map(String::as_str));
     h.0.finalize().into()
 }

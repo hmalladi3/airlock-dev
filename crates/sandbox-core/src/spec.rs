@@ -23,6 +23,8 @@ pub struct SandboxSpec {
     pub loopback_ports: Vec<u16>,
     pub unix_sockets: Vec<PathBuf>,
     pub posix_shm: bool,
+    /// `[terminal] new_ptys`: the agent may create ptys and open their slaves (LNX-FS-010, MAC-BASE-014).
+    pub new_ptys: bool,
     /// The egress proxy's loopback port.
     pub proxy_port: u16,
     /// The per-session temp dir (`{tmp}`); on macOS the slot temp dir.
@@ -74,6 +76,7 @@ impl SandboxSpec {
                 .map(|r| r.path.clone())
                 .collect(),
             posix_shm: p.posix_shm,
+            new_ptys: p.new_ptys,
             proxy_port,
             tmp_dir,
             pty_slave,

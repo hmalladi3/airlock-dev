@@ -10,6 +10,7 @@ fn host() -> Host {
         homebrew: "/opt/homebrew".into(),
         xcode_present: true,
         dyld_cache_dirs: vec!["/System/Volumes/Preboot/Cryptexes/OS/System/Library/dyld".into()],
+        user_temp: Some("/private/var/folders/ab/cdef/T".into()),
     }
 }
 
@@ -236,6 +237,50 @@ fn base_007_tty_ioctl_without_data_access() {
     assert!(!has(&f, "(allow pseudo-tty"));
 }
 
+// @spec MAC-BASE-007, MAC-BASE-014
+#[test]
+fn base_014_new_ptys_switch() {
+    let d = tempfile::tempdir().unwrap();
+    let mut s = spec_with(&d.path().canonicalize().unwrap());
+    s.new_ptys = true;
+    let f = forms(&generate(&s, &slot(), &host()).text);
+    assert!(f.contains(&"(allow pseudo-tty)".to_string()));
+    let grant =
+        "(allow file-read* file-write* (literal \"/dev/ptmx\") (regex #\"^/dev/ttys[0-9]+$\"))";
+    let at = f.iter().position(|x| x == grant).expect(grant);
+    assert!(
+        !f[at..]
+            .iter()
+            .any(|x| x.starts_with("(deny") && x.contains("/dev/tty")),
+        "no later deny takes it back"
+    );
+}
+
+// @spec MAC-BASE-015
+#[test]
+fn base_015_xcrun_cache_read_only() {
+    let (_d, _s, p) = generated();
+    let f = forms(&p.text);
+    let lit = "(literal \"/private/var/folders/ab/cdef/T/xcrun_db\")";
+    let deny = f
+        .iter()
+        .position(|x| x.starts_with("(deny") && x.contains("/private/var/folders"))
+        .unwrap();
+    let allows: Vec<usize> = (0..f.len()).filter(|&i| f[i].contains(lit)).collect();
+    assert_eq!(allows.len(), 1, "{allows:?}");
+    assert!(allows[0] > deny, "allow after the var/folders deny");
+    assert_eq!(f[allows[0]], format!("(allow file-read* {lit})"));
+    let h = Host {
+        user_temp: None,
+        ..host()
+    };
+    assert!(
+        !generate(&SandboxSpec::default(), &slot(), &h)
+            .text
+            .contains("xcrun_db")
+    );
+}
+
 // @spec MAC-BASE-009
 #[test]
 fn base_009_sysctl_allowlist() {
@@ -408,6 +453,7 @@ fn fs_003_base_read_grants() {
         homebrew: "/usr/local".into(),
         xcode_present: false,
         dyld_cache_dirs: vec![],
+        user_temp: None,
     };
     let t = generate(&SandboxSpec::default(), &slot(), &h).text;
     assert!(t.contains("(subpath \"/usr/local\")") && !t.contains("Xcode.app"));

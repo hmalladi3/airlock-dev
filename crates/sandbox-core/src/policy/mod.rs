@@ -204,6 +204,8 @@ pub struct PolicyLayer {
     pub session: Option<SessionSection>,
     pub audit: Option<AuditSection>,
     pub ipc_posix_shm: Option<bool>,
+    /// `[terminal] new_ptys` (user layer only).
+    pub terminal_new_ptys: Option<bool>,
     pub managed: Option<ManagedSection>,
 }
 

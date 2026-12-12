@@ -578,14 +578,54 @@ mod mac {
         let s = session();
         let (_st, r) = s.run(
             &s.spec(),
-            "sysctl hw.ncpu; sysctl hw.optional.arm64; sysctl vm.swapusage",
+            "sysctl hw.ncpu; sysctl hw.optional.arm64; sysctl vm.swapusage; sysctl kern.version; sysctl hw.machine",
         );
+        assert_eq!(&r[3..5], ["ok", "ok"], "uname(3) names: {r:?}");
         assert_eq!(r[0], "ok");
         assert!(
             r[1] == "ok" || errno_of(&r[1]) == Some(libc::ENOENT),
             "{r:?}"
         );
         assert!(r[2].starts_with("errno"), "unlisted sysctl: {r:?}");
+    }
+
+    // @spec MAC-BASE-007, MAC-BASE-014
+    pub fn base_014_new_ptys_only_with_switch() {
+        let s = session();
+        let (_st, r) = s.run(&s.spec(), "openpty");
+        assert!(r[0].starts_with("errno"), "off by default: {r:?}");
+        // A fresh state dir: the harness caches the compiled profile under a fixed hash.
+        let s = session();
+        let mut spec = s.spec();
+        spec.new_ptys = true;
+        let (_st, r) = s.run(&spec, "openpty");
+        assert_eq!(r[0], "ok", "{r:?}");
+    }
+
+    // @spec MAC-BASE-015
+    pub fn base_015_xcrun_cache_read_only() {
+        let s = session();
+        let Some(t) = Host::detect().user_temp else {
+            return;
+        };
+        let db = t.join("xcrun_db");
+        let (_st, r) = s.run(
+            &s.spec(),
+            &format!(
+                "read {}; create {}/airlock-probe-{}",
+                db.display(),
+                t.display(),
+                rand_suffix()
+            ),
+        );
+        assert!(
+            r[0] == "ok" || errno_of(&r[0]) == Some(libc::ENOENT),
+            "{r:?}"
+        );
+        assert!(
+            r[1].starts_with("errno"),
+            "no write in the user temp dir: {r:?}"
+        );
     }
 
     // @spec MAC-FS-004, MAC-SLOT-003
@@ -1052,6 +1092,8 @@ mod mac {
             t!(base_003_setuid_exec_denied),
             t!(base_007_other_terminals_cannot_be_opened),
             t!(base_009_sysctl_allowlist_enforced),
+            t!(base_014_new_ptys_only_with_switch),
+            t!(base_015_xcrun_cache_read_only),
             t!(fs_004_slot_tmp_writable_and_tmpdir_set),
             t!(fs_005_esc_003_explicit_denies_win_and_no_hard_links),
             t!(net_001_005_outbound_tcp_rules),

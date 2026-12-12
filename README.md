@@ -100,6 +100,11 @@ against processes outside the session. See [SECURITY.md](SECURITY.md).
 - **The guard acts after the write.** Between the agent writing a hook or config key and the guard
   quarantining it there is a short window; airlock's own git operations are unaffected, but a
   program outside the session could run the file in that window.
+- **New ptys are off by default.** Programs that create a pty and open its slave (pexpect,
+  node-pty, `script`) fail inside a session, because opening a pty slave means being able to open
+  your other terminals too. Setting `[terminal] new_ptys = true` in your user config
+  (`~/.config/airlock/config.toml`; project files can't set it) allows it, at the cost of letting
+  the agent open your other terminals to read keystrokes or write output.
 - **Keychain-only clients.** Tools that only read credentials from the macOS Keychain (for example
   Claude Code's subscription login) can't reach it from inside the sandbox; use the token-based
   login and `airlock secret set` instead.

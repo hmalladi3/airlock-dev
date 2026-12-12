@@ -267,14 +267,11 @@ It allows the signal only if every target process is a **session descendant**, i
 ## Open Questions & Future Decisions
 
 ### Resolved
-1. ✅ D3 bind rewrite; D4 curated `/proc`; D5 ABI 1 supported; D6 `network.loopback_ports`; D7 project guard moved to GATE; D9 crash behavior documented (PROC). All 2026-12-10.
+1. ✅ New ptys inside the session (pexpect, node-pty, `script`): by default only `/dev/ptmx` and the session's own slave are granted, so the agent can't open the slave of a pty it creates (the kernel's `TIOCGPTPEER` open also goes through Landlock). The user-layer switch `[terminal] new_ptys = true` (POL) grants `/dev/pts` with every handled right, which also exposes the developer's other terminals to keystroke theft; it is off by default and documented in the README (2026-12-12).
+2. ✅ D3 bind rewrite; D4 curated `/proc`; D5 ABI 1 supported; D6 `network.loopback_ports`; D7 project guard moved to GATE; D9 crash behavior documented (PROC). All 2026-12-10.
 
 ### Open
-1. **New ptys inside the session** (pexpect, node-pty, `script`). Only `/dev/ptmx` and the session's own slave are granted, so the agent can't open the slave of a pty it creates. The kernel's `TIOCGPTPEER` open also goes through Landlock. Options:
-   - (a) unsupported in v1, with the compatibility impact measured by REL;
-   - (b) a user-layer-only policy switch that grants `/dev/pts` (Linux) and `/dev/ttys*` (macOS), with a documented risk of keystroke theft from other terminals.
-
-   Recommendation: (a), and add (b) if the matrix shows a listed agent needs it.
+(none)
 
 ### Deferred
 1. Landlock ABI 4 network rules as a second layer on 6.7+.

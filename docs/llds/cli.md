@@ -208,6 +208,7 @@ The content below is policy data compiled into POL's `BuiltinProvider`. Its exac
 ### Base layer (always present)
 
 - `filesystem.write`: `{project}`, `{tmp}`.
+- `filesystem.read`: git's global config, `~/.gitconfig`, `~/.config/git/config`, `~/.config/git/ignore` and `~/.config/git/attributes`, so `git` works in the project. They stay persistence paths (no write), and `~/.git-credentials` and `~/.config/git/credentials` stay unreadable.
 - Protected and persistence paths (POL-PROT), `<cache dir>/trust` read (POL-PROT-004).
 - The credential catalog entries whose source variable is present (CRED-CAT-001, POL-PROV-007).
 - `network.allow`: empty. `network.unknown`: `"prompt"`.

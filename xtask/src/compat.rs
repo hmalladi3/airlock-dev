@@ -73,6 +73,8 @@ struct Scenario {
     requires: Vec<String>,
     expect_deny: bool,
     policy: String,
+    /// Run outside the sandbox first; non-zero means a prerequisite is missing (skip).
+    probe: String,
     command: String,
 }
 
@@ -99,12 +101,22 @@ fn scenarios(repo: &Path) -> Result<Vec<Scenario>, String> {
         .flatten()
     {
         let get = |k: &str| s.get(k).and_then(|v| v.as_str()).unwrap_or("").to_string();
+        // `expect_macos` / `expect_linux` override `expect` on that OS.
+        let os_key = if cfg!(target_os = "macos") {
+            "expect_macos"
+        } else {
+            "expect_linux"
+        };
+        let expect = Some(get(os_key))
+            .filter(|e| !e.is_empty())
+            .unwrap_or_else(|| get("expect"));
         out.push(Scenario {
             name: get("name"),
             modes: strs(s.get("modes")),
             requires: strs(s.get("requires")),
-            expect_deny: get("expect") == "deny",
+            expect_deny: expect == "deny",
             policy: get("policy"),
+            probe: get("probe"),
             command: get("command"),
         });
     }
@@ -171,6 +183,19 @@ pub fn run_suite(repo: &Path, mode: &str, out: &Path) -> i32 {
             results.push(serde_json::json!({"name": s.name, "result": "skip", "note": format!("not installed: {missing:?}")}));
             continue;
         }
+        if !s.probe.is_empty() {
+            let ok = std::process::Command::new("sh")
+                .args(["-c", &s.probe])
+                .stdin(std::process::Stdio::null())
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null())
+                .status()
+                .is_ok_and(|st| st.success());
+            if !ok {
+                results.push(serde_json::json!({"name": s.name, "result": "skip", "note": format!("probe failed: {}", s.probe)}));
+                continue;
+            }
+        }
         let dir = base.join(i.to_string());
         let (proj, cfg) = (dir.join("proj"), dir.join("config/airlock"));
         let made = std::fs::create_dir_all(&proj)
@@ -180,6 +205,15 @@ pub fn run_suite(repo: &Path, mode: &str, out: &Path) -> i32 {
                     cfg.join("config.toml"),
                     format!("version = 1\n{}\n", s.policy),
                 )
+            })
+            .and_then(|_| {
+                // airlock's integrity check refuses group- or world-writable config (umask 002).
+                use std::os::unix::fs::PermissionsExt;
+                let set =
+                    |p: &Path, m| std::fs::set_permissions(p, std::fs::Permissions::from_mode(m));
+                set(&cfg, 0o700)?;
+                set(cfg.parent().unwrap(), 0o700)?;
+                set(&cfg.join("config.toml"), 0o600)
             });
         if let Err(e) = made {
             eprintln!("{}: {e}", dir.display());

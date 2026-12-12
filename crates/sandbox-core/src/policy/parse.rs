@@ -254,7 +254,7 @@ impl P<'_> {
             ))
         };
         match name {
-            "warnings" | "session" | "audit" | "gating.prompt_timeout"
+            "warnings" | "session" | "audit" | "gating.prompt_timeout" | "terminal"
                 if !matches!(k, User | Builtin) =>
             {
                 deny(if k == Project {
@@ -350,6 +350,7 @@ pub fn parse_layer(
         "session",
         "audit",
         "ipc",
+        "terminal",
         "managed",
         "bundle_version",
     ];
@@ -573,6 +574,14 @@ pub fn parse_layer(
                 p.keys(t, &["posix_shm"], "[ipc]")?;
                 if let Some((_, iv)) = t.iter().next() {
                     layer.ipc_posix_shm = Some(p.boolean(iv, "`posix_shm`")?);
+                }
+            }
+            "terminal" => {
+                p.allowed_in_layer("terminal", k.span())?;
+                let t = p.table(v, "`[terminal]`")?;
+                p.keys(t, &["new_ptys"], "[terminal]")?;
+                if let Some((_, tv)) = t.iter().next() {
+                    layer.terminal_new_ptys = Some(p.boolean(tv, "`new_ptys`")?);
                 }
             }
             "managed" => {

@@ -132,6 +132,7 @@ review_paths = ["scripts/git-hooks/**"]
 | `[session]` | `shutdown_grace` (integer seconds, 0–30) | User layer only. Semantics in PROC. |
 | `[audit]` | `retention_days` (≥ 7), `retention_sessions` (≥ 20), `retention_max_bytes`, `internal_domains` (domain patterns) | User layer only. Semantics in AUD. |
 | `[ipc]` | `posix_shm` (boolean, default `false`) | Every layer except the project layer. Semantics in LNX/MAC. |
+| `[terminal]` | `new_ptys` (boolean, default `false`) | User layer only: it exposes the developer's other terminals, so only the developer can opt in. Semantics in LNX/MAC. |
 | `[managed]` | `path`, `pubkey` | User layer only (see *Signed Managed Policy*). |
 
 **Duplicates within one layer**, such as a repeated path in one list, or a repeated credential `name` or gate `id`, are an error.
@@ -182,6 +183,7 @@ Absolute filesystem paths, canonicalized like other paths. Linux abstract socket
   - `network.unknown` resolves to `"deny"` if any layer sets `"deny"`, otherwise `"prompt"`;
   - `[gating] prompt_timeout`, the `[warnings]` flags, and the `[session]` and `[audit]` keys exist only in the user layer, which sets them;
   - `[ipc] posix_shm` resolves to `true` if any layer sets it.
+  - `[terminal] new_ptys` resolves to `true` if the user layer sets it.
 - **Named entries** are `[[credentials]]` by `name` and `[[gate]]` by `id`. When the same name or id appears in two layers:
   - The user layer may replace an entry from the built-in or preset layers.
   - Any other collision is an error. The project layer can replace nothing, and nothing can replace a managed entry.

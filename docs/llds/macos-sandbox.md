@@ -67,10 +67,10 @@ All paths are POL canonical forms, for example `/private/tmp`, not `/tmp`. Every
 | `signal` | allow `(target same-sandbox)` | Own tree only. Verified to exclude other sessions. |
 | `process-info*` | allow `(target self)` and `(target same-sandbox)` | `ps`, `top` and `pgrep` can't see outside processes, which is intended. This does **not** stop `KERN_PROCARGS2` (see Platform Differences). |
 | `file-read-metadata` | allow everywhere | Parity with Linux, where `stat` and `readlink` aren't mediated. |
-| `file-ioctl` | allow on `/dev/tty`, `/dev/ttys*`, `/dev/ptmx`, `/dev/null` | `tcsetattr`, `TIOCGWINSZ` on already-open fds. Opening other terminals is still denied, because `ttys*` gets no `file-read-data` or `file-write-data`. |
-| `pseudo-tty` | deny (see LNX Open Question 1) | New ptys inside the session are unsupported in v1. |
+| `file-ioctl` | allow on `/dev/tty`, `/dev/ttys*`, `/dev/ptmx`, `/dev/null` | `tcsetattr`, `TIOCGWINSZ` on already-open fds. By default opening other terminals is still denied, because `ttys*` gets no `file-read-data` or `file-write-data`. |
+| `pseudo-tty` | deny, unless the user layer sets `[terminal] new_ptys = true`: then allow `pseudo-tty` and `file-read*`/`file-write*` on `/dev/ptmx` and `/dev/ttys[0-9]+` | New ptys inside the session (pexpect, node-pty, `script`) need to open the slave the agent created. A cached profile can't name it, so the switch grants every `ttys*`, which lets the agent open the developer's other terminals too: keystroke theft and output spoofing. Hence off by default and user-layer only (POL). |
 | `system-socket` | allow | Required before any `socket()` call. |
-| `sysctl-read` | allow listed names only: `hw.ncpu`, `hw.activecpu`, `hw.physicalcpu`, `hw.logicalcpu`, `hw.memsize`, `hw.pagesize`, `hw.cachelinesize`, the `hw.optional.*` prefix, `hw.perflevel*` prefix, `machdep.cpu.*` prefix, `kern.osversion`, `kern.osrelease`, `kern.ostype`, `kern.osproductversion`, `kern.argmax`, `kern.hostname`, `kern.boottime`, `kern.maxfilesperproc`, `sysctl.proc_translated`, `vm.footprint_suppressed_changed`, and three names libSystem reads at every process start: `hw.pagesize_compat` (without it the page size reads as 0 and the Rust runtime aborts), `kern.osvariant_status`, `machdep.ptrauth_enabled` (final list validated by REL) | CPU and OS detection (Rust, Go, Node). |
+| `sysctl-read` | allow listed names only: `hw.ncpu`, `hw.activecpu`, `hw.physicalcpu`, `hw.logicalcpu`, `hw.memsize`, `hw.pagesize`, `hw.cachelinesize`, the `hw.optional.*` prefix, `hw.perflevel*` prefix, `machdep.cpu.*` prefix, `kern.osversion`, `kern.osrelease`, `kern.ostype`, `kern.osproductversion`, `kern.version`, `hw.machine` (both read by `uname(3)`, so by `uname` and Node's `os` module), `kern.argmax`, `kern.hostname`, `kern.boottime`, `kern.maxfilesperproc`, `sysctl.proc_translated`, `vm.footprint_suppressed_changed`, and three names libSystem reads at every process start: `hw.pagesize_compat` (without it the page size reads as 0 and the Rust runtime aborts), `kern.osvariant_status`, `machdep.ptrauth_enabled` (final list validated by REL) | CPU and OS detection (Rust, Go, Node). |
 | `user-preference-read` | allow | Library defaults. |
 | `user-preference-write` | **deny** (explicit) | Verified: blocks persistence through foreign preference domains. |
 | `ipc-posix-sem*` | allow | Python `multiprocessing` locks. |
@@ -92,6 +92,7 @@ All paths are POL canonical forms, for example `/private/tmp`, not `/tmp`. Every
   - **Command Line Tools and Xcode:** `/Library/Developer/CommandLineTools`, `/Applications/Xcode.app` (if present), `/private/var/db/xcode_select_link`. Without these, the `/usr/bin/git`, `cc`, `clang` and `python3` shims fail.
 - **Base write grants:** `/dev/null`, `/dev/zero`, `/dev/random`, `/dev/urandom`, `/dev/tty`, and the slot temp dir (`TMPDIR`). Also the per-user Darwin temp and cache dirs (`confstr(_CS_DARWIN_USER_TEMP_DIR)` and `_CS_DARWIN_USER_CACHE_DIR`), redirected per slot by setting `TMPDIR` and documented. If redirecting isn't possible, these grants are an open item for the REL matrix.
 - **Explicit trailing denies** for protected paths (`file-read*`, `file-write*`) and persistence paths (`file-write*`, `file-link`). These are redundant with POL's nesting rules on purpose, as defense in depth, and they win because they come last.
+- **xcrun's tool-path cache.** `/private/var/folders` stays denied, except `file-read*` on exactly `<canonical Darwin user temp dir>/xcrun_db` (`confstr(_CS_DARWIN_USER_TEMP_DIR)`, resolved at profile generation). Without it every `git`/`clang` shim run through xcrun fails to read its cache and tries to rewrite it. Writing stays denied: the cache maps tool names to paths, so a writable cache would let the agent redirect later `xcrun` lookups outside the sandbox.
 - **No-log denies.** `(with no-log)` on known-noisy denials (`/private/var/folders` probes, Spotlight metadata, preference probes, and libSystem's startup probes: `/dev/dtracehelper`, `kern.bootargs`, `security.mac.lockdown_mode_state`, `hw.ephemeral_storage`) keeps `sandboxd`/`logd` cost out of hot paths.
 
 ### Network
@@ -159,10 +160,11 @@ All paths are POL canonical forms, for example `/private/tmp`, not `/tmp`. Every
 2. ✅ `KERN_PROCARGS2`: not blockable; documented, with mitigations in CRED and PROC (D2).
 3. ✅ Loopback ports: `network.loopback_ports` on both OSes (D6).
 4. ✅ Hard links, `launchctl`, `defaults`, cross-session signals: verified blocked.
+5. ✅ New ptys: the user-layer `[terminal] new_ptys` switch (LNX Open Question 1 option b), off by default (2026-12-12).
+6. ✅ Darwin per-user temp dir: `TMPDIR` redirection covers the toolchains; the only reader that ignores it is xcrun, which gets read-only access to its cache file (2026-12-12).
 
 ### Open
-1. **New ptys inside the session:** shared with LNX Open Question 1.
-2. **Darwin per-user temp and cache dirs** (`confstr`). Confirm that `TMPDIR` redirection covers the toolchains in the REL matrix. Otherwise grant the per-user `…/T` and `…/C` dirs (scoped to the user, but shared across sessions).
+1. **Darwin per-user cache dir** (`confstr(_CS_DARWIN_USER_CACHE_DIR)`, `…/C`): no listed toolchain needs it so far (REL matrix).
 
 ### Deferred
 1. Filesystem-denial auditing via a filtered `log stream` (AUD Deferred 1).
