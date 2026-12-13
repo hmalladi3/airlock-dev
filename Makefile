@@ -6,6 +6,7 @@ RELAX ?= 1
 
 bench:
 	cargo build --profile bench --locked -p airlock
+	cargo build --profile bench --locked -p egress --example latency
 	sh bench/run.sh
 
 bench-check:

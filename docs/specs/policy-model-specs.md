@@ -16,6 +16,7 @@ Terms used throughout:
 - [x] **POL-LOC-004**: If the canonical config dir, state dir or cache dir lies inside `{project}`, inside `{tmp}`, or inside any path the resolved policy grants for writing, then the system shall abort session start with an error naming the directory.
 - [x] **POL-LOC-005**: Before loading policy, the system shall verify that each of the following is owned by the current uid, is not group- or world-writable, is not a symlink, and has the expected file type: the config dir, the state dir, the cache dir and its `trust/` subdirectory (if present), the user `config.toml` (if present), the trust store, and the configured managed bundle with its signature (if configured).
 - [x] **POL-LOC-006**: If any check in POL-LOC-005 fails, then the system shall abort session start with an error naming the file, its observed owner, mode and type, and the expected values.
+- [x] **POL-LOC-008**: The system shall normalize the home directory and the resolved config, state and cache dirs lexically, collapsing repeated separators and removing `.` components and a trailing separator, before using them in any path or policy rule.
 - [x] **POL-LOC-007**: On both macOS and Linux, the system shall resolve the cache dir as `$XDG_CACHE_HOME/airlock` when `XDG_CACHE_HOME` is set to an absolute path, and as `<home>/.cache/airlock` otherwise.
 
 ## Providers

@@ -32,7 +32,7 @@
   - generate the release minisign key (CI secret + offline backup) and **replace the placeholder public key** (`RWRm7hZ0…`, random, no secret key exists) in `install.sh`, `README.md` and `SECURITY.md`
   - replace the placeholder Apple Team ID `AIRLOCKSH0` in `install.sh` (macOS codesign fallback requirement)
   - add the release secrets to the `release` environment: `APPLE_CERT_P12`, `APPLE_CERT_PASSWORD`, `APPLE_TEAM_ID`, `APPLE_NOTARY_KEY`/`_KEY_ID`/`_ISSUER`, `MINISIGN_KEY`, `MINISIGN_PASSWORD`, `TAP_TOKEN`; enable branch protection on `main`, private vulnerability reporting, and CLA Assistant
-  - choose the reference benchmark hardware and fill the `TBD` cells in `docs/bench.md` (REL-BENCH-001 stays `[ ]` until then), then publish reference numbers in the README
+  - x86_64 reference hardware: run `make bench` on an x86_64 Linux host (kernel ≥ 6.8), record it in `docs/bench.md`'s hardware table and add its column to the results; REL-BENCH-001 stays `[ ]` until then (the Apple Silicon row is filled)
   - have a lawyer look at `CLA.md`/`CCLA.md` (adapted from the ASF ICLA v2.2 / CCLA r190612, "the Project" = the maintainers)
   - none of the workflows has run on GitHub yet: expect a round of fixes on the first PR and the first tag (cross builds, `.dwp` paths, notarization of a bare Mach-O)
 
@@ -94,6 +94,7 @@
 
 ## Done
 
+- 2026-12-12: `bench/latency.py` (egress `latency` example: real proxy, CA, substitution and scrubber against a local TLS fixture); `make bench` runs end to end and `make bench-check` passes at full bars on the M4 Mac. Found on the way: XDG paths with `//` (macOS `$TMPDIR/x`) made every session abort, now normalized (POL-LOC-008); `run.sh`'s `times` helper was shadowed by the shell builtin; hyperfine 2.0's JSON schema; a 0.3 ms setup regression from a per-session `confstr`, now cached (MAC-BASE-016)
 - 2026-12-12: `[profile.bench]` (thin LTO, 16 codegen units; `make bench` builds in ~25 s). Timing-sensitive tests made condition-based: `track_005`, `EGR-PERF-001` (best of three rounds), `aud_writer` idle flush; `cli_session` `run_007` sent a process-directed signal another thread could take, hanging the run (now `pthread_kill`). Full green: workspace tests, clippy and fixture compat on macOS 15.6, Linux 5.15 and 6.8
 - 2026-12-12: `airlock guard review` wired to GATE's stored state: the snapshot's `project` record, `quarantine/manifest` and `quarantine/resolved` (GATE-GRD-017..019, CLI-GRD-001..003); a developer's deny on a prompt records `user_cancelled` (GATE-CH-001). Test races fixed in `gate_guard` (`grd_006_009` hook written non-atomically, `grd_011` event after the write)
 - 2026-12-12: Pre-launch macOS compat fixes: base layer reads git's global config (CLI-BASE-001); `kern.version`/`hw.machine` sysctls for `uname`/Node (MAC-BASE-009); read-only `xcrun_db` in the Darwin user temp dir (MAC-BASE-015); user-layer `[terminal] new_ptys` switch, off by default (POL-FILE-008, POL-MERGE-013, MAC-BASE-014, LNX-FS-010; MAC/LNX Open Q1 resolved); compat scenarios gain `expect_<os>` and `probe`, the multiprocessing scenario passes on macOS, and the runner writes its config 0700/0600. Fixture compat green on macOS 15.6, Linux 5.15 and 6.8

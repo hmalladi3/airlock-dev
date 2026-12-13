@@ -77,6 +77,23 @@ fn xdg_relative_values_are_ignored() {
     assert_eq!(loc.cache_dir, PathBuf::from("/home/u/.cache/airlock"));
 }
 
+// @spec POL-LOC-008
+#[test]
+fn xdg_values_are_normalized() {
+    // macOS's $TMPDIR ends in '/', so "$TMPDIR/x" has a doubled separator.
+    let env = EnvSnapshot::from_pairs([
+        ("XDG_CONFIG_HOME", "/var/T//b/./cfg/"),
+        ("XDG_STATE_HOME", "/var/T//b/state"),
+        ("XDG_CACHE_HOME", "//var/T/b//cache//"),
+    ]);
+    let loc = Locations::resolve(Path::new("/home//u/"), &env);
+    let raw = |p: &Path| p.as_os_str().to_str().unwrap().to_string();
+    assert_eq!(raw(&loc.config_dir), "/var/T/b/cfg/airlock");
+    assert_eq!(raw(&loc.state_dir), "/var/T/b/state/airlock");
+    assert_eq!(raw(&loc.cache_dir), "/var/T/b/cache/airlock");
+    assert_eq!(raw(&loc.home), "/home/u");
+}
+
 // @spec POL-LOC-004
 #[test]
 fn airlock_dirs_inside_project_tmp_or_write_grant_abort() {

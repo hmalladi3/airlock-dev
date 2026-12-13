@@ -645,3 +645,34 @@ fn gap_001_readme_documents_macos_limitations() {
         "KERN_PROCARGS2 gap"
     );
 }
+
+// @spec MAC-BASE-016
+#[cfg(target_os = "macos")]
+#[test]
+fn base_016_user_temp_cached_and_revalidated() {
+    let d = tempfile::tempdir().unwrap();
+    let state = d.path();
+    let fresh = Host::detect().user_temp.expect("a Darwin user temp dir");
+    let cache = state.join("darwin-user-temp");
+    assert_eq!(Host::detect_cached(state).user_temp, Some(fresh.clone()));
+    assert_eq!(
+        std::fs::read(&cache).unwrap(),
+        fresh.as_os_str().as_encoded_bytes(),
+        "written on first use"
+    );
+    assert_eq!(Host::detect_cached(state).user_temp, Some(fresh.clone()));
+    // A cached value outside /private/var/folders, or not a directory, is not trusted.
+    for bad in ["/etc", "/private/var/folders/no-such-dir/T"] {
+        std::fs::write(&cache, bad).unwrap();
+        assert_eq!(
+            Host::detect_cached(state).user_temp,
+            Some(fresh.clone()),
+            "{bad}"
+        );
+        assert_eq!(
+            std::fs::read(&cache).unwrap(),
+            fresh.as_os_str().as_encoded_bytes(),
+            "rewritten"
+        );
+    }
+}

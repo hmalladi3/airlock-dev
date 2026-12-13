@@ -39,6 +39,11 @@ When nobody is at the terminal (`--non-interactive`), anything that would prompt
 | `python` | read pyenv and uv Pythons, write the pip and uv caches; pypi.org and files.pythonhosted.org |
 | `go` | write the module and build caches; proxy.golang.org and sum.golang.org |
 
+No preset lets the agent create new ptys. Tools that spawn their own (pexpect, node-pty, `script`,
+some agents' interactive sub-shells) need `[terminal] new_ptys = true` in your user config, which
+also exposes your other terminals to the agent (see *Security limitations*). Project files can't
+set it.
+
 `airlock policy show` prints the resolved policy with each rule's source.
 
 ## Benchmarks
@@ -51,8 +56,8 @@ the method and the reference hardware.
 | airlock's pre-spawn setup, p50 / p95 | 1.22 / 1.50 ms | p50 < 1.5 ms |
 | End-to-end: launching `airlock run -- <agent>` until the agent execs, over launching it directly, p50 | 4.77 ms | published |
 | Whole `airlock run -- /usr/bin/true` session over `/usr/bin/true`, p50 (includes the audit log's durable seal) | 11.7 ms | published |
-| Added latency per proxied request, p99 | to be measured | < 1 ms |
-| Idle rss | to be measured | < 15 MB |
+| Added latency per proxied request, p99 (tunnel / intercept / intercept with credential substitution and scrubbing) | 0.00 / 0.02 / 0.14 ms | < 1 ms |
+| Idle rss of the airlock process | 6.2 MB | < 15 MB |
 
 On Linux 6.8 (an arm64 VM, not reference hardware) setup is 0.89 ms and the end-to-end delta
 1.84 ms.

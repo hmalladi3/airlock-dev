@@ -33,6 +33,7 @@ Terms used throughout:
 - [x] **MAC-BASE-006**: The profile shall allow `file-read-metadata` on all paths.
 - [x] **MAC-BASE-007**: The profile shall allow `file-ioctl` on `/dev/tty`, `/dev/ttys*`, `/dev/ptmx` and `/dev/null`. Unless the resolved policy sets `[terminal] new_ptys = true`, it shall not allow `file-read-data` or `file-write-data` on `/dev/ttys*`, and shall not allow `pseudo-tty`.
 - [x] **MAC-BASE-014**: Where the resolved policy sets `[terminal] new_ptys = true`, the profile shall allow `pseudo-tty`, and `file-read*` and `file-write*` on `/dev/ptmx` and on paths matching `^/dev/ttys[0-9]+$`.
+- [x] **MAC-BASE-016**: The system shall cache the canonical Darwin per-user temp dir in `<state dir>/darwin-user-temp`, and shall use a cached value only if it names a directory, not a symlink, owned by the current uid, under `/private/var/folders`; otherwise it shall resolve it with `confstr` and rewrite the cache.
 - [x] **MAC-BASE-015**: The profile shall allow `file-read*` on exactly `xcrun_db` in the canonical Darwin per-user temp dir, after its `/private/var/folders` deny, and shall allow no write there.
 - [x] **MAC-BASE-008**: The profile shall allow `system-socket`.
 - [x] **MAC-BASE-009**: The profile shall allow `sysctl-read` only for the names and prefixes in the MAC base sysctl list (LLD § Base operations).

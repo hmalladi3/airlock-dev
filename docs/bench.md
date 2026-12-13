@@ -62,9 +62,16 @@ Lima development VMs; these are **not** reference numbers.
 | Pre-spawn setup p50, cold | 146 ms | | |
 | End-to-end delta to the agent's `exec`, p50 / p95 | 4.77 / 5.12 ms | 1.84 / 2.50 ms | 2.87 / 7.56 ms |
 | Whole session over `/usr/bin/true`, p50 | 11.7 ms | | |
+| Added latency per request, p50 / p99: tunnel (bar p99 < 1 ms) | 0.014 / 0.000 ms | 0.050 / 0.037 ms | 0.033 / 0.046 ms |
+| … intercept | 0.016 / 0.020 ms | 0.039 / 0.043 ms | 0.038 / 0.100 ms |
+| … intercept with credential substitution and scrubbing | 0.125 / 0.138 ms | 0.142 / 0.153 ms | 0.144 / 0.227 ms |
+| Idle rss of the airlock process (bar < 15 MB) | 6.2 MB | | |
 
 On Linux 5.15 the largest single step is the sessions-directory `fsync` when the log is created
 (AUD-WR-006), about 0.57 ms on ext4 there; 5.15 is outside the reference (kernel ≥ 6.8). The cold
-figure is dominated by creating the session CA and the trust files, once per machine. Request
-latency, idle rss, workloads and comparisons are filled in by the first full `make bench` run on
-each reference machine.
+figure is dominated by creating the session CA and the trust files, once per machine. Latency is
+the in-process harness `bench/latency.py` describes (10 000 keep-alive requests per mode); a p99
+of 0.000 means the proxied p99 fell within the direct run's noise. The macOS latency and rss rows
+come from a full `make bench` (bench profile, thin LTO), which passed `make bench-check` at full
+bars. Workloads and the Docker/VM comparisons were skipped on this machine (no fixtures, Docker or
+default Lima instance).

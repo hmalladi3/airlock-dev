@@ -65,7 +65,7 @@ pub trait PolicyProvider: Send + Sync {
 airlock's own directories are resolved before any policy is loaded, without trusting the agent-influenced environment:
 
 - **Home** comes from the password database (`getpwuid(getuid())`), never from `$HOME`.
-- **Config dir** is `$XDG_CONFIG_HOME/airlock`, or `<home>/.config/airlock` by default. **State dir** is `$XDG_STATE_HOME/airlock`, or `<home>/.local/state/airlock`. **Cache dir** is `$XDG_CACHE_HOME/airlock`, or `<home>/.cache/airlock`; it holds only the public trust files the agent must read (EGR). These rules apply on both OSes. An `XDG_*` value is honored only if it is absolute.
+- **Config dir** is `$XDG_CONFIG_HOME/airlock`, or `<home>/.config/airlock` by default. **State dir** is `$XDG_STATE_HOME/airlock`, or `<home>/.local/state/airlock`. **Cache dir** is `$XDG_CACHE_HOME/airlock`, or `<home>/.cache/airlock`; it holds only the public trust files the agent must read (EGR). These rules apply on both OSes. An `XDG_*` value is honored only if it is absolute. The resulting paths are normalized lexically (repeated `/`, `.` components, trailing `/`), so a value such as `"$TMPDIR/x"` with macOS's trailing-slash `$TMPDIR` still yields valid policy paths.
 - After resolution, all three dirs are canonicalized. Resolution **fails** if any of them lies inside `{project}`, `{tmp}`, or any path the resolved policy grants for writing.
 - The protected and persistence sets (below) are built from these **resolved** dirs, not from literal `~/.config/airlock`.
 

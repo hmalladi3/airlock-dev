@@ -1202,8 +1202,11 @@ pub fn run(args: RunArgs, env: SessionEnv) -> i32 {
             tmp_dir: tmp_dir.clone(),
             marker: claim.marker().to_path_buf(),
         };
-        let profile =
-            sandbox_macos::profile::generate(&spec, &slot, &sandbox_macos::profile::Host::detect());
+        let profile = sandbox_macos::profile::generate(
+            &spec,
+            &slot,
+            &sandbox_macos::profile::Host::detect_cached(&loc.state_dir),
+        );
         match sandbox_macos::cache::prepare(
             backend,
             &loc.state_dir,

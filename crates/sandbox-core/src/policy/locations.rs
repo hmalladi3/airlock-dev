@@ -57,16 +57,20 @@ impl Locations {
 
     /// Resolve the config, state and cache dirs from `home` and the `XDG_*` variables in `env`
     /// (POL-LOC-002, POL-LOC-003, POL-LOC-007). Never reads `$HOME`.
-    // @spec POL-LOC-002, POL-LOC-003, POL-LOC-007
+    // @spec POL-LOC-002, POL-LOC-003, POL-LOC-007, POL-LOC-008
     pub fn resolve(home: &Path, env: &EnvSnapshot) -> Locations {
+        // Lexical normalization: `components()` drops repeated separators, `.` components and a
+        // trailing separator (macOS's $TMPDIR ends in '/', so "$TMPDIR/x" holds "//").
+        let norm = |p: PathBuf| -> PathBuf { p.components().collect() };
+        let home = norm(home.to_path_buf());
         let pick = |var: &str, default: &str| -> PathBuf {
-            match env.get(var).map(Path::new) {
+            norm(match env.get(var).map(Path::new) {
                 Some(p) if p.is_absolute() => p.join("airlock"),
                 _ => home.join(default).join("airlock"),
-            }
+            })
         };
         Locations {
-            home: home.to_path_buf(),
+            home: home.clone(),
             config_dir: pick("XDG_CONFIG_HOME", ".config"),
             state_dir: pick("XDG_STATE_HOME", ".local/state"),
             cache_dir: pick("XDG_CACHE_HOME", ".cache"),

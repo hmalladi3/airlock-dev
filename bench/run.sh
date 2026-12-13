@@ -54,7 +54,7 @@ main() {
     fi
 
     # Per-request latency against a local TLS fixture: tunnel, intercept, and intercept with
-    # substitution + scrubbing. Not measured until bench/latency.py exists (null in the JSON).
+    # substitution + scrubbing (bench/latency.py).
     lat_tunnel=$(request_latency tunnel)
     lat_intercept=$(request_latency intercept)
     lat_scrub=$(request_latency intercept_scrub)
@@ -109,11 +109,18 @@ JSON
 # hyperfine run times of one command, in seconds, one per line.
 timings() {
     hyperfine --warmup 5 --runs 100 -N --export-json "$work/h.json" -- "$1" >/dev/null 2>&1
-    times "$work/h.json"
+    hf_times "$work/h.json"
 }
 
-times() {
-    python3 -c 'import json,sys; [print(t) for t in json.load(open(sys.argv[1]))["results"][0]["times"]]' "$1"
+# Wall-clock times from a hyperfine export: `times` (hyperfine 1.x) or `measurements` (2.x).
+hf_times() {
+    python3 - "$1" <<'PY'
+import json, sys
+r = json.load(open(sys.argv[1]))["results"][0]
+ts = r.get("times") or [m["time_wall_clock"]["value"] for m in r["measurements"]]
+for t in ts:
+    print(t)
+PY
 }
 
 # Number of session logs so far.
@@ -169,7 +176,7 @@ PY
 
 median_ms() {
     hyperfine --warmup 1 --runs 10 -N --export-json "$work/m.json" -- "$1" >/dev/null 2>&1 || { echo skipped; return; }
-    python3 -c 'import json,sys; print(f"{json.load(open(sys.argv[1]))["results"][0]["median"]*1000:.1f}")' "$work/m.json"
+    hf_times "$work/m.json" | python3 -c 'import statistics,sys; print(f"{statistics.median(float(x) for x in sys.stdin) * 1000:.1f}")'
 }
 
 # "<mode>": {"added_p50_ms": …, "added_p99_ms": …}

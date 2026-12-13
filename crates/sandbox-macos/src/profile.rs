@@ -122,8 +122,7 @@ pub struct Host {
 }
 
 impl Host {
-    /// Detect the current host.
-    pub fn detect() -> Host {
+    fn detect_without_temp() -> Host {
         let homebrew = if cfg!(target_arch = "aarch64") {
             "/opt/homebrew"
         } else {
@@ -138,9 +137,71 @@ impl Host {
             homebrew: homebrew.into(),
             xcode_present: Path::new(XCODE).is_dir(),
             dyld_cache_dirs,
-            user_temp: darwin_user_temp(),
+            user_temp: None,
         }
     }
+    /// Detect the current host, resolving the Darwin user temp dir afresh.
+    pub fn detect() -> Host {
+        Host {
+            user_temp: darwin_user_temp(),
+            ..Host::detect_without_temp()
+        }
+    }
+}
+
+impl Host {
+    /// [`Host::detect`], with the Darwin user temp dir read from `<state dir>/darwin-user-temp`
+    /// when the cached value still holds, since the first `confstr` in a process costs
+    /// 0.6–1.1 ms (MAC-BASE-016).
+    // @spec MAC-BASE-016
+    pub fn detect_cached(state_dir: &Path) -> Host {
+        let cache = state_dir.join("darwin-user-temp");
+        let cached = std::fs::read(&cache)
+            .ok()
+            .map(|b| PathBuf::from(std::ffi::OsString::from_vec(b)))
+            .filter(|p| valid_user_temp(p));
+        let user_temp = cached.or_else(|| {
+            let t = darwin_user_temp()?;
+            let _ = write_cache(&cache, &t);
+            Some(t)
+        });
+        Host {
+            user_temp,
+            ..Host::detect_without_temp()
+        }
+    }
+}
+
+use std::os::unix::ffi::OsStringExt;
+
+/// A cached user temp dir is used only while it is a real directory owned by this uid under
+/// `/private/var/folders`.
+fn valid_user_temp(p: &Path) -> bool {
+    use std::os::unix::fs::MetadataExt;
+    p.starts_with("/private/var/folders")
+        && !p
+            .components()
+            .any(|c| matches!(c, std::path::Component::ParentDir))
+        && std::fs::symlink_metadata(p)
+            .is_ok_and(|m| m.file_type().is_dir() && m.uid() == unsafe { libc::getuid() })
+}
+
+fn write_cache(path: &Path, value: &Path) -> std::io::Result<()> {
+    use std::io::Write;
+    use std::os::unix::ffi::OsStrExt;
+    use std::os::unix::fs::OpenOptionsExt;
+    let tmp = path.with_extension(format!("tmp{}", std::process::id()));
+    let mut f = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .custom_flags(libc::O_NOFOLLOW)
+        .open(&tmp)?;
+    f.write_all(value.as_os_str().as_bytes())?;
+    drop(f);
+    std::fs::rename(&tmp, path).inspect_err(|_| {
+        let _ = std::fs::remove_file(&tmp);
+    })
 }
 
 #[cfg(target_os = "macos")]
