@@ -2,11 +2,10 @@
 
 ## In progress
 
-- **Step 3 next:** EGR LLD revision for h2 bridging, for review before tests
+- **Step 3, HTTP/2 (EGR-TLS-003/006):** decided 2026-12-12: `h2` end to end with the `h2` crate on a per-connection current-thread tokio runtime. EGR LLD revised (*TLS Interception → HTTP/2 inside the session*, Implementation Notes, Decisions), **awaiting review** before EARS
 
 ## Up next
 
-- **Step 3, HTTP/2 on intercepted connections (EGR-TLS-003, EGR-TLS-006):** decided 2026-12-12: bridge h2 rather than narrow the specs. Client side negotiates `h2`, each stream goes through the existing GATE/CRED/scrub pipeline; upstream over HTTP/1.1 or h2. EGR LLD revision first, for review
 - **Step 4, offline compat and bench fixtures:** local git/npm/registry/HTTP fixture servers for the `xtask compat` scenarios that run only live today (git, npm, curl, pip, cargo); `cargo build` and `npm ci` fixtures for `make bench` (`bench/fixtures/crate`, `bench/fixtures/npm`)
 - **Step 5, CI shake-out on GitHub:** push and fix the CI matrix; give `release.yml` a dry-run path (`workflow_dispatch`, builds every target, skips signing, notarization, publish and the tap) so it can be exercised before the Apple and minisign secrets exist. Expect fixes on the first run (cross builds, `.dwp` paths, notarization of a bare Mach-O)
 - **PSL coupling:** `crates/sandbox-core/data/psl-rules.txt` is the rule list of the pinned `psl`; `data/psl-version` records its version and `build.rs` fails the build if `Cargo.lock` links a different one. Bump all three together

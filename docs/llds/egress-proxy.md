@@ -226,7 +226,14 @@ The SNI check on tunnels stops one allowed name from fronting for another at the
 
   A verification failure is answered to the client as `502` (`upstream_tls_invalid`). **No option disables upstream verification.**
 - **HTTP/1.1 inside the session.** Requests are handled one at a time with the strict parser above.
-- **HTTP/2 inside the session.** Each stream is one request through the pipeline. airlock sets `SETTINGS_ENABLE_PUSH = 0` upstream, so there is no server push. Request headers are validated with the HTTP/2 rules: no connection-specific fields, lowercase names, `:authority` consistency.
+- **HTTP/2 inside the session.** When the upstream selects `h2` (so the client gets `h2` too, per ALPN above), airlock speaks HTTP/2 on both sides and bridges stream to stream. Everything else about the session is unchanged; only the framing differs.
+  - **Runtime.** The connection's own thread, after both TLS handshakes, starts a tokio *current-thread* runtime for that connection alone and runs the bridge on it. Nothing async exists before `h2` is negotiated, so session start-up and HTTP/1.1 interception are unaffected. The already-handshaken rustls connections are driven by a small adapter over tokio's `TcpStream` (no `tokio-rustls`).
+  - **One upstream connection per client connection.** Each client stream gets one upstream stream on it. Flow control is end to end: airlock reads a client stream's body only as fast as the upstream stream accepts it, and the reverse for responses, so no body is buffered beyond GATE's prefix and the scrubber's hold-back.
+  - **Per stream, in order:** (1) validate the request head (below); (2) run the pipeline (`ProxyHooks::request`: CRED check → GATE → substitution) on tokio's blocking pool, so a GATE prompt waiting for the developer blocks only that stream; (3) on allow, open the upstream stream and copy the body, applying GATE's body-prefix rule exactly as for HTTP/1.1; (4) send the response head back, and the body and trailers through a per-stream CRED scrubber. Each stream records its own `net.request`, as an HTTP/1.1 request would.
+  - **Request validation** (EGR-TLS-006), before the pipeline: no connection-specific fields (`Connection`, `Keep-Alive`, `Proxy-Connection`, `Transfer-Encoding`, `Upgrade`, and `TE` other than `trailers`); lowercase field names only; `:authority` present, valid by EGR-HTTP-006 and equal to the `CONNECT` host (port optional when it equals the `CONNECT` port), else `421` (`host_mismatch`); `:method` `CONNECT` refused with `405` (no extended CONNECT, so `SETTINGS_ENABLE_CONNECT_PROTOCOL` is never sent and WebSocket clients fall back to HTTP/1.1). A failed check answers that stream only, with the same status and `X-Airlock-Denied` reason as HTTP/1.1; other streams continue.
+  - **Settings.** Upstream: `SETTINGS_ENABLE_PUSH = 0`; any `PUSH_PROMISE` is a connection error. Client side: airlock never pushes, advertises at most 100 concurrent streams, and the same 64 KiB header-list limit as an HTTP/1.1 request head.
+  - **Denials and failures.** A pipeline denial answers its stream (`403`, reason as for HTTP/1.1). An upstream `RST_STREAM` is passed to the client stream; an upstream connection failure fails every open stream with `502` if its response head hasn't been sent, else with `RST_STREAM`.
+  - **Degraded and shutdown** reach HTTP/2 connections the same way as HTTP/1.1: the connection's sockets are registered with the proxy, and shutting them down ends the runtime's I/O and the thread.
 - **Bodies** stream through, except that GATE may require a request-body prefix to be buffered (GATE owns when and how much). Responses stream back through CRED's scrubber.
 - **Upgrades.** WebSocket and other `Upgrade` requests are evaluated by GATE and CRED at the handshake. After a successful upgrade, frames are copied opaquely, except on credential-bound hosts, where CRED inspects frames from the server (CRED).
 - **Certificate-pinning clients** fail on intercepted hosts. This is documented. The remedy is to not bind credentials or inspection rules to that host. Code-and-package hosts are always intercepted, so pinning clients for those hosts aren't supported.
@@ -340,10 +347,11 @@ For every **exact** hostname in `network.allow` (wildcards excluded), EGR append
 ## Implementation Notes
 
 - **Libraries:**
-  - `tokio`: the proxy's I/O runs on a small runtime owned by the `egress` crate. The public API stays synchronous (`Proxy::start`, `set_degraded`, `close_all`), so the CLI and PROC don't depend on async.
+  - No async runtime for the proxy as a whole: one thread per client connection, blocking I/O. The public API is synchronous (`Proxy::start`, `set_degraded`, `close_all`).
+  - `tokio` (features `rt`, `net`, `io-util`, `time`) only as a per-connection current-thread runtime for HTTP/2 (*TLS Interception*). About 430 KB with `h2`.
   - `rustls` with the `ring` provider for both TLS sides.
   - `rcgen` for the CA and leaf certificates.
-  - `h2` for HTTP/2 inside intercepted sessions.
+  - `h2` for HTTP/2 inside intercepted sessions, client and server side (framing, HPACK, flow control).
   - `rustls-platform-verifier` for upstream verification (*TLS Interception*).
 - **Seams.** The proxy takes:
   - a `Lookup` (the platform resolver in production);
@@ -358,6 +366,7 @@ For every **exact** hostname in `network.allow` (wildcards excluded), EGR append
 | Decision | Chosen | Alternatives Considered | Rationale |
 |----------|--------|------------------------|-----------|
 | Client auth | Per-session token in the proxy URL with a `407` challenge, plus published peer port on Linux | Token only; peer port only; unix-socket proxy | Most clients send proxy-URL userinfo, some only after a challenge. Peer-port checks add defense in depth where available. Most clients can't use a unix-socket proxy. |
+| HTTP/2 on intercepted sessions | `h2` end to end, stream to stream, on a per-connection current-thread tokio runtime | HTTP/1.1 only (h2-only clients such as gRPC fail); h2 to the client and HTTP/1.1 upstream (breaks trailers and gRPC); a hand-written HTTP/2 stack | Keeps client and upstream on the same protocol (EGR-TLS-003). The `h2` crate is the fuzzed implementation hyper uses; confining tokio to negotiated h2 connections leaves start-up and the HTTP/1.1 path untouched. |
 | HTTP handling | Strict parse, re-serialize, one request at a time, no cross-client upstream reuse | Forward raw bytes after inspection | Raw forwarding lets framing disagreements smuggle requests past GATE with substituted credentials attached. |
 | macOS listener | Adopt the slot's pre-bound socket | Bind in EGR | No race to rebind the stable slot port. |
 | CA lifetime | Per user, persistent, rotatable | Per session | `trust install` needs a stable root. |
