@@ -480,12 +480,13 @@ fn degraded_session_keeps_running_to_a_seal() {
         },
     );
     let (w, h) = AuditWriter::start(config(&dir), vec![bad], header()).unwrap();
-    h.send(event(
+    // On a slow machine the header's failed write may degrade the session first, and then the
+    // send is refused (AUD-FAIL-003); either way the session must still seal.
+    let _ = h.send(event(
         1,
         EventType::DnsResolve,
         json!({"host": "a.example"}),
-    ))
-    .unwrap();
+    ));
     thread::sleep(Duration::from_millis(100));
     // The writer does not stop or tear anything down; the session seals normally.
     let out = w.seal(end(2));
