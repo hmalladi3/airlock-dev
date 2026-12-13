@@ -27,6 +27,7 @@ mod mac {
     use sandbox_macos::sandbox::MacSandbox;
     use sandbox_macos::slots::{self, Claim};
     use sandbox_macos::track::{MacTracker, slot_marked, start_time_us, verify_for_signal};
+    use sha2::{Digest, Sha256};
 
     fn c(s: impl AsRef<[u8]>) -> CString {
         CString::new(s.as_ref().to_vec()).unwrap()
@@ -52,8 +53,6 @@ mod mac {
     fn exited(st: i32) -> Option<i32> {
         libc::WIFEXITED(st).then(|| libc::WEXITSTATUS(st))
     }
-
-    const HASH: [u8; 32] = [7u8; 32];
 
     /// A sandboxed session: state dir, slot, and a write-granted scratch dir.
     struct Session {
@@ -106,7 +105,6 @@ mod mac {
             let (prep, _w) = cache::prepare(
                 backend,
                 &self.state_dir,
-                &HASH,
                 self.claim.index(),
                 &os_build(),
                 &p.text,
@@ -301,8 +299,7 @@ mod mac {
             },
             &Host::detect(),
         );
-        let (prep, _) =
-            cache::prepare(Backend::System, &dir, &HASH, None, &os_build(), &p.text).unwrap();
+        let (prep, _) = cache::prepare(Backend::System, &dir, None, &os_build(), &p.text).unwrap();
         assert!(matches!(
             prep,
             Prepared::Bytecode {
@@ -321,14 +318,16 @@ mod mac {
         let s = session();
         let text = generate(&s.spec(), &s.slot_values(), &Host::detect()).text;
         let build = os_build();
-        let path = cache::cache_path(&s.state_dir, &HASH, 0, &build);
+        let path = cache::cache_path(&s.state_dir, &text, 0, &build);
         assert_eq!(
             path,
-            s.state_dir
-                .join(format!("sbcache/{}-0-{build}.sb.bin", hex::encode(HASH)))
+            s.state_dir.join(format!(
+                "sbcache/{}-0-{build}.sb.bin",
+                hex::encode(Sha256::digest(&text))
+            ))
         );
         let (p1, _) =
-            cache::prepare(Backend::System, &s.state_dir, &HASH, Some(0), &build, &text).unwrap();
+            cache::prepare(Backend::System, &s.state_dir, Some(0), &build, &text).unwrap();
         assert!(
             matches!(
                 p1,
@@ -341,7 +340,7 @@ mod mac {
         );
         assert!(path.is_file());
         let (p2, _) =
-            cache::prepare(Backend::System, &s.state_dir, &HASH, Some(0), &build, &text).unwrap();
+            cache::prepare(Backend::System, &s.state_dir, Some(0), &build, &text).unwrap();
         assert!(
             matches!(
                 p2,
@@ -358,7 +357,7 @@ mod mac {
         b[n] ^= 0xff;
         std::fs::write(&path, &b).unwrap();
         let (p3, _) =
-            cache::prepare(Backend::System, &s.state_dir, &HASH, Some(0), &build, &text).unwrap();
+            cache::prepare(Backend::System, &s.state_dir, Some(0), &build, &text).unwrap();
         assert!(
             matches!(
                 p3,
@@ -378,9 +377,9 @@ mod mac {
         let spec = s.spec();
         let text = generate(&spec, &s.slot_values(), &Host::detect()).text;
         let build = os_build();
-        let path = cache::cache_path(&s.state_dir, &HASH, 0, &build);
+        let path = cache::cache_path(&s.state_dir, &text, 0, &build);
         let (_p, _) =
-            cache::prepare(Backend::System, &s.state_dir, &HASH, Some(0), &build, &text).unwrap();
+            cache::prepare(Backend::System, &s.state_dir, Some(0), &build, &text).unwrap();
         // Garbage bytecode with a matching hash: passes lookup, fails to apply.
         let garbage = vec![0x5au8; 64];
         std::fs::write(&path, &garbage).unwrap();
@@ -391,7 +390,7 @@ mod mac {
         let sha_path = PathBuf::from(format!("{}.sha256", path.display()));
         std::fs::write(&sha_path, sha).unwrap();
         let (prep, _) =
-            cache::prepare(Backend::System, &s.state_dir, &HASH, Some(0), &build, &text).unwrap();
+            cache::prepare(Backend::System, &s.state_dir, Some(0), &build, &text).unwrap();
         assert!(matches!(
             prep,
             Prepared::Bytecode {
@@ -412,15 +411,9 @@ mod mac {
             }) => {}
             other => panic!("expected an apply failure, got {other:?}"),
         }
-        let fresh = cache::recompile_after_apply_failure(
-            Backend::System,
-            &s.state_dir,
-            &HASH,
-            0,
-            &build,
-            &text,
-        )
-        .unwrap();
+        let fresh =
+            cache::recompile_after_apply_failure(Backend::System, &s.state_dir, 0, &build, &text)
+                .unwrap();
         let mut sb = MacSandbox::new(fresh, Backend::System);
         let sp = spawn(
             &probe_cmd("print hi", &out),
@@ -464,7 +457,6 @@ mod mac {
         let (prep, warnings) = cache::prepare(
             Backend::PublicOnly,
             &s.state_dir,
-            &HASH,
             Some(0),
             &os_build(),
             &text,
@@ -494,7 +486,6 @@ mod mac {
         let r = cache::prepare(
             Backend::Broken,
             &s.state_dir,
-            &HASH,
             Some(0),
             &os_build(),
             "(version 1)(deny default)",
@@ -505,7 +496,6 @@ mod mac {
         let r = cache::prepare(
             Backend::System,
             &s.state_dir,
-            &HASH,
             Some(0),
             &os_build(),
             "(version 1)(not-an-operation",
@@ -600,6 +590,67 @@ mod mac {
         spec.new_ptys = true;
         let (_st, r) = s.run(&spec, "openpty");
         assert_eq!(r[0], "ok", "{r:?}");
+    }
+
+    // @spec MAC-CACHE-001
+    pub fn cache_001_changed_profile_text_is_a_new_entry() {
+        // Same policy, slot and OS build, different generated text (an airlock upgrade or a host
+        // change): the old bytecode must not be applied.
+        let s = session();
+        let build = os_build();
+        let a = generate(&s.spec(), &s.slot_values(), &Host::detect()).text;
+        let b = format!("{a}(allow file-read-data (literal \"/private/etc/hosts\"))\n");
+        cache::prepare(Backend::System, &s.state_dir, Some(0), &build, &a).unwrap();
+        let (p, _) = cache::prepare(Backend::System, &s.state_dir, Some(0), &build, &b).unwrap();
+        assert!(
+            matches!(
+                p,
+                Prepared::Bytecode {
+                    from_cache: false,
+                    ..
+                }
+            ),
+            "a different profile compiles afresh"
+        );
+        assert_ne!(
+            cache::cache_path(&s.state_dir, &a, 0, &build),
+            cache::cache_path(&s.state_dir, &b, 0, &build)
+        );
+    }
+
+    // @spec MAC-BASE-017
+    pub fn base_017_ttyname_on_inherited_terminal() {
+        use std::os::fd::{FromRawFd, OwnedFd};
+        let s = session();
+        let (mut m, mut sl) = (-1, -1);
+        let rc = unsafe {
+            libc::openpty(
+                &mut m,
+                &mut sl,
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+                std::ptr::null_mut(),
+            )
+        };
+        assert_eq!(rc, 0, "openpty");
+        let master = unsafe { OwnedFd::from_raw_fd(m) };
+        let mut sb = s.prepare(&s.spec(), Backend::System);
+        let out = s.out();
+        let opts = SpawnOptions {
+            pty_slave: Some(unsafe { OwnedFd::from_raw_fd(sl) }),
+        };
+        let child = spawn(
+            &probe_cmd("ttyname; ls /dev; read /dev/ttys000", &out),
+            opts,
+            &mut sb,
+        )
+        .expect("spawn");
+        wait(child.pid);
+        drop(master);
+        let r = read_results(&out);
+        assert!(r[0].starts_with("ok /dev/ttys"), "ttyname works: {r:?}");
+        assert_eq!(r[1], "ok", "the /dev listing: {r:?}");
+        assert!(denied(&r[2]), "entries beneath /dev stay closed: {r:?}");
     }
 
     // @spec MAC-BASE-015
@@ -1038,7 +1089,7 @@ mod mac {
         let host = Host::detect();
         let build = os_build();
         let text = generate(&spec, &s.slot_values(), &host).text;
-        cache::prepare(Backend::System, &s.state_dir, &HASH, Some(0), &build, &text).unwrap();
+        cache::prepare(Backend::System, &s.state_dir, Some(0), &build, &text).unwrap();
         let mut prep_t = vec![];
         let mut spawn_sb = vec![];
         let mut spawn_plain = vec![];
@@ -1052,8 +1103,7 @@ mod mac {
             let t0 = Instant::now();
             let text = generate(&spec, &s.slot_values(), &host).text;
             let (p, _) =
-                cache::prepare(Backend::System, &s.state_dir, &HASH, Some(0), &build, &text)
-                    .unwrap();
+                cache::prepare(Backend::System, &s.state_dir, Some(0), &build, &text).unwrap();
             prep_t.push(t0.elapsed());
             let mut sb = MacSandbox::new(p, Backend::System);
             let t1 = Instant::now();
@@ -1099,6 +1149,8 @@ mod mac {
             t!(base_007_other_terminals_cannot_be_opened),
             t!(base_009_sysctl_allowlist_enforced),
             t!(base_014_new_ptys_only_with_switch),
+            t!(base_017_ttyname_on_inherited_terminal),
+            t!(cache_001_changed_profile_text_is_a_new_entry),
             t!(base_015_xcrun_cache_read_only),
             t!(fs_004_slot_tmp_writable_and_tmpdir_set),
             t!(fs_005_esc_003_explicit_denies_win_and_no_hard_links),

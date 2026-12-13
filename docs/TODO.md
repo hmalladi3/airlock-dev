@@ -2,7 +2,7 @@
 
 ## In progress
 
-- **Step 2, small gaps:** macOS `ttyname` under Seatbelt (MAC); global npm prefix / codex install dir reads in the `claude-code` and `codex` presets (CLI); LNX-SELF-002 test (credential never in the supervisor's argv or environment); fast peek-timeout constructor for EGR-MODE-002 tests (one test keeps the real 10 s)
+- **Step 3 next:** EGR LLD revision for h2 bridging, for review before tests
 
 ## Up next
 
@@ -28,6 +28,7 @@
 
 ## Done
 
+- 2026-12-12: Step 2 gaps closed. macOS `ttyname` works under Seatbelt: it lists `/dev`, now allowed on the directory itself only (MAC-BASE-017). Found on the way: the compiled-profile cache was keyed by policy hash, so a new airlock or a host change kept applying old bytecode; it is now keyed by the profile text's SHA-256 (MAC-CACHE-001). `claude-code` and `codex` read npm global installs under nvm, volta, fnm, asdf, mise, bun and `~/.npm-global`, never all of `~/.local` (CLI-PRE-007). LNX-SELF-002 tested against the real binary (`/proc/<pid>/cmdline` and `environ` while the agent runs). EGR-MODE-002's proxy test uses a short peek timeout via `ProxyConfig.peek_timeout` (0.35 s instead of 10 s); a unit test pins the 10 s constant. README named `airlock policy show`, which doesn't exist (`policy explain`)
 - 2026-12-12: Review backlog signed off: every Batch 2–4 implementation-time decision and test correction previously listed under *Waiting on the user* (slot temp dir exemption, `user_cancelled`, atomic GATE-GRD-009 restore, one audit clock, minimal D-Bus Secret Service client, EGR error bodies and corporate-proxy behaviour, `ProxyHooks.ws_scrubber`, no-`gix` GATE readers, leader/follower supervisor, LNX-SIG-001 and MAC-BASE-001 wording, repo-wide `cargo fmt`, REL artefact paths and archive names, gate scenario names)
 - 2026-12-12: REL-INST-002 narrowed to `cargo install --locked --git https://github.com/airlock-sh/airlock airlock`; every crate `publish = false`. Workspace `rust-version` now repeats the pinned toolchain (1.99; the code already needed ≥ 1.88), `time` 0.3.55, RUSTSEC-2026-0009 ignore removed. README positioning rules written into the REL LLD
 - 2026-12-12: `bench/latency.py` (egress `latency` example: real proxy, CA, substitution and scrubber against a local TLS fixture); `make bench` runs end to end and `make bench-check` passes at full bars on the M4 Mac. Found on the way: XDG paths with `//` (macOS `$TMPDIR/x`) made every session abort, now normalized (POL-LOC-008); `run.sh`'s `times` helper was shadowed by the shell builtin; hyperfine 2.0's JSON schema; a 0.3 ms setup regression from a per-session `confstr`, now cached (MAC-BASE-016)

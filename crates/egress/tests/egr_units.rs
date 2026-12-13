@@ -1083,6 +1083,7 @@ fn mode_001_choose() {
 // @spec EGR-MODE-002
 #[test]
 fn mode_002_peek() {
+    assert_eq!(egress::mode::PEEK_TIMEOUT, Duration::from_secs(10));
     let hello = client_hello("api.example.com", &[b"h2", b"http/1.1"]);
     assert_eq!(
         peek(&hello),

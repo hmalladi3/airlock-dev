@@ -92,10 +92,12 @@ pub enum Prepared {
 }
 
 /// The cache entry path for a profile (MAC-CACHE-001).
-pub fn cache_path(state_dir: &Path, policy_hash: &[u8; 32], slot: u32, os_build: &str) -> PathBuf {
+/// Keyed by the profile text's own hash: the text depends on airlock's generator and on host
+/// facts as well as the policy, so nothing else identifies the bytecode it compiles to.
+pub fn cache_path(state_dir: &Path, profile: &str, slot: u32, os_build: &str) -> PathBuf {
     state_dir.join("sbcache").join(format!(
         "{}-{slot}-{os_build}.sb.bin",
-        hex::encode(policy_hash)
+        hex::encode(Sha256::digest(profile.as_bytes()))
     ))
 }
 
@@ -150,7 +152,6 @@ fn store(entry: &Path, bytes: &[u8]) {
 pub fn prepare(
     backend: Backend,
     state_dir: &Path,
-    policy_hash: &[u8; 32],
     slot: Option<u32>,
     os_build: &str,
     profile: &str,
@@ -178,7 +179,7 @@ pub fn prepare(
             vec![],
         ));
     };
-    let entry = cache_path(state_dir, policy_hash, k, os_build);
+    let entry = cache_path(state_dir, profile, k, os_build);
     if let Some(bytes) = lookup(&entry) {
         return Ok((
             Prepared::Bytecode {
@@ -237,12 +238,11 @@ pub fn compile(backend: Backend, profile: &str) -> Result<Vec<u8>, SandboxError>
 pub fn recompile_after_apply_failure(
     backend: Backend,
     state_dir: &Path,
-    policy_hash: &[u8; 32],
     slot: u32,
     os_build: &str,
     profile: &str,
 ) -> Result<Prepared, SandboxError> {
-    let entry = cache_path(state_dir, policy_hash, slot, os_build);
+    let entry = cache_path(state_dir, profile, slot, os_build);
     let _ = std::fs::remove_file(sha_path(&entry));
     let _ = std::fs::remove_file(&entry);
     let bytes = compile(backend, profile)?;

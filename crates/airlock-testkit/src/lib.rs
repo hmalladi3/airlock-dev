@@ -341,6 +341,15 @@ fn run_op(w: &[&str], sock: &mut libc::c_int) -> String {
                 libc::close(m);
                 r
             }
+            // ttyname of stdin: "ok <name>" or "errno N".
+            "ttyname" => {
+                let n = libc::ttyname(0);
+                if n.is_null() {
+                    format!("errno {}", errno())
+                } else {
+                    format!("ok {}", std::ffi::CStr::from_ptr(n).to_string_lossy())
+                }
+            }
             "ls" => match std::fs::read_dir(w[1]) {
                 Ok(mut d) => match d.next() {
                     Some(Err(e)) => format!("errno {}", e.raw_os_error().unwrap_or(0)),

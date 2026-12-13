@@ -36,7 +36,7 @@ Terms used throughout:
 ## Supervisor Self-Protection
 
 - [x] **LNX-SELF-001**: At startup, before reading any credential value, the supervisor shall make itself non-dumpable (`PR_SET_DUMPABLE 0`).
-- [ ] **LNX-SELF-002**: The supervisor shall never place a credential value in its own argv.
+- [x] **LNX-SELF-002**: The supervisor shall never place a credential value in its own argv.
 
 ## seccomp Filter
 

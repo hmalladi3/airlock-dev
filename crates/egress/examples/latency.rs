@@ -360,6 +360,7 @@ fn main() {
             dns: DnsConfig::default(),
             dialer: Arc::new(Dial(fx)),
             peer_ports: None,
+            peek_timeout: egress::mode::PEEK_TIMEOUT,
         },
         Arc::new(Hooks { broker }),
     )

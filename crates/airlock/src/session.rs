@@ -1210,7 +1210,6 @@ pub fn run(args: RunArgs, env: SessionEnv) -> i32 {
         match sandbox_macos::cache::prepare(
             backend,
             &loc.state_dir,
-            &policy.policy_hash,
             claim.index(),
             &sandbox_macos::platform::os_build(),
             &profile.text,
@@ -1320,6 +1319,8 @@ pub fn run(args: RunArgs, env: SessionEnv) -> i32 {
         } else {
             None
         },
+        // @spec EGR-MODE-002
+        peek_timeout: egress::mode::PEEK_TIMEOUT,
     };
     let proxy = match Proxy::start(cfg, hub.clone()) {
         Ok(p) => p,

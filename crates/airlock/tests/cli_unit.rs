@@ -755,6 +755,47 @@ fn preset_lists(name: &str) -> (Vec<String>, Vec<String>, Vec<String>) {
     )
 }
 
+/// Stands for the CLI LLD's Node install trees in the CLI-PRE-001 table (checked in pre_007).
+const NODE_TREES: &str = "<node install trees>";
+const NODE_TREE_LIST: &[&str] = &[
+    "~/.npm-global",
+    "~/.local/lib/node_modules",
+    "~/.nvm/versions/node",
+    "~/.volta/tools",
+    "~/.fnm/node-versions",
+    "~/.local/share/fnm/node-versions",
+    "~/Library/Application Support/fnm/node-versions",
+    "~/.asdf/installs/nodejs",
+    "~/.local/share/mise/installs/node",
+    "~/.bun/bin",
+    "~/.bun/install/global",
+];
+
+// @spec CLI-PRE-007
+#[test]
+fn pre_007_agent_presets_read_node_install_trees() {
+    for p in ["claude-code", "codex"] {
+        let (read, write, _) = preset_lists(p);
+        for t in NODE_TREE_LIST {
+            assert!(read.iter().any(|r| r == t), "{p} reads {t}");
+            assert!(!write.iter().any(|w| w == t), "{p} must not write {t}");
+        }
+        for broad in [
+            "~/.local",
+            "~/.nvm",
+            "~/.volta",
+            "~/.bun",
+            "~",
+            "~/.local/share",
+        ] {
+            assert!(
+                !read.iter().any(|r| r == broad),
+                "{p} must not read all of {broad}"
+            );
+        }
+    }
+}
+
 // @spec CLI-PRE-001
 #[test]
 fn pre_001_presets() {
@@ -764,8 +805,7 @@ fn pre_001_presets() {
         "~/.cache/go-build"
     };
     // cursor-agent waits for its gated check (TODO: cursor-agent files and hosts, REL-COMPAT-004).
-    // The npm global prefix (claude-code) and codex install dir reads have no fixed path yet
-    // (TODO: preset paths left out).
+    // The Node install trees of claude-code and codex are checked in pre_007.
     type Row<'a> = (&'a str, &'a [&'a str], &'a [&'a str], &'a [&'a str]);
     let table: &[Row] = &[
         (
@@ -774,6 +814,7 @@ fn pre_001_presets() {
                 "~/.claude.json",
                 "~/.local/share/claude",
                 "~/.local/bin/claude",
+                NODE_TREES,
             ],
             &["~/.claude"],
             &[
@@ -785,7 +826,7 @@ fn pre_001_presets() {
         ),
         (
             "codex",
-            &[],
+            &[NODE_TREES],
             &["~/.codex"],
             &["api.openai.com", "chatgpt.com", "auth.openai.com"],
         ),
@@ -826,7 +867,17 @@ fn pre_001_presets() {
     ];
     for (name, r, w, n) in table {
         let (gr, gw, gn) = preset_lists(name);
-        assert_eq!(gr, *r, "{name} read");
+        let r: Vec<&str> = r
+            .iter()
+            .flat_map(|e| {
+                if *e == NODE_TREES {
+                    NODE_TREE_LIST.to_vec()
+                } else {
+                    vec![*e]
+                }
+            })
+            .collect();
+        assert_eq!(gr, r, "{name} read");
         assert_eq!(gw, *w, "{name} write");
         assert_eq!(gn, *n, "{name} network");
     }

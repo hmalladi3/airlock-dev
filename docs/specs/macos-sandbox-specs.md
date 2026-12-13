@@ -17,7 +17,7 @@ Terms used throughout:
 - [x] **MAC-SLOT-003**: At session start, the system shall empty the slot's temp dir `<state dir>/slots/<k>/tmp` without following symlinks, and set `TMPDIR` in the agent's environment to it.
 - [x] **MAC-SLOT-004**: If no slot can be claimed, then the system shall use an ephemeral proxy port, a per-session temp dir and an uncached profile compile, and shall record a `sandbox.applied` warning.
 - [x] **MAC-SLOT-005**: The profile shall contain no value that varies between sessions that use the same slot and the same resolved policy.
-- [x] **MAC-CACHE-001**: The system shall look up compiled profile bytecode at `<state dir>/sbcache/<policy_hash>-<slot>-<os_build>.sb.bin`, and verify it against its stored SHA-256 before use.
+- [x] **MAC-CACHE-001**: The system shall look up compiled profile bytecode at `<state dir>/sbcache/<profile_sha256>-<slot>-<os_build>.sb.bin`, where `profile_sha256` is the SHA-256 of the generated profile text, and verify the bytecode against its stored SHA-256 before use.
 - [x] **MAC-CACHE-002**: If no valid cached bytecode exists, or applying cached bytecode fails, then the system shall compile the profile, store the bytecode and its SHA-256 in the cache, and use the new bytecode.
 - [x] **MAC-CACHE-003**: The system shall compile the profile in the supervisor before `fork`. The pre-exec child shall only apply ready bytecode with `sandbox_apply`.
 - [x] **MAC-CACHE-004**: If `sandbox_compile_string` or `sandbox_apply` cannot be resolved at runtime, then the system shall apply the profile text with `sandbox_init` in the child, and record a `sandbox.applied` warning.
@@ -35,6 +35,7 @@ Terms used throughout:
 - [x] **MAC-BASE-014**: Where the resolved policy sets `[terminal] new_ptys = true`, the profile shall allow `pseudo-tty`, and `file-read*` and `file-write*` on `/dev/ptmx` and on paths matching `^/dev/ttys[0-9]+$`.
 - [x] **MAC-BASE-016**: The system shall cache the canonical Darwin per-user temp dir in `<state dir>/darwin-user-temp`, and shall use a cached value only if it names a directory, not a symlink, owned by the current uid, under `/private/var/folders`; otherwise it shall resolve it with `confstr` and rewrite the cache.
 - [x] **MAC-BASE-015**: The profile shall allow `file-read*` on exactly `xcrun_db` in the canonical Darwin per-user temp dir, after its `/private/var/folders` deny, and shall allow no write there.
+- [x] **MAC-BASE-017**: The profile shall allow `file-read-data` on exactly the `/dev` directory (a `literal`, not a `subpath`), so `ttyname` can list device names; it shall grant nothing on the entries beneath it.
 - [x] **MAC-BASE-008**: The profile shall allow `system-socket`.
 - [x] **MAC-BASE-009**: The profile shall allow `sysctl-read` only for the names and prefixes in the MAC base sysctl list (LLD § Base operations).
 - [x] **MAC-BASE-010**: The profile shall allow `user-preference-read` and explicitly deny `user-preference-write`.

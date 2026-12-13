@@ -219,9 +219,15 @@ Two kinds of always-on content live outside this layer, with the segment that en
 
 | Preset | Filesystem | Network |
 |---|---|---|
-| `claude-code` | write `~/.claude` (Claude Code's whole config dir, `.claude.json` included, via `CLAUDE_CONFIG_DIR`); read `~/.claude.json`; read `~/.local/share/claude`, `~/.local/bin/claude`, the npm global prefix | `api.anthropic.com`, `statsig.anthropic.com`, `console.anthropic.com`, `claude.ai` |
-| `codex` | write `~/.codex`; read the codex install dir | `api.openai.com`, `chatgpt.com`, `auth.openai.com` |
+| `claude-code` | write `~/.claude` (Claude Code's whole config dir, `.claude.json` included, via `CLAUDE_CONFIG_DIR`); read `~/.claude.json`; read `~/.local/share/claude`, `~/.local/bin/claude`, the Node install trees below | `api.anthropic.com`, `statsig.anthropic.com`, `console.anthropic.com`, `claude.ai` |
+| `codex` | write `~/.codex`; read the Node install trees below | `api.openai.com`, `chatgpt.com`, `auth.openai.com` |
 | `cursor-agent` | write `~/.cursor`, read `~/.local/share/cursor-agent` | `api2.cursor.sh`, `api3.cursor.sh`, `repo42.cursor.sh` |
+
+**Node install trees (`claude-code`, `codex`).** Both agents ship as npm packages, and a global install under a per-user Node manager puts the package, its bin link and the `node` interpreter beneath home, where nothing else grants read (Homebrew and `/usr/local` are platform base reads already). Without a read grant the agent can't even be executed. Both presets therefore grant read, never write, on these trees; any that don't exist are inert (POL-PATH-007):
+
+`~/.npm-global` (npm's documented user prefix), `~/.local/lib/node_modules` (prefix `~/.local`), `~/.nvm/versions/node`, `~/.volta/tools`, `~/.fnm/node-versions`, `~/.local/share/fnm/node-versions`, `~/Library/Application Support/fnm/node-versions`, `~/.asdf/installs/nodejs`, `~/.local/share/mise/installs/node`, `~/.bun/bin`, `~/.bun/install/global`.
+
+They are install trees, not config or state: no credentials live there. Wider grants (all of `~/.local`, all of `~/.nvm`) are refused: `~/.local` holds airlock's own state dir and other tools' secrets under `~/.local/share`, and `~/.nvm` holds the developer's shell hooks. An agent installed anywhere else needs a `[filesystem] read` entry in the user or project config.
 
 Agent presets never include credentials (POL-FILE-007), and never include telemetry endpoints that aren't needed to work (e.g. error-reporting hosts). An agent that fails without its telemetry host gets it added after REL verification, with a note.
 

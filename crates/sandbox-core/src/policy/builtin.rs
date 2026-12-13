@@ -22,9 +22,18 @@ pub const PRESET_NAMES: &[&str] = &[
     "go",
 ];
 
+// The Node install trees (CLI LLD, CLI-PRE-007) are spelled out in both agent presets: npm
+// global installs under a per-user Node manager live there, interpreter included.
+// @spec CLI-PRE-007
 const CLAUDE_CODE: &str = r#"
 [filesystem]
-read = ["~/.claude.json", "~/.local/share/claude", "~/.local/bin/claude"]
+read = [
+    "~/.claude.json", "~/.local/share/claude", "~/.local/bin/claude",
+    "~/.npm-global", "~/.local/lib/node_modules", "~/.nvm/versions/node", "~/.volta/tools",
+    "~/.fnm/node-versions", "~/.local/share/fnm/node-versions",
+    "~/Library/Application Support/fnm/node-versions", "~/.asdf/installs/nodejs",
+    "~/.local/share/mise/installs/node", "~/.bun/bin", "~/.bun/install/global",
+]
 write = ["~/.claude"]
 [network]
 allow = ["api.anthropic.com", "statsig.anthropic.com", "console.anthropic.com", "claude.ai"]
@@ -32,6 +41,12 @@ allow = ["api.anthropic.com", "statsig.anthropic.com", "console.anthropic.com", 
 
 const CODEX: &str = r#"
 [filesystem]
+read = [
+    "~/.npm-global", "~/.local/lib/node_modules", "~/.nvm/versions/node", "~/.volta/tools",
+    "~/.fnm/node-versions", "~/.local/share/fnm/node-versions",
+    "~/Library/Application Support/fnm/node-versions", "~/.asdf/installs/nodejs",
+    "~/.local/share/mise/installs/node", "~/.bun/bin", "~/.bun/install/global",
+]
 write = ["~/.codex"]
 [network]
 allow = ["api.openai.com", "chatgpt.com", "auth.openai.com"]

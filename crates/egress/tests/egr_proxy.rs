@@ -295,6 +295,7 @@ struct Opts {
     peer_ports: Option<Arc<dyn PeerPorts>>,
     listen: Listen,
     trust_upstream: bool,
+    peek_timeout: Duration,
 }
 
 impl Default for Opts {
@@ -319,6 +320,7 @@ impl Default for Opts {
             peer_ports: None,
             listen: Listen::Loopback,
             trust_upstream: true,
+            peek_timeout: egress::mode::PEEK_TIMEOUT,
         }
     }
 }
@@ -370,6 +372,7 @@ fn start_unlocked(o: Opts) -> Env {
             dns: DnsConfig::default(),
             dialer: dial.clone(),
             peer_ports: o.peer_ports,
+            peek_timeout: o.peek_timeout,
         },
         hooks.clone(),
     )
@@ -992,14 +995,22 @@ fn up_006_ntlm_proxy() {
 // @spec EGR-MODE-002
 #[test]
 fn mode_002_peek_timeout() {
-    let e = start(Opts::default());
+    // The session's 10 s value is checked in egr_units; here a short one keeps the suite fast.
+    let e = start(Opts {
+        peek_timeout: Duration::from_millis(300),
+        ..Opts::default()
+    });
     let (st, mut c) = e.connect("tunnel.example.com:443");
     assert_eq!(st, 200);
-    c.set_read_timeout(Some(Duration::from_secs(12))).unwrap();
+    c.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
     let t0 = Instant::now();
     let mut b = [0u8; 1];
     assert!(matches!(c.read(&mut b), Ok(0) | Err(_)));
-    assert!(t0.elapsed() >= Duration::from_secs(9), "{:?}", t0.elapsed());
+    let took = t0.elapsed();
+    assert!(
+        took >= Duration::from_millis(280) && took < Duration::from_secs(4),
+        "{took:?}"
+    );
     assert!(e.hooks.has_reason("tls_peek_timeout"));
 }
 
@@ -1226,6 +1237,7 @@ fn perf_001_startup_share() {
                     dns: DnsConfig::default(),
                     dialer: Arc::new(Dial::default()),
                     peer_ports: None,
+                    peek_timeout: egress::mode::PEEK_TIMEOUT,
                 },
                 Arc::new(Hooks::default()),
             )

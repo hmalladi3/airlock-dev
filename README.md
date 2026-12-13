@@ -33,7 +33,7 @@ When nobody is at the terminal (`--non-interactive`), anything that would prompt
 
 | Preset | Grants |
 |---|---|
-| `claude-code`, `codex`, `cursor-agent` | the agent's own config and state dirs, its API hosts, and its credential binding |
+| `claude-code`, `codex`, `cursor-agent` | the agent's own config and state dirs, its API hosts, and its credential binding; `claude-code` and `codex` also read npm global installs under nvm, volta, fnm, asdf, mise, bun or `~/.npm-global` |
 | `rust` | read `~/.rustup`, write the cargo registry and git caches; crates.io and static.rust-lang.org |
 | `node` | read nvm/volta/fnm installs, write the npm, yarn and pnpm caches; the npm and yarn registries |
 | `python` | read pyenv and uv Pythons, write the pip and uv caches; pypi.org and files.pythonhosted.org |
@@ -44,7 +44,7 @@ some agents' interactive sub-shells) need `[terminal] new_ptys = true` in your u
 also exposes your other terminals to the agent (see *Security limitations*). Project files can't
 set it.
 
-`airlock policy show` prints the resolved policy with each rule's source.
+`airlock policy explain` prints the resolved policy with each rule's source.
 
 ## Benchmarks
 

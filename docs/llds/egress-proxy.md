@@ -348,6 +348,7 @@ For every **exact** hostname in `network.allow` (wildcards excluded), EGR append
 - **Seams.** The proxy takes:
   - a `Lookup` (the platform resolver in production);
   - a `Dialer` (direct TCP in production);
+  - the `CONNECT` peek timeout (`mode::PEEK_TIMEOUT`, 10 s, in production; tests use a short one, and a unit test pins the constant);
   - a `ProxyHooks` implementation through which it reaches GATE, CRED and AUD. The CLI implements `ProxyHooks::request` with `gate::pipeline::evaluate` (CRED check → GATE → substitution).
 
   Tests use fakes to map documentation addresses to local servers, so no test ever needs a real loopback destination to pass the address checks.

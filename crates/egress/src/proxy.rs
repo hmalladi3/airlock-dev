@@ -10,7 +10,7 @@ use std::net::{IpAddr, Shutdown, SocketAddr, TcpListener, TcpStream};
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
-use std::time::{Instant, SystemTime};
+use std::time::{Duration, Instant, SystemTime};
 
 use rustls::pki_types::{CertificateDer, PrivateKeyDer, ServerName};
 use sandbox_core::audit::{Event, events, time};
@@ -27,7 +27,7 @@ use crate::connect::{ATTEMPT_DELAY, CONNECT_TIMEOUT, staggered};
 use crate::dns::{DnsConfig, DnsError, Lookup, Resolver};
 use crate::host::{Host, allowed_by, normalize};
 use crate::http1::{self, ChunkDecoder, ChunkEvent, Framing, Head, Malformed, ResponseHead};
-use crate::mode::{self, Mode, PEEK_TIMEOUT, Peek};
+use crate::mode::{self, Mode, Peek};
 use crate::upstream::{ConnectOutcome, ProxyUrl, Upstream};
 
 pub enum Listen {
@@ -90,6 +90,9 @@ pub struct ProxyConfig {
     pub dialer: Arc<dyn Dialer>,
     /// Linux: the connect supervisor's published ports.
     pub peer_ports: Option<Arc<dyn PeerPorts>>,
+    /// How long to wait for a `CONNECT` client's first bytes: [`mode::PEEK_TIMEOUT`] (10 s,
+    /// EGR-MODE-002) in sessions; tests shorten it.
+    pub peek_timeout: Duration,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -106,6 +109,7 @@ struct Entry {
 
 struct Shared {
     token: ProxyToken,
+    peek_timeout: Duration,
     allow: Vec<DomainPattern>,
     credential_hosts: Vec<DomainPattern>,
     inspection_hosts: Vec<DomainPattern>,
@@ -1022,6 +1026,7 @@ impl Proxy {
         }
         let sh = Arc::new(Shared {
             token: cfg.token,
+            peek_timeout: cfg.peek_timeout,
             allow: cfg.allow,
             credential_hosts: cfg.credential_hosts,
             inspection_hosts: cfg.inspection_hosts,
@@ -1387,7 +1392,7 @@ fn connect(
         return;
     }
     // Peek at the client's first bytes (EGR-MODE-002).
-    let deadline = Instant::now() + PEEK_TIMEOUT;
+    let deadline = Instant::now() + sh.peek_timeout;
     let mut tmp = [0u8; 16384];
     let mut pk = mode::peek(&peeked);
     while pk == Peek::Incomplete {
@@ -1534,7 +1539,7 @@ fn intercept(
             s: c,
         },
     );
-    let _ = t.sock.s.set_read_timeout(Some(PEEK_TIMEOUT));
+    let _ = t.sock.s.set_read_timeout(Some(sh.peek_timeout));
     while t.conn.is_handshaking() {
         if let Err(e) = t.conn.complete_io(&mut t.sock) {
             let reason = if untrusted_alert(&e) {
