@@ -1149,7 +1149,8 @@ mod lnx {
             &mut NoHooks,
             ShutdownConfig {
                 grace: Duration::from_millis(200),
-                max_rounds: 50,
+                // A killed process may take a while to finish exiting in a slow VM.
+                max_rounds: 50 * super::relax(),
                 poll: Duration::from_millis(10),
             },
         );
