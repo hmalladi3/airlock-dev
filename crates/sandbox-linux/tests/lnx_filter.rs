@@ -33,7 +33,7 @@ fn eval(prog: &[SockFilter], arch: u32, nr: u32, args: [u64; 6]) -> u32 {
             0x20 => {
                 // ld [k]
                 let o = k as usize;
-                assert!(o % 4 == 0 && o + 4 <= 64, "bad load offset {o}");
+                assert!(o.is_multiple_of(4) && o + 4 <= 64, "bad load offset {o}");
                 a = u32::from_le_bytes(data[o..o + 4].try_into().unwrap());
             }
             0x00 => a = k,               // ld #k

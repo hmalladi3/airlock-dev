@@ -143,7 +143,7 @@ struct W {
 
 impl W {
     fn pad(&mut self, n: usize) {
-        while self.b.len() % n != 0 {
+        while !self.b.len().is_multiple_of(n) {
             self.b.push(0);
         }
     }

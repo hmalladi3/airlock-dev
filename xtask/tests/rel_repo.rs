@@ -332,45 +332,31 @@ fn inst_001_homebrew() {
 fn inst_002_cargo_install() {
     let t: toml::Table = read("crates/airlock/Cargo.toml").parse().unwrap();
     assert_eq!(t["bin"][0]["name"].as_str(), Some("airlock"));
+    // Nothing goes to crates.io in v1: every workspace member is publish = false.
+    let ws: toml::Table = read("Cargo.toml").parse().unwrap();
+    for m in ws["workspace"]["members"].as_array().unwrap() {
+        let m = m.as_str().unwrap();
+        let c: toml::Table = read(&format!("{m}/Cargo.toml")).parse().unwrap();
+        assert_eq!(
+            c["package"].get("publish").and_then(|p| p.as_bool()),
+            Some(false),
+            "{m} must be publish = false"
+        );
+    }
+    let cmd = "cargo install --locked --git https://github.com/airlock-sh/airlock airlock";
+    assert!(read("docs/llds/release.md").contains(cmd));
     assert!(
-        t["package"].get("publish").is_none(),
-        "the airlock crate is publishable"
+        read("README.md").contains(cmd),
+        "README documents the source install"
     );
-    // Every workspace crate airlock depends on must be publishable with a version.
-    for (name, dep) in deps(&t) {
-        if let Some(path) = dep.get("path").and_then(|p| p.as_str()) {
-            assert!(
-                dep.get("version").is_some(),
-                "{name} needs a version for crates.io"
-            );
-            let d: toml::Table = std::fs::read_to_string(
-                repo().join("crates/airlock").join(path).join("Cargo.toml"),
-            )
-            .unwrap()
-            .parse()
-            .unwrap();
-            assert!(
-                d["package"].get("publish").is_none(),
-                "{name} is publish = false"
-            );
-        }
-    }
-}
-
-fn deps(t: &toml::Table) -> Vec<(String, toml::Value)> {
-    let mut out: Vec<(String, toml::Value)> = t
-        .get("dependencies")
-        .and_then(|d| d.as_table())
-        .map(|d| d.iter().map(|(k, v)| (k.clone(), v.clone())).collect())
-        .unwrap_or_default();
-    if let Some(targets) = t.get("target").and_then(|t| t.as_table()) {
-        for (_, tt) in targets {
-            if let Some(d) = tt.get("dependencies").and_then(|d| d.as_table()) {
-                out.extend(d.iter().map(|(k, v)| (k.clone(), v.clone())));
-            }
-        }
-    }
-    out
+    // The declared MSRV is the pinned toolchain (REL LLD, Build Targets).
+    let tc: toml::Table = read("rust-toolchain.toml").parse().unwrap();
+    let pinned = tc["toolchain"]["channel"].as_str().unwrap();
+    let rv = ws["workspace"]["package"]["rust-version"].as_str().unwrap();
+    assert!(
+        pinned.starts_with(rv),
+        "rust-version {rv} vs toolchain {pinned}"
+    );
 }
 
 // ---------------------------------------------------------------------------------------- CI

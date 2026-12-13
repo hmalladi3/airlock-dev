@@ -30,7 +30,7 @@ Guiding principles:
 
 - **Release profile:** `opt-level=3`, `lto="fat"`, `codegen-units=1`. Panics **unwind** (no `panic="abort"`), because the unwind guard restores the terminal (PROC-PTY-006). Symbols are stripped into separate debug files attached to the release.
 - **Reproducibility:** `SOURCE_DATE_EPOCH` from the tag's commit time, `--remap-path-prefix`, locked dependencies (`--locked`). Builds are reproducible on the same toolchain image. Byte-identical cross-host reproducibility is a v0.2 goal.
-- **MSRV:** the stable toolchain pinned in `rust-toolchain.toml` at release time. No MSRV promise for `cargo install` beyond "latest stable".
+- **MSRV:** the stable toolchain pinned in `rust-toolchain.toml` at release time, which the workspace `rust-version` repeats so an older cargo fails with a clear message. No MSRV promise for `cargo install` beyond "latest stable".
 - **Binary size budget:** ≤ 12 MB per platform (universal2 ≤ 24 MB), tracked in CI.
 
 ## Dependency and License Hygiene
@@ -56,7 +56,7 @@ Guiding principles:
 ## Installers
 
 1. **Homebrew:** a tap at `airlock-sh/homebrew-tap` with a formula that installs the signed release binary (not a source build) and the license files. `brew install airlock-sh/tap/airlock`. Submission to homebrew-core after v0.1 traction.
-2. **cargo:** `cargo install airlock --locked` builds from source. macOS needs the Xcode Command Line Tools for `libsandbox`. Unsigned by construction, which `version` and the README say.
+2. **cargo:** `cargo install --locked --git https://github.com/airlock-sh/airlock airlock` builds from source. Nothing is published to crates.io in v1: publishing would mean five crates (the four libraries plus `airlock`), names that may be taken, and a release step coupled to all of them, for an install path that is unsigned anyway. Every crate is `publish = false`. macOS needs the Xcode Command Line Tools for `libsandbox`. Unsigned by construction, which `version` and the README say.
 3. **`curl -fsSL https://airlock-sh.github.io/airlock/install.sh | sh`:**
    - The script body is wrapped in a function called on the last line, so a truncated download runs nothing.
    - It detects OS and architecture, downloads the archive, `SHA256SUMS` and `SHA256SUMS.minisig` from the GitHub release over HTTPS.
@@ -131,6 +131,11 @@ Runs on the developer's machine; prints a Markdown table and writes `bench/resul
   5. the benchmark table from `make bench` with the reference hardware;
   6. how it works (one diagram), the threat model and its limits (the documented gaps: macOS LAN exposure, `KERN_PROCARGS2`, guard window, Keychain-only clients);
   7. install alternatives and verification; enterprise extension seams; license.
+- **README positioning:**
+  - Performance claims quote measured numbers only: pre-spawn setup against its < 1.5 ms bar, the end-to-end delta to the agent's `exec`, per-request latency, idle rss, and the macOS Seatbelt costs measured in development (profile compile 3.7–5.6 ms on a cache miss, cached apply 14–23 µs).
+  - Stack auto-detection belongs to `airlock init` alone; `airlock run` detects only the agent command (POL-PROV-005).
+  - Enterprise extensibility is claimed only as the `PolicyProvider`/`AuditSink` traits; no control-plane features are implied.
+  - No comparison numbers about other sandboxing tools (for example nono) unless they are measured and verified at release time with the same harness.
 
 ## Versioning
 

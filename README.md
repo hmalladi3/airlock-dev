@@ -139,6 +139,15 @@ Verify by hand with `minisign -Vm SHA256SUMS -P RWRm7hZ0Cng7gTMK+eMSLj7Tzv0oV6Ss
 Developer ID and notarized. Linux needs kernel 5.13 or newer (Landlock); `airlock doctor` reports
 what your system supports.
 
+### From source
+
+```sh
+cargo install --locked --git https://github.com/airlock-sh/airlock airlock
+```
+
+Needs the Rust toolchain pinned in `rust-toolchain.toml` (macOS also needs the Xcode Command Line
+Tools). Source builds are unsigned; the release binaries above are the signed ones.
+
 ## Extending
 
 airlock reads policy and writes audit through two traits in `sandbox-core`: `PolicyProvider`

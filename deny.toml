@@ -15,12 +15,7 @@ targets = [
 [advisories]
 version = 2
 yanked = "deny"
-ignore = [
-    # time < 0.3.47: stack exhaustion parsing RFC 2822 input. airlock uses `time` only for X.509
-    # validity dates (rcgen, x509-parser) and never parses RFC 2822; the fixed release needs a
-    # newer Rust than the workspace MSRV (1.85). Remove when the MSRV moves.
-    { id = "RUSTSEC-2026-0009", reason = "RFC 2822 parsing is never used; fix needs MSRV > 1.85" },
-]
+ignore = []
 
 [licenses]
 version = 2
