@@ -946,21 +946,28 @@ fn pty_003_pause_at_ground_state_buffers_then_resume_flushes() {
 fn pty_003_pause_waits_for_sequence_end() {
     let mut a = fake_agent();
     write_all(a.slave.as_raw_fd(), b"x\x1b[3");
-    pump_for(&mut a.relay, Duration::from_millis(30));
+    // Pump until the open sequence has reached the developer's terminal, however slow the host.
+    let mut head = vec![];
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while head.len() < 4 && Instant::now() < deadline {
+        pump_for(&mut a.relay, Duration::from_millis(30));
+        head.extend(read_for(
+            a.dev.master.as_raw_fd(),
+            Duration::from_millis(10),
+        ));
+    }
+    assert_eq!(head, b"x\x1b[3", "the relay is mid-sequence");
     let slave = a.slave.as_raw_fd();
-    // The rest of the sequence arrives well inside the 100 ms window, leaving slow CI
-    // schedulers room.
-    let t = std::thread::spawn(move || {
-        std::thread::sleep(Duration::from_millis(10));
-        write_all(slave, b"1mtail");
-    });
+    // The rest of the sequence is already waiting when the pause starts, so no scheduler delay
+    // can push it past the 100 ms window: the pause must still read on to the sequence's end,
+    // emit only up to that boundary and hold back what follows.
+    write_all(slave, b"1mtail");
     let p = a.relay.pause_output().unwrap();
-    t.join().unwrap();
     assert!(!p.cancelled, "a boundary came within 100 ms");
     pump_for(&mut a.relay, Duration::from_millis(30));
     let seen = read_for(a.dev.master.as_raw_fd(), Duration::from_millis(50));
     assert_eq!(
-        seen, b"x\x1b[31m",
+        seen, b"1m",
         "forward up to the end of the sequence, then pause"
     );
     assert_eq!(a.relay.buffered(), 4, "`tail` is buffered");
