@@ -54,7 +54,8 @@ jobs:
           sudo udevadm control --reload-rules && sudo udevadm trigger --name-match=kvm
       - name: cargo test --workspace (kernel ${{ matrix.kernel }})
         run: |
-          append=""
+          # Some mainline builds compile Landlock in but leave it out of the default LSM list.
+          append="lsm=landlock,lockdown,yama,integrity,apparmor"
           case "${{ matrix.kernel }}" in
             # Landlock left out of the LSM list: the fail-closed refusal path.
             no-landlock) kver=6.8; append="lsm=lockdown,capability,yama,apparmor" ;;
@@ -62,11 +63,13 @@ jobs:
             *) kver="${{ matrix.kernel }}" ;;
           esac
           echo "kernel v$kver ${append:+($append)}"
+          # Nested virtualization: start-up budgets relaxed 10x (these legs are for Landlock
+          # coverage; the hosted-runner jobs keep 3x).
           # The guest shares the host's filesystem read-only: the target dir and cargo's home
           # (its package-cache lock) are writable; tests run as the runner user, not root.
           vng --run "v$kver" ${append:+--append "$append"} --memory 4G --cpus 2 \
             --user "$(id -un)" --rwdir "$PWD" --rwdir "$HOME/.cargo" -- \
-            "cd $PWD && export HOME=$HOME RUSTUP_HOME=$HOME/.rustup CARGO_HOME=$HOME/.cargo PATH=$HOME/.cargo/bin:\$PATH AIRLOCK_PERF_RELAX=3 && cargo test --workspace --locked --offline"
+            "cd $PWD && export HOME=$HOME RUSTUP_HOME=$HOME/.rustup CARGO_HOME=$HOME/.cargo PATH=$HOME/.cargo/bin:\$PATH AIRLOCK_PERF_RELAX=10 && cargo test --workspace --locked --offline"
 
   macos:
     strategy:
