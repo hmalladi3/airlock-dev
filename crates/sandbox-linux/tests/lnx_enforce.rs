@@ -359,7 +359,7 @@ mod lnx {
         let (_st, r) = s.run(
             &s.spec(),
             &format!(
-                "read /usr/bin/env; read /etc/passwd; read /etc/resolv.conf; read /etc/shadow; read /etc/hostname; write /dev/null; read /dev/urandom; read /sys/devices/system/cpu/online; create {}/x; ls /etc; read /etc/debian_version",
+                "read /usr/bin/env; read /etc/passwd; read /etc/resolv.conf; read /etc/shadow; read /etc/hostname; write /dev/null; read /dev/urandom; read /sys/devices/system/cpu/online; create {}/x; ls /etc; read /etc/debian_version; read /etc/gitconfig",
                 s.tmp.display()
             ),
         );
@@ -373,6 +373,10 @@ mod lnx {
         // OS identification files, which pip's `distro` opens (Debian-family test hosts).
         if std::path::Path::new("/etc/debian_version").exists() {
             assert_eq!(r[10], "ok", "{r:?}");
+        }
+        // git's system config, where the host has one (GitHub's runners do).
+        if std::path::Path::new("/etc/gitconfig").exists() {
+            assert_eq!(r[11], "ok", "{r:?}");
         }
     }
 

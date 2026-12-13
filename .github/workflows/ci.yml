@@ -46,21 +46,31 @@ jobs:
       - uses: actions/checkout@v4
       - run: sudo apt-get update && sudo apt-get install -y qemu-system-x86 busybox-static python3-pip && pip install virtme-ng
       - run: cargo test --workspace --no-run --locked
+      - name: Allow the runner user to use KVM
+        run: |
+          echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm.rules
+          sudo udevadm control --reload-rules && sudo udevadm trigger --name-match=kvm
       - name: cargo test --workspace (kernel ${{ matrix.kernel }})
         run: |
+          append=""
           case "${{ matrix.kernel }}" in
-            no-landlock) kver=6.8; extra="--kconfig-disable SECURITY_LANDLOCK" ;;
-            stable) kver=stable; extra="" ;;
-            *) kver="${{ matrix.kernel }}"; extra="" ;;
+            # Landlock left out of the LSM list: the fail-closed refusal path.
+            no-landlock) kver=6.8; append="lsm=lockdown,capability,yama,apparmor" ;;
+            stable) kver=$(curl -fsSL https://www.kernel.org/releases.json | python3 -c 'import json,sys; print(json.load(sys.stdin)["latest_stable"]["version"])') ;;
+            *) kver="${{ matrix.kernel }}" ;;
           esac
-          vng --run "v$kver" $extra --user root --rwdir "$PWD" -- \
-            "cd $PWD && cargo test --workspace --locked --offline"
+          echo "kernel v$kver ${append:+($append)}"
+          # The guest shares the host's filesystem read-only: the target dir and cargo's home
+          # (its package-cache lock) are writable; tests run as the runner user, not root.
+          vng --run "v$kver" ${append:+--append "$append"} --memory 4G --cpus 4 \
+            --rwdir "$PWD" --rwdir "$HOME/.cargo" -- \
+            "cd $PWD && PATH=$HOME/.cargo/bin:\$PATH cargo test --workspace --locked --offline"
 
   macos:
     strategy:
       fail-fast: false
       matrix:
-        runner: [macos-13, macos-14, macos-15]
+        runner: [macos-15-intel, macos-14, macos-15]
     runs-on: ${{ matrix.runner }}
     steps:
       - uses: actions/checkout@v4

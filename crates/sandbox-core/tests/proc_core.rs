@@ -948,8 +948,10 @@ fn pty_003_pause_waits_for_sequence_end() {
     write_all(a.slave.as_raw_fd(), b"x\x1b[3");
     pump_for(&mut a.relay, Duration::from_millis(30));
     let slave = a.slave.as_raw_fd();
+    // The rest of the sequence arrives well inside the 100 ms window, leaving slow CI
+    // schedulers room.
     let t = std::thread::spawn(move || {
-        std::thread::sleep(Duration::from_millis(40));
+        std::thread::sleep(Duration::from_millis(10));
         write_all(slave, b"1mtail");
     });
     let p = a.relay.pause_output().unwrap();

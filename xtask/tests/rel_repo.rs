@@ -403,9 +403,12 @@ fn ci_003_kernel_matrix() {
             "\"6.10\"",
             "\"6.12\"",
             "stable",
+            "latest_stable",
             "no-landlock",
+            "lsm=",
         ],
     );
+    assert!(!c.contains("--kconfig-disable"), "not a vng --run option");
 }
 
 // @spec REL-CI-004
@@ -424,7 +427,11 @@ fn ci_004_os_matrices() {
             "archlinux:latest",
         ],
     );
-    has_all("ci.yml", &ci(), &["macos-13", "macos-14", "macos-15"]);
+    has_all(
+        "ci.yml",
+        &ci(),
+        &["macos-15-intel", "macos-14", "macos-15]"],
+    );
 }
 
 // @spec REL-CI-005

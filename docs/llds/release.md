@@ -69,9 +69,9 @@ Guiding principles:
 ## CI
 
 - **Per PR:** `cargo fmt --check`, `clippy -D warnings`, unit and spec tests, `cargo-deny`, binary-size check, and a docs check that every EARS ID cited in code exists in `docs/specs/` and every `[x]` spec has a test citing it.
-- **Linux kernel matrix** (per PR, in VMs with prebuilt kernels via `virtme-ng`): 5.13 (Landlock ABI 1), 5.15 LTS, 5.19 (ABI 2), 6.1 LTS, 6.2 (ABI 3), 6.7 (ABI 4), 6.10 (ABI 5), 6.12 (ABI 6), latest stable. Plus a kernel without Landlock, to test the fail-closed refusal and `--unsafe-no-kernel-sandbox`. The three pending Linux empirical checks (TODO) run here first.
+- **Linux kernel matrix** (per PR, in VMs with prebuilt kernels via `virtme-ng`): 5.13 (Landlock ABI 1), 5.15 LTS, 5.19 (ABI 2), 6.1 LTS, 6.2 (ABI 3), 6.7 (ABI 4), 6.10 (ABI 5), 6.12 (ABI 6), latest stable. Plus a kernel without Landlock, to test the fail-closed refusal and `--unsafe-no-kernel-sandbox`. The three pending Linux empirical checks (TODO) run here first. virtme-ng boots Ubuntu's mainline kernel builds with the host filesystem shared read-only; the tests run as the runner user, with the work tree and cargo's home writable. "Latest stable" resolves from kernel.org's `releases.json` at run time. The no-Landlock kernel is 6.8 booted with an `lsm=` list that leaves Landlock out.
 - **Distro matrix** (nightly, containers on a 6.x host for userland, plus VMs for RHEL 9 and Ubuntu 22.04 kernels): Ubuntu 22.04/24.04, Debian 12, RHEL 9 (UBI/Rocky), Fedora latest, Arch.
-- **macOS matrix:** macOS 13 (x86_64), 14 and 15 (arm64) runners.
+- **macOS matrix:** `macos-15-intel` (x86_64), `macos-14` and `macos-15` (arm64) runners. GitHub retired its macOS 13 images, so the x86_64 leg runs on macOS 15; macOS 13 stays the deployment target (`MACOSX_DEPLOYMENT_TARGET=13.0`) but is not exercised in CI.
 - **Release workflow:** builds all targets, signs, notarizes, attests, publishes the GitHub release, updates the tap formula via PR, and runs the installer against the published release on each OS as a smoke test.
 
 ## Compatibility Matrix

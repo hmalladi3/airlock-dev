@@ -54,6 +54,8 @@ pub const BASE_ETC: &[&str] = &[
     "system-release",
     "alpine-release",
     "mime.types",
+    // git fails, not just warns, when the system config exists but can't be read.
+    "gitconfig",
 ];
 /// The base write grants besides `{tmp}` (LNX-FS-004).
 pub const BASE_WRITE: &[&str] = &[

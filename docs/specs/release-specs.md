@@ -44,7 +44,7 @@ Terms used throughout:
 - [x] **REL-CI-001**: Every pull request shall pass `cargo fmt --check`, `clippy` with warnings denied, unit and spec tests, `cargo-deny`, and the binary-size check.
 - [x] **REL-CI-002**: CI shall fail when code cites an EARS ID that doesn't exist in `docs/specs/`, or when a spec marked `[x]` has no test citing it.
 - [x] **REL-CI-003**: Every pull request shall run the Linux test suite on kernels 5.13, 5.15, 5.19, 6.1, 6.2, 6.7, 6.10, 6.12 and the latest stable, and on a kernel without Landlock.
-- [x] **REL-CI-004**: CI shall run the test suite nightly on Ubuntu 22.04 and 24.04, Debian 12, RHEL 9, Fedora latest and Arch, and on every pull request on macOS 13 (x86_64), 14 and 15 (arm64).
+- [x] **REL-CI-004**: CI shall run the test suite nightly on Ubuntu 22.04 and 24.04, Debian 12, RHEL 9, Fedora latest and Arch, and on every pull request on macOS 15 (x86_64), 14 and 15 (arm64).
 - [x] **REL-CI-005**: The release workflow shall, after publishing, install the release through `install.sh` on each supported OS and run `airlock doctor` and a smoke session.
 
 ## Compatibility Matrix

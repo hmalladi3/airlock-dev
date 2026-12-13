@@ -474,7 +474,10 @@ impl Supervisor {
         use std::os::unix::thread::JoinHandleExt;
         while self.threads.iter().any(|t| !t.is_finished()) {
             for t in self.threads.iter().filter(|t| !t.is_finished()) {
-                unsafe { libc::pthread_kill(t.as_pthread_t(), wake_signal()) };
+                // std's handle is an integer; the libc crate's musl `pthread_t` is a pointer.
+                #[allow(clippy::unnecessary_cast)]
+                let th = t.as_pthread_t() as libc::pthread_t;
+                unsafe { libc::pthread_kill(th, wake_signal()) };
             }
             std::thread::sleep(std::time::Duration::from_micros(200));
         }

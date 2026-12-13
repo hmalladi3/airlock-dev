@@ -78,7 +78,7 @@ The supervisor reports the exact lost list to the CLI banner and to `session.sta
 | Path | Mode | Why |
 |---|---|---|
 | `/usr`, `/bin`, `/sbin`, `/lib`, `/lib64`, `/opt` (canonical forms) | read | Executables and shared libraries |
-| `/etc` entries: `ld.so.cache`, `ld.so.conf`, `ld.so.conf.d`, `localtime`, `passwd`, `group`, `nsswitch.conf`, `hosts`, `resolv.conf`, `host.conf`, `gai.conf`, `ssl`, `ca-certificates`, `pki`, `alternatives`, `os-release`, `lsb-release`, `debian_version`, `redhat-release`, `system-release`, `alpine-release`, `mime.types` | read | Dynamic linking, user lookup, TLS roots, OS identification (pip's `distro` opens the release files it finds and fails on a denial) |
+| `/etc` entries: `ld.so.cache`, `ld.so.conf`, `ld.so.conf.d`, `localtime`, `passwd`, `group`, `nsswitch.conf`, `hosts`, `resolv.conf`, `host.conf`, `gai.conf`, `ssl`, `ca-certificates`, `pki`, `alternatives`, `os-release`, `lsb-release`, `debian_version`, `redhat-release`, `system-release`, `alpine-release`, `mime.types`, `gitconfig` | read | Dynamic linking, user lookup, TLS roots, OS identification (pip's `distro` opens the release files it finds and fails on a denial), git's system config (git aborts when it exists but can't be read) |
 | `/dev/null`, `/dev/zero`, `/dev/full`, `/dev/random`, `/dev/urandom`, `/dev/tty`, `/dev/ptmx` | write | Standard devices |
 | The session's pty slave (`/dev/pts/<N>`), interactive sessions only | write | The agent's terminal. **Not** the whole `/dev/pts`: other entries are the developer's other terminals, including the one airlock runs on. |
 | `/proc`: `cpuinfo`, `meminfo`, `stat`, `loadavg`, `uptime`, `version`, `filesystems`, `mounts`, `sys/kernel`, `sys/vm/overcommit_memory` | read | System introspection |
