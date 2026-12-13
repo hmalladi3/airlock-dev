@@ -25,7 +25,7 @@
   - EGR → CLI: `airlock trust install|uninstall|refresh|rotate`
   - REL: compatibility matrix entries for proxy-ignoring clients (Node < 22.21 raw `http`, JVM), Keychain-only clients on intercepted hosts, ECH fallback
 - **README/REL positioning (locked 2026-12-10, not yet written into `release.md`):** quote measured macOS Seatbelt timings (compile 3.7–5.6 ms, cached apply 14–23 µs, start-up target < 1.5 ms); stack auto-detection belongs only to `airlock init`, while `airlock run` detects only the agent command; OSS v1 claims stay limited to the `PolicyProvider`/`AuditSink` traits; publish no external comparison numbers about nono unless they are verified at release time
-- **Pre-launch checklist — blocks only the first public tagged release (REL-SIGN-001/004), not Phase 5–7 work, which uses ad-hoc signing (REL-SIGN-006):**
+- **Pre-launch checklist — blocks only the first public tagged release (REL-SIGN-001/004), not Phase 5–7 work, which uses ad-hoc signing (REL-SIGN-006). Deferred (decided 2026-12-12) until the rest of the repo is ready to move from `hmalladi3/airlock-dev` to `airlock-sh/airlock` for the public launch (Show HN). The release key is made locally with `minisign -G` (installed via Homebrew), password-protected, the developer typing the password in their own terminal:**
   - claim the `airlock-sh` GitHub organization and create `airlock-sh/airlock` and `airlock-sh/homebrew-tap`
   - enroll `airlock-sh` in the Apple Developer Program ($99/yr) for Developer ID signing + notarization
   - check `airlock` / `airlock-cli` on crates.io and Homebrew; if `airlock` is taken, use crate `airlock-cli` with `[[bin]] name = "airlock"`
