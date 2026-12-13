@@ -46,6 +46,7 @@ Terms used throughout:
 - [x] **REL-CI-003**: Every pull request shall run the Linux test suite on kernels 5.13, 5.15, 5.19, 6.1, 6.2, 6.7, 6.10, 6.12 and the latest stable, and on a kernel without Landlock.
 - [x] **REL-CI-004**: CI shall run the test suite nightly on Ubuntu 22.04 and 24.04, Debian 12, RHEL 9, Fedora latest and Arch, and on every pull request on macOS 15 (x86_64), 14 and 15 (arm64).
 - [x] **REL-CI-005**: The release workflow shall, after publishing, install the release through `install.sh` on each supported OS and run `airlock doctor` and a smoke session.
+- [x] **REL-CI-006**: When the release workflow is started manually (`workflow_dispatch`), it shall build, check and package every target as for a release and smoke-test the packaged archives on each supported OS. It shall skip the `release` environment, Developer ID signing, notarization, minisign signing, provenance attestation, the GitHub release and the Homebrew tap, signing the macOS binary ad hoc instead.
 
 ## Compatibility Matrix
 

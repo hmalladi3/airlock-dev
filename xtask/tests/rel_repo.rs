@@ -253,7 +253,11 @@ fn sign_004_tags_main_approval() {
     has_all(
         "release.yml",
         &r,
-        &["tags:", "\"v*\"", "environment: release"],
+        &[
+            "tags:",
+            "\"v*\"",
+            "environment: ${{ github.event_name == 'push' && 'release' || '' }}",
+        ],
     );
     assert!(
         r.contains("merge-base --is-ancestor") && r.contains("origin/main"),
@@ -807,4 +811,47 @@ fn ver_002_independent_versions() {
         "policy file version constant"
     );
     assert!(read("CONTRIBUTING.md").contains("versioned independently"));
+}
+
+// @spec REL-CI-006
+#[test]
+fn ci_006_release_dry_run() {
+    let r = release();
+    assert!(r.contains("workflow_dispatch:"), "manual trigger");
+    // Every step that needs a secret or publishes runs on tag pushes only.
+    let gated = |marker: &str| {
+        let i = r.find(marker).unwrap_or_else(|| panic!("{marker} missing"));
+        let step = &r[r[..i]
+            .rfind("- name:")
+            .or_else(|| r[..i].rfind("- uses:"))
+            .unwrap()..i];
+        assert!(
+            step.contains("if: github.event_name == 'push'"),
+            "{marker} must run on tag pushes only:\n{step}"
+        );
+    };
+    for m in [
+        "APPLE_CERT_P12",
+        "notarytool",
+        "MINISIGN_KEY",
+        "actions/attest-build-provenance",
+        "--verify-tag",
+        "TAP_TOKEN",
+    ] {
+        gated(m);
+    }
+    assert!(
+        r.contains("git merge-base --is-ancestor")
+            && r.contains("if: github.event_name == 'push'\n"),
+        "the tag guard is for tag pushes"
+    );
+    // The dry run keeps the packaging and smoke-tests the archives it built.
+    for m in [
+        "codesign --sign - --force airlock",
+        "SHA256SUMS",
+        "name: dist",
+        "smoke-archives",
+    ] {
+        assert!(r.contains(m), "{m}");
+    }
 }

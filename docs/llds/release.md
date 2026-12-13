@@ -73,6 +73,10 @@ Guiding principles:
 - **Distro matrix** (nightly, containers on a 6.x host for userland, plus VMs for RHEL 9 and Ubuntu 22.04 kernels): Ubuntu 22.04/24.04, Debian 12, RHEL 9 (UBI/Rocky), Fedora latest, Arch.
 - **macOS matrix:** `macos-15-intel` (x86_64), `macos-14` and `macos-15` (arm64) runners. GitHub retired its macOS 13 images, so the x86_64 leg runs on macOS 15; macOS 13 stays the deployment target (`MACOSX_DEPLOYMENT_TARGET=13.0`) but is not exercised in CI.
 - **Release workflow:** builds all targets, signs, notarizes, attests, publishes the GitHub release, updates the tap formula via PR, and runs the installer against the published release on each OS as a smoke test.
+  - **Dry run** (REL-CI-006): starting the workflow by hand from the Actions tab exercises everything that needs no secret. It runs all builds, static and size checks, archives, `SHA256SUMS` and third-party licenses, and uploads the archives as an artifact. A smoke job then unpacks each archive on each OS and runs `version`, `doctor` and a session.
+    - It skips the tag guard and the `release` environment.
+    - It skips every step that signs, notarizes, attests or publishes; the macOS binary gets an ad-hoc signature instead.
+    - So the release path can be shaken out before the Apple and minisign secrets exist.
 
 ## Compatibility Matrix
 

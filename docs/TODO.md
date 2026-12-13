@@ -2,7 +2,7 @@
 
 ## In progress
 
-- **Step 5, CI shake-out on GitHub:** in progress. First fixes committed: musl `pthread_t`, `/etc/gitconfig` (LNX-FS-004), virtme-ng invocation (cargo on PATH, runner user, latest stable from kernel.org, no-Landlock via `lsm=`), macOS x86_64 leg on `macos-15-intel`, `pty_003` timing. Still to do: `release.yml` dry-run path
+- **Step 5, CI shake-out on GitHub:** in progress. First fixes committed: musl `pthread_t`, `/etc/gitconfig` (LNX-FS-004), virtme-ng invocation (cargo on PATH, runner user, latest stable from kernel.org, no-Landlock via `lsm=`), macOS x86_64 leg on `macos-15-intel`, `pty_003` timing. `release.yml` dry-run path added (REL-CI-006); to run from the Actions tab after the push
 
 ## Up next
 

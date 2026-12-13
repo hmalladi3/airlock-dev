@@ -3,11 +3,16 @@
 # (REL-SIGN-001), signs every artifact with minisign (REL-SIGN-002), attests provenance
 # (REL-SIGN-003), publishes, updates the Homebrew tap (REL-INST-001), then installs the published
 # release with install.sh and smoke-tests it (REL-CI-005).
+#
+# Started by hand (workflow_dispatch), it is a dry run (REL-CI-006): every build, check and
+# archive, then a smoke test of the archives; no environment, no secrets, nothing signed (macOS
+# ad hoc), attested or published. Steps that need a secret or publish run on tag pushes only.
 name: release
 
 on:
   push:
     tags: ["v*"]
+  workflow_dispatch:
 
 permissions:
   contents: read
@@ -17,6 +22,7 @@ env:
 
 jobs:
   guard:
+    if: github.event_name == 'push'
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
@@ -29,6 +35,8 @@ jobs:
 
   linux:
     needs: guard
+    # A dry run skips the guard.
+    if: always() && (needs.guard.result == 'success' || needs.guard.result == 'skipped')
     runs-on: ubuntu-24.04
     strategy:
       matrix:
@@ -62,8 +70,9 @@ jobs:
 
   macos:
     needs: guard
+    if: always() && (needs.guard.result == 'success' || needs.guard.result == 'skipped')
     runs-on: macos-15
-    environment: release
+    environment: ${{ github.event_name == 'push' && 'release' || '' }}
     env:
       MACOSX_DEPLOYMENT_TARGET: "13.0"
     steps:
@@ -87,7 +96,11 @@ jobs:
           otool -L airlock | tail -n +2 | awk '{print $1}' | tee /dev/stderr \
             | grep -vE '^(/usr/lib/|/System/Library/)' && exit 1 || true
       - run: cargo xtask size-check --universal2 airlock
+      - name: ad-hoc signature (dry run)
+        if: github.event_name != 'push'
+        run: codesign --sign - --force airlock && codesign --verify --strict airlock
       - name: codesign with the Developer ID Application certificate
+        if: github.event_name == 'push'
         env:
           APPLE_CERT_P12: ${{ secrets.APPLE_CERT_P12 }}
           APPLE_CERT_PASSWORD: ${{ secrets.APPLE_CERT_PASSWORD }}
@@ -105,6 +118,7 @@ jobs:
             --options runtime --timestamp --identifier sh.airlock.airlock --force airlock
           codesign --verify --strict --verbose=2 airlock
       - name: notarize and staple
+        if: github.event_name == 'push'
         env:
           APPLE_NOTARY_KEY: ${{ secrets.APPLE_NOTARY_KEY }}
           APPLE_NOTARY_KEY_ID: ${{ secrets.APPLE_NOTARY_KEY_ID }}
@@ -127,8 +141,9 @@ jobs:
 
   publish:
     needs: [linux, macos]
+    if: always() && needs.linux.result == 'success' && needs.macos.result == 'success'
     runs-on: ubuntu-24.04
-    environment: release
+    environment: ${{ github.event_name == 'push' && 'release' || '' }}
     permissions:
       contents: write
       id-token: write
@@ -156,7 +171,13 @@ jobs:
           cp dist/bin-*/airlock-*.debug out/ 2>/dev/null || true
           cp dist/bin-universal2-apple-darwin/airlock-universal2-apple-darwin.dSYM.tar.gz out/
           (cd out && sha256sum * > SHA256SUMS)
+      - name: upload the archives
+        uses: actions/upload-artifact@v4
+        with:
+          name: dist
+          path: out
       - name: minisign
+        if: github.event_name == 'push'
         env:
           MINISIGN_KEY: ${{ secrets.MINISIGN_KEY }}
           MINISIGN_PASSWORD: ${{ secrets.MINISIGN_PASSWORD }}
@@ -167,14 +188,18 @@ jobs:
             echo "$MINISIGN_PASSWORD" | minisign -S -s "$RUNNER_TEMP/minisign.key" -m "$f" -t "airlock ${GITHUB_REF_NAME} $(basename "$f")"
           done
           ls out/SHA256SUMS out/SHA256SUMS.minisig out/*.tar.gz.minisig
-      - uses: actions/attest-build-provenance@v2
+      - name: provenance attestation
+        if: github.event_name == 'push'
+        uses: actions/attest-build-provenance@v2
         with:
           subject-path: out/*.tar.gz
       - name: gh release create
+        if: github.event_name == 'push'
         env:
           GH_TOKEN: ${{ github.token }}
         run: gh release create "$GITHUB_REF_NAME" --verify-tag --title "$GITHUB_REF_NAME" --notes-file CHANGELOG.md out/*
       - name: update the Homebrew tap (airlock-sh/homebrew-tap)
+        if: github.event_name == 'push'
         env:
           GH_TOKEN: ${{ secrets.TAP_TOKEN }}
         run: |
@@ -193,6 +218,7 @@ jobs:
   # After publishing: install the release with install.sh and run a smoke session.
   smoke:
     needs: publish
+    if: github.event_name == 'push'
     strategy:
       fail-fast: false
       matrix:
@@ -204,3 +230,32 @@ jobs:
       - run: ~/.local/bin/airlock version
       - run: ~/.local/bin/airlock doctor
       - run: cd "$(mktemp -d)" && ~/.local/bin/airlock run --non-interactive -- /bin/sh -c 'echo inside airlock'
+
+  # Dry run: unpack the archives the run just built and smoke-test them on each OS.
+  smoke-archives:
+    needs: publish
+    if: always() && needs.publish.result == 'success' && github.event_name != 'push'
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { runner: ubuntu-24.04, archive: airlock-x86_64-unknown-linux-musl.tar.gz }
+          - { runner: ubuntu-22.04, archive: airlock-x86_64-unknown-linux-musl.tar.gz }
+          - { runner: ubuntu-24.04-arm, archive: airlock-aarch64-unknown-linux-musl.tar.gz }
+          - { runner: macos-14, archive: airlock-universal2-apple-darwin.tar.gz }
+          - { runner: macos-15, archive: airlock-universal2-apple-darwin.tar.gz }
+          - { runner: macos-15-intel, archive: airlock-universal2-apple-darwin.tar.gz }
+    runs-on: ${{ matrix.runner }}
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: dist
+          path: dist
+      - name: checksum, unpack, run
+        run: |
+          cd dist
+          grep " ${{ matrix.archive }}$" SHA256SUMS | (command -v sha256sum >/dev/null && sha256sum -c - || shasum -a 256 -c -)
+          mkdir bin && tar -xzf "${{ matrix.archive }}" -C bin
+          bin/airlock version
+          bin/airlock doctor
+          cd "$(mktemp -d)" && "$GITHUB_WORKSPACE/dist/bin/airlock" run --non-interactive -- /bin/sh -c 'echo inside airlock'
