@@ -434,7 +434,7 @@ fn ci_004_os_matrices() {
     has_all(
         "ci.yml",
         &ci(),
-        &["macos-15-intel", "macos-14", "macos-15]"],
+        &["macos-15-intel", "macos-15", "macos-26]"],
     );
 }
 
@@ -449,7 +449,7 @@ fn ci_005_post_release_smoke() {
             "install.sh",
             "airlock doctor",
             "airlock run --non-interactive --",
-            "macos-14",
+            "macos-26",
             "ubuntu-24.04",
         ],
     );

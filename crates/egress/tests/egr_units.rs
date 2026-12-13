@@ -299,7 +299,8 @@ fn auth_005_published_ports() {
     assert!(e >= PUBLISH_WAIT && e < PUBLISH_WAIT * 3, "{e:?}");
     let p2 = p.clone();
     std::thread::spawn(move || {
-        std::thread::sleep(Duration::from_millis(40));
+        // Well inside the 100 ms wait, for slow CI schedulers.
+        std::thread::sleep(Duration::from_millis(5));
         p2.0.lock().unwrap().push(5002);
     });
     assert!(await_published(&*p, 5002), "published during the wait");

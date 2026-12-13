@@ -12,6 +12,8 @@ permissions:
 
 env:
   CARGO_TERM_COLOR: always
+  # Hosted runners aren't the reference hardware (REL-BENCH-004).
+  AIRLOCK_PERF_RELAX: 3
 
 jobs:
   checks:
@@ -62,15 +64,15 @@ jobs:
           echo "kernel v$kver ${append:+($append)}"
           # The guest shares the host's filesystem read-only: the target dir and cargo's home
           # (its package-cache lock) are writable; tests run as the runner user, not root.
-          vng --run "v$kver" ${append:+--append "$append"} --memory 4G --cpus 4 \
-            --rwdir "$PWD" --rwdir "$HOME/.cargo" -- \
-            "cd $PWD && PATH=$HOME/.cargo/bin:\$PATH cargo test --workspace --locked --offline"
+          vng --run "v$kver" ${append:+--append "$append"} --memory 4G --cpus 2 \
+            --user "$(id -un)" --rwdir "$PWD" --rwdir "$HOME/.cargo" -- \
+            "cd $PWD && export HOME=$HOME RUSTUP_HOME=$HOME/.rustup CARGO_HOME=$HOME/.cargo PATH=$HOME/.cargo/bin:\$PATH AIRLOCK_PERF_RELAX=3 && cargo test --workspace --locked --offline"
 
   macos:
     strategy:
       fail-fast: false
       matrix:
-        runner: [macos-15-intel, macos-14, macos-15]
+        runner: [macos-15-intel, macos-15, macos-26]
     runs-on: ${{ matrix.runner }}
     steps:
       - uses: actions/checkout@v4

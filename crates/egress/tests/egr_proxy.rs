@@ -1248,12 +1248,22 @@ fn perf_001_startup_share() {
         samples.sort();
         best = best.min(samples[samples.len() / 2]);
         // Linux 150 µs; macOS 250 µs, where the file-system calls and the thread spawn cost more.
-        if best <= Duration::from_micros(if cfg!(target_os = "macos") { 250 } else { 150 }) {
+        if best
+            <= relax(Duration::from_micros(if cfg!(target_os = "macos") {
+                250
+            } else {
+                150
+            }))
+        {
             break;
         }
     }
     let median = best;
-    let budget = Duration::from_micros(if cfg!(target_os = "macos") { 250 } else { 150 });
+    let budget = relax(Duration::from_micros(if cfg!(target_os = "macos") {
+        250
+    } else {
+        150
+    }));
     eprintln!("proxy startup share p50 = {median:?} (budget {budget:?})");
     assert!(median <= budget, "median {median:?}");
 }
@@ -1300,10 +1310,19 @@ fn perf_002_added_latency() {
     for _ in 0..3 {
         let direct = p99(false);
         let proxied = p99(true);
-        if proxied.saturating_sub(direct) <= Duration::from_millis(1) {
+        if proxied.saturating_sub(direct) <= relax(Duration::from_millis(1)) {
             return;
         }
         rounds.push((direct, proxied));
     }
     panic!("added p99 over 1 ms in every round (direct, proxied): {rounds:?}");
+}
+
+/// CI's hosted runners aren't the reference hardware: `AIRLOCK_PERF_RELAX=N` multiplies the
+/// budgets (CI sets 3, as for `make bench-check`, REL-BENCH-004).
+fn relax(d: Duration) -> Duration {
+    d * std::env::var("AIRLOCK_PERF_RELAX")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(1u32)
 }

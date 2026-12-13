@@ -222,7 +222,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        runner: [ubuntu-24.04, ubuntu-22.04, macos-14, macos-15]
+        runner: [ubuntu-24.04, ubuntu-22.04, macos-15, macos-26]
     runs-on: ${{ matrix.runner }}
     steps:
       - uses: actions/checkout@v4
@@ -242,7 +242,7 @@ jobs:
           - { runner: ubuntu-24.04, archive: airlock-x86_64-unknown-linux-musl.tar.gz }
           - { runner: ubuntu-22.04, archive: airlock-x86_64-unknown-linux-musl.tar.gz }
           - { runner: ubuntu-24.04-arm, archive: airlock-aarch64-unknown-linux-musl.tar.gz }
-          - { runner: macos-14, archive: airlock-universal2-apple-darwin.tar.gz }
+          - { runner: macos-26, archive: airlock-universal2-apple-darwin.tar.gz }
           - { runner: macos-15, archive: airlock-universal2-apple-darwin.tar.gz }
           - { runner: macos-15-intel, archive: airlock-universal2-apple-darwin.tar.gz }
     runs-on: ${{ matrix.runner }}

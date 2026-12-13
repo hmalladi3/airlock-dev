@@ -15,6 +15,9 @@ opt-level = 3
 lto = "fat"
 codegen-units = 1
 panic = "unwind"
+# Line tables in split debug info (a dSYM, a .dwp), shipped beside the release so its
+# backtraces can be symbolicated; the binary itself is stripped.
+debug = "line-tables-only"
 split-debuginfo = "packed"
 strip = "symbols"
 

@@ -1540,7 +1540,11 @@ fn perf_001_pty_fork_handshake_within_budget() {
     samples.sort();
     let p50 = samples[samples.len() / 2];
     // Linux 150 µs; macOS 400 µs, where a bare fork+exec alone costs about 290 µs.
-    let budget = Duration::from_micros(if cfg!(target_os = "macos") { 400 } else { 150 });
+    let budget = relax(Duration::from_micros(if cfg!(target_os = "macos") {
+        400
+    } else {
+        150
+    }));
     eprintln!("pty + fork + handshake p50 = {p50:?} (budget {budget:?})");
     assert!(p50 <= budget, "p50 {p50:?}");
 }
@@ -1708,4 +1712,13 @@ fn main() {
         )
         .with_ignored_flag(true),
     ])
+}
+
+/// CI's hosted runners aren't the reference hardware: `AIRLOCK_PERF_RELAX=N` multiplies the
+/// budgets (CI sets 3, as for `make bench-check`, REL-BENCH-004).
+fn relax(d: Duration) -> Duration {
+    d * std::env::var("AIRLOCK_PERF_RELAX")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(1u32)
 }
