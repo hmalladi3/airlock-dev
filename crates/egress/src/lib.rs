@@ -9,6 +9,7 @@ pub mod connect;
 pub mod dns;
 pub mod env;
 pub mod git;
+mod h2bridge;
 pub mod host;
 pub mod http1;
 pub mod mode;

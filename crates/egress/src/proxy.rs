@@ -25,6 +25,7 @@ use crate::auth::{AuthResult, FailureLimiter, PeerPorts, ProxyToken};
 use crate::ca::{Ca, LeafCache};
 use crate::connect::{ATTEMPT_DELAY, CONNECT_TIMEOUT, staggered};
 use crate::dns::{DnsConfig, DnsError, Lookup, Resolver};
+use crate::h2bridge;
 use crate::host::{Host, allowed_by, normalize};
 use crate::http1::{self, ChunkDecoder, ChunkEvent, Framing, Head, Malformed, ResponseHead};
 use crate::mode::{self, Mode, Peek};
@@ -107,9 +108,11 @@ struct Entry {
     streams: Vec<TcpStream>,
 }
 
-struct Shared {
+pub(crate) struct Shared {
     token: ProxyToken,
     peek_timeout: Duration,
+    /// HTTP/2 connection runtimes started (EGR-H2-002).
+    pub(crate) h2_runtimes: AtomicU64,
     allow: Vec<DomainPattern>,
     credential_hosts: Vec<DomainPattern>,
     inspection_hosts: Vec<DomainPattern>,
@@ -120,11 +123,11 @@ struct Shared {
     dns_cfg: DnsConfig,
     dialer: Arc<dyn Dialer>,
     peer_ports: Option<Arc<dyn PeerPorts>>,
-    hooks: Arc<dyn ProxyHooks>,
+    pub(crate) hooks: Arc<dyn ProxyHooks>,
     resolver: OnceLock<Resolver>,
     leaves: OnceLock<LeafCache>,
     tls_up: OnceLock<Result<Arc<rustls::ClientConfig>, String>>,
-    degraded: AtomicBool,
+    pub(crate) degraded: AtomicBool,
     limiter: Mutex<FailureLimiter>,
     conns: Mutex<HashMap<u64, Entry>>,
     next_id: AtomicU64,
@@ -161,14 +164,14 @@ struct Route {
 }
 
 /// What `net.request` records about a request.
-struct Rec<'a> {
-    method: &'a str,
-    scheme: &'a str,
-    host: &'a str,
-    port: u16,
-    target: &'a str,
-    mode: &'a str,
-    chained: bool,
+pub(crate) struct Rec<'a> {
+    pub method: &'a str,
+    pub scheme: &'a str,
+    pub host: &'a str,
+    pub port: u16,
+    pub target: &'a str,
+    pub mode: &'a str,
+    pub chained: bool,
 }
 
 /// The `ring` provider (REL-DEP-001's approved crypto); rustls deprecates it only for lacking
@@ -182,7 +185,7 @@ fn lock<T>(m: &Mutex<T>) -> std::sync::MutexGuard<'_, T> {
     m.lock().unwrap_or_else(|e| e.into_inner())
 }
 
-fn hostport(h: &str, port: u16) -> String {
+pub(crate) fn hostport(h: &str, port: u16) -> String {
     if h.contains(':') {
         format!("[{h}]:{port}")
     } else {
@@ -222,7 +225,7 @@ fn error_response(r: &Refusal, close: bool) -> Vec<u8> {
 }
 
 impl Shared {
-    fn record(&self, r: &Rec, decision: &str, reason: Option<&str>) {
+    pub(crate) fn record(&self, r: &Rec, decision: &str, reason: Option<&str>) {
         let url = if r.host.is_empty() {
             String::new()
         } else {
@@ -1027,6 +1030,7 @@ impl Proxy {
         let sh = Arc::new(Shared {
             token: cfg.token,
             peek_timeout: cfg.peek_timeout,
+            h2_runtimes: AtomicU64::new(0),
             allow: cfg.allow,
             credential_hosts: cfg.credential_hosts,
             inspection_hosts: cfg.inspection_hosts,
@@ -1058,6 +1062,10 @@ impl Proxy {
     }
     pub fn addr(&self) -> SocketAddr {
         self.addr
+    }
+    /// How many HTTP/2 connection runtimes this proxy has started (EGR-H2-002).
+    pub fn h2_runtimes(&self) -> u64 {
+        self.sh.h2_runtimes.load(Ordering::SeqCst)
     }
     /// `503 audit_degraded` for new requests; close every tunnel and intercepted connection.
     // @spec EGR-FAIL-001, EGR-FAIL-002
@@ -1488,12 +1496,8 @@ fn intercept(
         mode: "intercept",
         chained,
     };
-    // HTTP/1.1 only: drop `h2` from the offer.
-    let offer: Vec<Vec<u8>> = client_alpn
-        .iter()
-        .filter(|p| p.as_slice() != b"h2")
-        .cloned()
-        .collect();
+    // The client's own list (EGR-TLS-003); the client then gets the upstream's choice.
+    let offer = client_alpn;
     let first = match pre {
         Some(p) => Ok(p),
         None => sh.dial(host, port, route, true),
@@ -1510,6 +1514,7 @@ fn intercept(
     });
     let selected: Option<Vec<u8>> = match &upstream {
         Ok(UpConn { io: Up::Tls(t), .. }) => t.conn.alpn_protocol().map(|a| a.to_vec()),
+        // No upstream: the client gets the `502` over HTTP/1.1 when it offered it.
         _ => offer.iter().find(|p| p.as_slice() == b"http/1.1").cloned(),
     };
     let leaf = sh.leaves().leaf(host, SystemTime::now());
@@ -1552,6 +1557,27 @@ fn intercept(
         }
     }
     let _ = t.sock.s.set_read_timeout(None);
+    if t.conn.alpn_protocol() == Some(b"h2") {
+        let (cconn, csock) = t.into_parts();
+        let rest = csock.pre[csock.pos.min(csock.pre.len())..].to_vec();
+        let client = h2bridge::Handover::new(cconn, csock.s, rest);
+        let upstream = match upstream {
+            Ok(UpConn {
+                io: Up::Tls(ut), ..
+            }) => {
+                let (uconn, usock) = ut.into_parts();
+                Some(h2bridge::Handover::new(uconn, usock, vec![]))
+            }
+            _ => None,
+        };
+        let info = h2bridge::ConnInfo {
+            host: host.clone(),
+            port,
+            chained,
+        };
+        h2bridge::run(sh, client, upstream, info);
+        return;
+    }
     let ctx = Ctx {
         host,
         port,
@@ -1852,7 +1878,7 @@ impl PumpSide for Prefixed {
     }
 }
 
-fn decoding_of(headers: &[(String, Vec<u8>)]) -> Option<Decoding> {
+pub(crate) fn decoding_of(headers: &[(String, Vec<u8>)]) -> Option<Decoding> {
     let encs: Vec<String> = headers
         .iter()
         .filter(|(k, _)| k.eq_ignore_ascii_case("content-encoding"))

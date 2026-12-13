@@ -22,6 +22,10 @@ sha1 = "0.10"
 ring = "0.17"
 rustls-platform-verifier = { version = "0.6", default-features = false }
 rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
+h2 = "0.4"
+http = "1"
+bytes = "1"
+tokio = { version = "1", default-features = false, features = ["rt", "net", "io-util", "time", "sync"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 rustls-native-certs = "0.8"
@@ -34,4 +38,6 @@ rustls = { version = "0.23", default-features = false, features = ["ring", "std"
 rcgen = "0.14"
 x509-parser = "0.18"
 oid-registry = "0.8"
+tokio = { version = "1", default-features = false, features = ["rt", "net", "io-util", "time", "sync", "macros"] }
+tokio-rustls = { version = "0.26", default-features = false, features = ["ring", "tls12"] }
 sha2 = "0.10"

@@ -95,11 +95,26 @@ Terms used throughout:
 
 - [x] **EGR-TLS-001**: The system shall present, for an intercepted host, a leaf certificate signed by the airlock CA, with an ECDSA P-256 key, a SAN equal to the host (DNS name or IP address), `basicConstraints CA:FALSE`, `keyUsage digitalSignature`, `extendedKeyUsage serverAuth`, subject and authority key identifiers, and validity from 1 h before minting to 24 h after.
 - [x] **EGR-TLS-002**: The system shall cache leaf certificates per host, at most 1024 with least-recently-used eviction, and shall mint a new leaf when the cached one has less than 1 h of validity left.
-- [ ] **EGR-TLS-003**: When intercepting, the system shall offer the client's ALPN list to the upstream, complete the upstream handshake, and then select for the client the protocol the upstream selected.
+- [x] **EGR-TLS-003**: When intercepting, the system shall offer the client's ALPN list to the upstream, complete the upstream handshake, and then select for the client exactly the protocol the upstream selected, or none if the upstream selected none.
 - [x] **EGR-TLS-004**: The system shall verify every upstream certificate with the platform verifier (Security.framework trust evaluation on macOS; webpki against the system bundle on Linux), additionally trusting the inherited CA certificates (EGR-TRUST-003), with hostname verification. No option shall disable this verification.
 - [x] **EGR-TLS-005**: If upstream certificate verification fails, then the system shall respond `502` to the client with reason `upstream_tls_invalid`.
-- [ ] **EGR-TLS-006**: On HTTP/2 upstream connections, the system shall set `SETTINGS_ENABLE_PUSH` to 0, and shall reject client requests that carry connection-specific fields, uppercase field names, or an `:authority` that violates EGR-HTTP-006.
+- [x] **EGR-TLS-006**: On HTTP/2 upstream connections, the system shall set `SETTINGS_ENABLE_PUSH` to 0, and shall reject client requests that carry connection-specific fields, uppercase field names, or an `:authority` that violates EGR-HTTP-006.
 - [x] **EGR-TLS-007**: When a client aborts the TLS handshake with an untrusted-certificate alert, the system shall record `net.request` with reason `client_tls_untrusted`.
+
+## HTTP/2
+
+- [x] **EGR-H2-001**: When `h2` is selected on an intercepted connection, the system shall carry each client stream on exactly one stream of a single upstream HTTP/2 connection dedicated to that client connection.
+- [x] **EGR-H2-002**: The system shall not create an asynchronous runtime for a connection before `h2` has been selected on it.
+- [x] **EGR-H2-003**: If an HTTP/2 request lacks any of `:method`, `:scheme`, `:path` or `:authority`, repeats one, carries another pseudo-header or a response pseudo-header, has `:scheme` other than `https`, or has a `:path` that is empty or does not start with `/` (other than `*` with `OPTIONS`), then the system shall refuse that stream, with `400` and reason `malformed_request` or, where the HTTP/2 layer rejects it first, with `RST_STREAM` `PROTOCOL_ERROR`, and shall not forward it.
+- [x] **EGR-H2-004**: If an HTTP/2 request carries a `Host` field whose value differs from `:authority`, then the system shall respond `400` with reason `malformed_request` on that stream and shall not forward it.
+- [x] **EGR-H2-005**: If an HTTP/2 request's `:method` is `CONNECT`, then the system shall respond `405` with reason `h2_connect_unsupported` on that stream, and the system shall never send `SETTINGS_ENABLE_CONNECT_PROTOCOL` to a client.
+- [x] **EGR-H2-006**: While one HTTP/2 stream awaits a GATE or CRED decision, the system shall continue to accept, evaluate and forward the connection's other streams.
+- [x] **EGR-H2-007**: When an HTTP/2 stream is refused or denied, the system shall answer that stream alone with the status and `X-Airlock-Denied` reason an HTTP/1.1 request would get, and shall keep the connection's other streams open.
+- [x] **EGR-H2-008**: The system shall advertise to HTTP/2 clients `SETTINGS_MAX_CONCURRENT_STREAMS` 100 and `SETTINGS_MAX_HEADER_LIST_SIZE` 65536, shall never send `PUSH_PROMISE`, and shall refuse streams beyond the limit with `REFUSED_STREAM`.
+- [x] **EGR-H2-009**: The system shall release HTTP/2 flow-control capacity to the client for a request body only as the upstream stream accepts the data, and to the upstream for a response body only as the client stream accepts it.
+- [x] **EGR-H2-010**: The system shall pass an HTTP/2 response's body through the stream's own CRED scrubber under the same plan as HTTP/1.1 (CRED-SCR-005/006), and forward response trailers after hop-by-hop removal.
+- [x] **EGR-H2-011**: When the upstream resets a stream, the system shall reset the matching client stream; when the upstream HTTP/2 connection fails, the system shall respond `502` with reason `upstream_closed` on every open stream whose response head has not been sent and reset the others.
+- [x] **EGR-H2-012**: The system shall record one `net.request` per HTTP/2 stream, with mode `intercept`, the stream's method and target, and its decision.
 
 ## Degraded and Shutdown
 
