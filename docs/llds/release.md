@@ -90,7 +90,8 @@ A CI suite (`compat/`) runs real tools inside `airlock run` against live public 
 | Python | `pip install`, `uv sync`, `pytest` with `multiprocessing` (documents the `/dev/shm` / POSIX shm limitation), `requests`, `httpx` |
 | Go | `go mod download`, `go build`; `gh` on intercepted hosts with and without `trust install` (macOS) |
 | curl | Apple `/usr/bin/curl` and Homebrew curl, intercepted and tunneled |
-| Agents | `claude`, `codex`, `cursor-agent` start, authenticate (API key and subscription token), complete one tool-using turn against a fixture repo |
+| Agents | `claude`, `codex`, `cursor-agent` start, authenticate (API key and subscription token), complete one tool-using turn against a fixture repo; `openclaw` starts |
+| MCP servers and custom agents | A Python and a Node agent answer JSON-RPC sent through `airlock run`'s stdin, on its stdout (fixture); MCP servers launched with `npx` and `uvx` answer `initialize` the same way (live). The runner pipes `stdin` to airlock and checks `stdout_has`, with a 300 s timeout per scenario |
 | Long-lived children | `tsserver`, `rust-analyzer`, `vite` dev server: inherit proxy and trust env, are terminated at exit, leave no listening ports |
 | pty programs | `pexpect`, `node-pty` spawning a shell: denied by default, passing with the user-layer `[terminal] new_ptys` switch |
 | Proxy-ignoring clients | Node < 22.21 raw `http`, JVM without proxy flags: documented failure mode is a clean connection error |
@@ -154,6 +155,7 @@ Runs on the developer's machine; prints a Markdown table and writes `bench/resul
   - Performance claims quote measured numbers only: pre-spawn setup against its < 1.5 ms bar, the end-to-end delta to the agent's `exec`, per-request latency, idle rss, and the macOS Seatbelt costs measured in development (profile compile 3.7–5.6 ms on a cache miss, cached apply 14–23 µs).
   - Stack auto-detection belongs to `airlock init` alone; `airlock run` detects only the agent command (POL-PROV-005).
   - Enterprise extensibility is claimed only as the `PolicyProvider`/`AuditSink` traits; no control-plane features are implied.
+  - **Agent-agnostic.** airlock wraps a process tree, so the README states that any command runs under `airlock run --` with no SDK or code changes. Every agent or tool it names as an example has a compatibility-matrix scenario (the *Agents* and *MCP servers and custom agents* rows); one that doesn't is not named.
   - No comparison numbers about other sandboxing tools (for example nono) unless they are measured and verified at release time with the same harness.
 
 ## Versioning

@@ -734,9 +734,11 @@ fn repo_004_readme_order() {
     let r = read("README.md");
     let order = [
         "## Demo",
+        "## Quickstart",
         "brew install airlock-sh/tap/airlock",
-        "airlock init",
+        "airlock run -- <any-command>",
         "airlock run -- claude",
+        "airlock init",
         "--yes",
         "## Presets",
         "## Benchmarks",
@@ -761,6 +763,36 @@ fn repo_004_readme_order() {
         r.find(pitch).unwrap() < r.find("## Demo").unwrap(),
         "pitch first"
     );
+    assert!(
+        pitch.contains("airlock run -- <any-command>"),
+        "the pitch leads with any command: {pitch}"
+    );
+    // The quickstart's examples: the agent-agnostic claim, each backed by a compat scenario.
+    let quick = &r[r.find("## Quickstart").unwrap()..r.find("## Presets").unwrap()];
+    for ex in [
+        "airlock run -- claude",
+        "airlock run -- codex",
+        "airlock run -- cursor-agent",
+        "airlock run -- openclaw",
+        "airlock run -- python",
+        "airlock run -- npx",
+        "mcpServers",
+    ] {
+        assert!(quick.contains(ex), "quickstart example {ex:?}");
+    }
+    let presets = &r[r.find("## Presets").unwrap()..r.find("## Benchmarks").unwrap()];
+    assert!(
+        presets.contains("~/.openclaw"),
+        "an example for an agent with no preset"
+    );
+    let compat = read("compat/scenarios.toml");
+    for s in [
+        "OpenClaw starts",
+        "MCP server via npx",
+        "custom Python agent over stdio",
+    ] {
+        assert!(compat.contains(s), "compat scenario {s:?} backs the README");
+    }
     for gap in ["LAN", "KERN_PROCARGS2", "guard", "Keychain"] {
         assert!(r.contains(gap), "documented gap {gap}");
     }

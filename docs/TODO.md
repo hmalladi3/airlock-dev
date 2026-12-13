@@ -6,6 +6,7 @@
 
 ## Up next
 
+- **Agent-agnostic README claims, first nightly run:** the new live scenarios (OpenClaw starts; MCP servers via `npx` and `uvx` answer `initialize` over airlock's stdio) haven't run yet; the nightly job now installs `openclaw` and `uv`. Check `docs/compat.md` after the next nightly, and drop any example from the README whose scenario fails (REL LLD positioning rule). The fixture-mode custom Python and Node stdio agents pass on macOS and Linux
 - **Step 5, CI shake-out on GitHub:** push and fix the CI matrix; give `release.yml` a dry-run path (`workflow_dispatch`, builds every target, skips signing, notarization, publish and the tap) so it can be exercised before the Apple and minisign secrets exist. Expect fixes on the first run (cross builds, `.dwp` paths, notarization of a bare Mach-O)
 - **PSL coupling:** `crates/sandbox-core/data/psl-rules.txt` is the rule list of the pinned `psl`; `data/psl-version` records its version and `build.rs` fails the build if `Cargo.lock` links a different one. Bump all three together
 

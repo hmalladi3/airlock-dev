@@ -1,11 +1,13 @@
 # airlock
 
-Run AI coding agents on your laptop without handing them your SSH keys, cloud credentials and the
-whole internet. `airlock run -- claude` puts the agent in an OS-native sandbox in about a
+Sandbox any AI agent on your laptop with one command: `airlock run -- <any-command>` wraps Claude Code, Codex, Cursor Agent, OpenClaw, MCP servers and your own Python or Node agents, with no SDK and no code changes.
+
+airlock wraps the process, not an API. It puts the agent in an OS-native sandbox in about a
 millisecond: no Docker, no VM, no root, no daemon. It is a single static binary for macOS and
-Linux. The agent sees placeholder secrets that only turn real at the network boundary, and only
-for the host each one is bound to. Destructive actions pause for your approval, and every
-decision goes into a tamper-evident audit log.
+Linux. Everything the command starts (sub-agents, MCP servers, language servers, build tools) runs
+inside the same sandbox. The agent sees placeholder secrets that only turn real at the network
+boundary, and only for the host each one is bound to. Destructive actions pause for your
+approval, and every decision goes into a tamper-evident audit log.
 
 Status: pre-release (0.1.0 in development). Design documents live in [`docs/`](docs/high-level-design.md).
 
@@ -17,15 +19,49 @@ read is denied, the token in the agent's environment is a placeholder, the exfil
 on the allow list, the real token is injected only on the request to `api.github.com`, and the
 force push stops at a terminal prompt.
 
+## Quickstart
+
 ```sh
 brew install airlock-sh/tap/airlock
 cd your-project
-airlock init            # detects your agent and toolchains, writes airlock.toml
-airlock run -- claude
+airlock run -- <any-command>
 ```
 
-`airlock init --yes` accepts every detected default without asking, for scripts and dotfiles.
-When nobody is at the terminal (`--non-interactive`), anything that would prompt is denied.
+Whatever you run today, put `airlock run --` in front of it:
+
+```sh
+airlock run -- claude                    # Claude Code
+airlock run -- codex                     # Codex
+airlock run -- cursor-agent              # Cursor Agent
+airlock run -- openclaw                  # OpenClaw, or any other CLI agent
+airlock run -- python my_agent.py        # your own agent: no SDK, no code changes
+airlock run -- npx -y @modelcontextprotocol/server-filesystem .   # an MCP server
+```
+
+For `claude`, `codex` and `cursor-agent`, `airlock run` applies the matching preset by itself. API
+keys in your environment (`ANTHROPIC_API_KEY`, `OPENAI_API_KEY`, `GITHUB_TOKEN` and others) are
+bound to their providers' hosts by a built-in catalog, so they work without configuration and
+never reach the agent in the clear.
+
+To sandbox one MCP server rather than a whole agent, have your MCP client launch it through
+airlock. JSON-RPC passes through airlock's stdin and stdout unchanged:
+
+```json
+{
+  "mcpServers": {
+    "filesystem": {
+      "command": "airlock",
+      "args": ["run", "--non-interactive", "--quiet", "--",
+               "npx", "-y", "@modelcontextprotocol/server-filesystem", "."]
+    }
+  }
+}
+```
+
+`airlock init` is optional. It detects your agent and toolchains, shows the `airlock.toml` it
+proposes and asks `[y/N]` before writing it; `airlock init --yes` accepts every detected default
+without asking, for scripts and dotfiles. When nobody is at the terminal (`--non-interactive`),
+anything that would prompt is denied.
 
 ## Presets
 
@@ -43,6 +79,25 @@ No preset lets the agent create new ptys. Tools that spawn their own (pexpect, n
 some agents' interactive sub-shells) need `[terminal] new_ptys = true` in your user config, which
 also exposes your other terminals to the agent (see *Security limitations*). Project files can't
 set it.
+
+### Agents without a preset
+
+Any agent runs without one: it gets the base sandbox (the project, a private temp dir, system
+tools) and the catalog's credential bindings. To give it more, add grants to your user config,
+the layer that may reach outside the project. For OpenClaw, a Node CLI that keeps its state in
+`~/.openclaw`:
+
+```toml
+# ~/.config/airlock/config.toml
+version = 1
+extends = ["node"]               # "python" for a Python agent
+[filesystem]
+write = ["~/.openclaw"]          # the agent's own state dir
+[network]
+allow = ["api.example.com"]      # only hosts the catalog doesn't already bind
+```
+
+A project's `airlock.toml` can add grants too, limited to paths inside the project.
 
 `airlock policy explain` prints the resolved policy with each rule's source.
 

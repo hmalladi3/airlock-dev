@@ -39,6 +39,12 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - run: cargo build --release --locked -p airlock
+      # Tools the agent and MCP scenarios need that the runner images lack. A failed install
+      # leaves the scenario reported as "skip", not the job failed.
+      - name: install OpenClaw and uv
+        run: |
+          npm install -g openclaw || echo "openclaw not installed"
+          pipx install uv || echo "uv not installed"
       - run: cargo xtask compat --mode live --out compat/results
       - uses: actions/upload-artifact@v4
         with:

@@ -8,6 +8,9 @@
 #   expect    "pass" (exit 0) or "deny" (non-zero: the documented, intended failure);
 #             `expect_macos` / `expect_linux` override it on that OS
 #   policy    extra policy for the run, written to a scratch user config (a trusted layer)
+#   stdin     piped to airlock's stdin, as an MCP client launching `airlock run -- <server>`
+#             talks to the server over stdio
+#   stdout_has  a string airlock's stdout must contain (the server's reply)
 #   {fixture} in `policy` or `command` is the local fixture server's `ip:port` (xtask
 #             fixture.rs): HTTPS on this machine's private address, trusted through an inherited
 #             SSL_CERT_FILE. Fixture-mode scenarios that use it are skipped when no private
@@ -367,3 +370,69 @@ printf '[registries.fixture]\nindex = "sparse+https://{fixture}/index/"\n' > .ca
 printf '[package]\nname = "demo"\nversion = "0.1.0"\nedition = "2021"\n\n[dependencies]\ntinycrate = { version = "0.1", registry = "fixture" }\n' > Cargo.toml &&
 cargo fetch -q && find cargo-home/registry -name 'tinycrate-0.1.0*' | grep -q .
 '''
+
+# Any command: custom agents and MCP servers over stdio, as a client launches them through
+# `airlock run`. The request goes through airlock's stdin and the reply comes back on its stdout.
+
+[[scenario]]
+name = "custom Python agent over stdio (JSON-RPC)"
+modes = ["fixture", "live"]
+requires = ["python3"]
+stdin = '''{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}
+'''
+stdout_has = '"custom-python"'
+command = '''
+python3 -c '
+import json, sys
+for line in sys.stdin:
+    m = json.loads(line)
+    print(json.dumps({"jsonrpc": "2.0", "id": m["id"], "result": {"serverInfo": {"name": "custom-python"}}}), flush=True)
+'
+'''
+
+[[scenario]]
+name = "custom Node agent over stdio (JSON-RPC)"
+modes = ["fixture", "live"]
+requires = ["node"]
+policy = 'extends = ["node"]'
+stdin = '''{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}
+'''
+stdout_has = '"custom-node"'
+command = '''
+node -e '
+require("readline").createInterface({ input: process.stdin }).on("line", (l) => {
+  const m = JSON.parse(l);
+  console.log(JSON.stringify({ jsonrpc: "2.0", id: m.id, result: { serverInfo: { name: "custom-node" } } }));
+});
+'
+'''
+
+[[scenario]]
+name = "MCP server via npx (stdio initialize)"
+modes = ["live"]
+requires = ["npx"]
+policy = 'extends = ["node"]'
+stdin = '''{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"airlock-compat","version":"0"}}}
+'''
+stdout_has = '"serverInfo"'
+command = "npx -y -q @modelcontextprotocol/server-everything"
+
+[[scenario]]
+name = "MCP server via uvx (stdio initialize)"
+modes = ["live"]
+requires = ["uvx"]
+policy = 'extends = ["python"]'
+stdin = '''{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"airlock-compat","version":"0"}}}
+'''
+stdout_has = '"serverInfo"'
+command = "uvx -q mcp-server-time"
+
+[[scenario]]
+name = "OpenClaw starts"
+modes = ["live"]
+requires = ["openclaw"]
+policy = '''
+extends = ["node"]
+filesystem.write = ["~/.openclaw"]
+'''
+command = "openclaw --version"

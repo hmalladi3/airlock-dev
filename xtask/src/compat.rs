@@ -76,7 +76,14 @@ struct Scenario {
     /// Run outside the sandbox first; non-zero means a prerequisite is missing (skip).
     probe: String,
     command: String,
+    /// Piped to airlock's stdin (an MCP client talking to a server over stdio).
+    stdin: String,
+    /// When set, airlock's stdout must contain it.
+    stdout_has: String,
 }
+
+/// A scenario still running after this is killed and fails.
+const SCENARIO_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(300);
 
 fn scenarios(repo: &Path) -> Result<Vec<Scenario>, String> {
     let p = repo.join("compat/scenarios.toml");
@@ -118,6 +125,8 @@ fn scenarios(repo: &Path) -> Result<Vec<Scenario>, String> {
             policy: get("policy"),
             probe: get("probe"),
             command: get("command"),
+            stdin: get("stdin"),
+            stdout_has: get("stdout_has"),
         });
     }
     Ok(out)
@@ -257,28 +266,30 @@ pub fn run_suite(repo: &Path, mode: &str, out: &Path) -> i32 {
         if let Ok(f) = &fixture {
             cmd.env("SSL_CERT_FILE", &f.ca_file);
         }
+        use std::process::Stdio;
         let child = cmd
             .current_dir(&proj)
             .env("XDG_CONFIG_HOME", dir.join("config"))
             .env("XDG_STATE_HOME", dir.join("state"))
             .env("XDG_CACHE_HOME", dir.join("cache"))
-            .stdin(std::process::Stdio::null())
-            .stdout(std::process::Stdio::null())
-            .stderr(std::process::Stdio::piped())
+            .stdin(if s.stdin.is_empty() {
+                Stdio::null()
+            } else {
+                Stdio::piped()
+            })
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped())
             .spawn();
-        let (code, stderr) = match child.and_then(|c| c.wait_with_output()) {
-            Ok(o) => (
-                o.status.code().unwrap_or(-1),
-                String::from_utf8_lossy(&o.stderr).into_owned(),
-            ),
-            Err(e) => (-1, e.to_string()),
+        let (code, stdout, stderr) = match child {
+            Ok(c) => run_child(c, s.stdin.as_bytes()),
+            Err(e) => (-1, String::new(), e.to_string()),
         };
         // A denial is the agent's command failing; airlock's own abort (125) or a panic (101)
         // is never the intended outcome.
         let ok = if s.expect_deny {
             code != 0 && code != 125 && code != 101
         } else {
-            code == 0
+            code == 0 && (s.stdout_has.is_empty() || stdout.contains(&s.stdout_has))
         };
         if !ok {
             failed += 1;
@@ -317,4 +328,47 @@ pub fn run_suite(repo: &Path, mode: &str, out: &Path) -> i32 {
         return 1;
     }
     (failed > 0) as i32
+}
+
+/// Feed `input` to the child, collect its output, and kill it after [`SCENARIO_TIMEOUT`].
+/// Returns (exit code, stdout, stderr); a timeout is exit -1 with a note on stderr.
+fn run_child(mut c: std::process::Child, input: &[u8]) -> (i32, String, String) {
+    use std::io::{Read, Write};
+    let pipe = |r: Option<Box<dyn Read + Send>>| {
+        std::thread::spawn(move || {
+            let mut b = vec![];
+            if let Some(mut r) = r {
+                let _ = r.read_to_end(&mut b);
+            }
+            String::from_utf8_lossy(&b).into_owned()
+        })
+    };
+    let out = pipe(c.stdout.take().map(|x| Box::new(x) as Box<dyn Read + Send>));
+    let err = pipe(c.stderr.take().map(|x| Box::new(x) as Box<dyn Read + Send>));
+    if let Some(mut w) = c.stdin.take() {
+        let input = input.to_vec();
+        // Closing stdin after the input is the client hanging up; stdio servers then exit.
+        std::thread::spawn(move || {
+            let _ = w.write_all(&input);
+        });
+    }
+    let deadline = std::time::Instant::now() + SCENARIO_TIMEOUT;
+    let code = loop {
+        match c.try_wait() {
+            Ok(Some(st)) => break st.code().unwrap_or(-1),
+            Ok(None) if std::time::Instant::now() < deadline => {
+                std::thread::sleep(std::time::Duration::from_millis(50))
+            }
+            _ => {
+                let _ = c.kill();
+                let _ = c.wait();
+                break -2;
+            }
+        }
+    };
+    let mut stderr = err.join().unwrap_or_default();
+    if code == -2 {
+        stderr.push_str(&format!("\ntimed out after {SCENARIO_TIMEOUT:?}"));
+    }
+    (code, out.join().unwrap_or_default(), stderr)
 }
