@@ -91,6 +91,20 @@ A CI suite (`compat/`) runs real tools inside `airlock run` against live public 
 | pty programs | `pexpect`, `node-pty` spawning a shell: denied by default, passing with the user-layer `[terminal] new_ptys` switch |
 | Proxy-ignoring clients | Node < 22.21 raw `http`, JVM without proxy flags: documented failure mode is a clean connection error |
 
+**Fixture servers.** Per-PR scenarios that need a network peer use one local HTTPS static-file server that `cargo xtask compat` starts, written in `xtask/src/fixture.rs`. It carries no third-party data: every artifact is generated at start-up from text in the source. Contents:
+- a bare git repository for the dumb HTTP protocol;
+- an npm packument and tarball;
+- a PEP 503 index and wheel;
+- a cargo sparse registry with one crate;
+- a plain file for curl.
+
+A part whose generating tool (`git`, `tar`, `python3`) is missing is left out, and its scenarios fail their `requires` check first. Two constraints shape it:
+- **Address.** airlock refuses loopback destinations (EGR-REQ-006), so the server binds the machine's primary private IPv4 address (the default route's source address). Scenarios name it exactly in `network.allow` through the `{fixture}` placeholder. A host with no such address skips the fixture scenarios.
+- **Trust.** Its certificate, for that IP plus `localhost`, comes from a throwaway CA. The runner passes that CA to airlock as the inherited `SSL_CERT_FILE`, so airlock verifies the fixture upstream and puts the CA in the agent's bundle (EGR-TRUST-003). No option weakens verification.
+  - `localhost` is in the certificate because npm's proxy agent sends no server name for IP-literal URLs, and Node then checks the name `localhost`.
+
+Each networked live scenario (git, npm, pip, cargo, curl) has an offline fixture twin.
+
 **Gated empirical checks.** The ten client-behavior checks and three Linux kernel checks recorded in TODO are implemented as named matrix scenarios (`gate:<id>`). Phase 5 tests for the affected components are written only after these scenarios report, and each result updates the LLD it affects.
 
 ## `make bench`
@@ -104,7 +118,7 @@ Runs on the developer's machine; prints a Markdown table and writes `bench/resul
 | Comparison | the same `true` under `docker run --rm alpine true`, and under a Lima VM (`limactl shell default true`, macOS) or Firecracker (Linux) when available; skipped with a note otherwise | reported |
 | Per-request latency | `bench/latency.py` runs the egress crate's `latency` example: the real proxy, CA, CRED substitution and response scrubber in-process, with name resolution and dialing mapped to a local TLS fixture (the binary refuses loopback destinations, EGR-REQ-006). 10 000 keep-alive requests after 200 warm-up, direct to the fixture and through: tunnel, intercept, intercept with substitution + scrubbing; added latency p50/p99 | p99 < 1 ms added |
 | Idle RSS | RSS of the airlock process 5 s after a `sleep 30` agent started | < 15 MB |
-| Real workload | `cargo build` of a fixed mid-size crate and `npm ci` of a fixed lockfile, offline from a local mirror, with and without airlock | reported (overhead %) |
+| Real workload | Each runs in a scratch copy, starting clean every run, with and without airlock. Under airlock, a user layer extends the `rust` or `node` preset, as a real user's would.<br>• `cargo build --offline` of `bench/fixtures/crate`: no dependencies, about a second of generated type-checking and codegen.<br>• `npm ci --offline` of the project `bench/fixtures/npm/make.sh` writes: 20 local tarball dependencies and their lockfile, so no registry or cache is involved.<br>A failed run reports `failed`. | reported (overhead %) |
 | macOS process tracking | fork storm (`cargo build -j`) tracking cost and escape window (PROC pending check) | reported |
 
 - **Reference benchmark hardware** (cited by POL-PERF-001, EGR-PERF-001/002 and the other `*-PERF` specs): an Apple Silicon Mac on the latest macOS, and an x86_64 Linux host on kernel ≥ 6.8, each recorded with exact model, CPU, memory and OS build in `docs/bench.md` (C7).

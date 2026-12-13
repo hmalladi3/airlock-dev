@@ -2,13 +2,16 @@
 #
 # Each scenario runs `command` (sh) inside `airlock run --non-interactive` in a scratch dir.
 #   modes     where it runs: "fixture" (per PR, no network) and/or "live" (nightly, public
-#             endpoints). Local git/npm/TLS fixture servers aren't built yet, so scenarios that
-#             need a server run live only for now.
+#             endpoints). Fixture scenarios that need a server use {fixture}.
 #   requires  tools that must be on PATH, else the scenario is reported as "skip"
 #   probe     a shell command run outside the sandbox first; non-zero also means "skip"
 #   expect    "pass" (exit 0) or "deny" (non-zero: the documented, intended failure);
 #             `expect_macos` / `expect_linux` override it on that OS
 #   policy    extra policy for the run, written to a scratch user config (a trusted layer)
+#   {fixture} in `policy` or `command` is the local fixture server's `ip:port` (xtask
+#             fixture.rs): HTTPS on this machine's private address, trusted through an inherited
+#             SSL_CERT_FILE. Fixture-mode scenarios that use it are skipped when no private
+#             address exists.
 # Gate scenarios (`gate:<id>`) are the empirical checks from docs/TODO.md (REL-COMPAT-003);
 # `affects` names the LLD that records the result, and `status` becomes "reported" once the
 # result is written there (REL-COMPAT-004).
@@ -302,3 +305,65 @@ modes = ["fixture"]
 affects = "docs/llds/process-supervision.md"
 status = "pending"
 command = "test -r /proc/self/task/$$/children || test \"$(uname -s)\" = Darwin"
+
+
+# Offline variants of the networked scenarios, against the local fixture server.
+
+[[scenario]]
+name = "curl tunneled to the fixture"
+modes = ["fixture"]
+requires = ["curl"]
+policy = 'network.allow = ["{fixture}"]'
+command = "curl -fsS -o /dev/null https://{fixture}/hello.txt"
+
+[[scenario]]
+name = "git clone https from the fixture"
+modes = ["fixture"]
+requires = ["git"]
+policy = 'network.allow = ["{fixture}"]'
+command = "git clone -q https://{fixture}/repo.git r && test -f r/README"
+
+[[scenario]]
+name = "npm ci from the fixture registry"
+modes = ["fixture"]
+requires = ["npm"]
+policy = '''
+extends = ["node"]
+network.allow = ["{fixture}"]
+'''
+command = '''
+echo 'registry=https://{fixture}/npm/' > .npmrc &&
+echo '{"name":"d","version":"1.0.0","dependencies":{"left-pad":"1.3.0"}}' > package.json &&
+npm install --package-lock-only -q --no-audit --no-fund && npm ci -q --no-audit --no-fund && test -f node_modules/left-pad/index.js
+'''
+
+[[scenario]]
+name = "pip install from the fixture index"
+modes = ["fixture"]
+requires = ["python3"]
+probe = "python3 -c 'import ensurepip, venv'"
+policy = '''
+extends = ["python"]
+network.allow = ["{fixture}"]
+'''
+command = '''
+python3 -m venv v &&
+v/bin/pip install -q --no-cache-dir --disable-pip-version-check \
+  --index-url https://{fixture}/simple/ tinypkg &&
+v/bin/python -c 'import tinypkg; assert tinypkg.ANSWER == 42'
+'''
+
+[[scenario]]
+name = "cargo fetch from the fixture registry"
+modes = ["fixture"]
+requires = ["cargo"]
+policy = '''
+extends = ["rust"]
+network.allow = ["{fixture}"]
+'''
+command = '''
+export CARGO_HOME="$PWD/cargo-home" && mkdir -p .cargo src && : > src/lib.rs &&
+printf '[registries.fixture]\nindex = "sparse+https://{fixture}/index/"\n' > .cargo/config.toml &&
+printf '[package]\nname = "demo"\nversion = "0.1.0"\nedition = "2021"\n\n[dependencies]\ntinycrate = { version = "0.1", registry = "fixture" }\n' > Cargo.toml &&
+cargo fetch -q && find cargo-home/registry -name 'tinycrate-0.1.0*' | grep -q .
+'''

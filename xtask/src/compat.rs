@@ -173,6 +173,20 @@ pub fn run_suite(repo: &Path, mode: &str, out: &Path) -> i32 {
     let mut results = vec![];
     let mut failed = 0;
     let base = std::env::temp_dir().join(format!("airlock-compat-{}", std::process::id()));
+    // The local fixture server, started once if a selected scenario uses it.
+    let uses_fixture =
+        |s: &Scenario| s.policy.contains("{fixture}") || s.command.contains("{fixture}");
+    let fixture = if list
+        .iter()
+        .any(|s| s.modes.iter().any(|m| m == mode) && uses_fixture(s))
+    {
+        crate::fixture::start(&base.join("fixture")).map_err(|e| {
+            eprintln!("fixture server unavailable: {e}");
+            e
+        })
+    } else {
+        Err(String::new())
+    };
     for (i, s) in list
         .iter()
         .filter(|s| s.modes.iter().any(|m| m == mode))
@@ -183,6 +197,17 @@ pub fn run_suite(repo: &Path, mode: &str, out: &Path) -> i32 {
             results.push(serde_json::json!({"name": s.name, "result": "skip", "note": format!("not installed: {missing:?}")}));
             continue;
         }
+        if uses_fixture(s)
+            && let Err(e) = &fixture
+        {
+            results.push(serde_json::json!({"name": s.name, "result": "skip", "note": format!("no fixture server: {e}")}));
+            continue;
+        }
+        let sub = |t: &str| match &fixture {
+            Ok(f) => t.replace("{fixture}", &f.addr),
+            Err(_) => t.to_string(),
+        };
+        let (policy, command) = (sub(&s.policy), sub(&s.command));
         if !s.probe.is_empty() {
             let ok = std::process::Command::new("sh")
                 .args(["-c", &s.probe])
@@ -201,10 +226,7 @@ pub fn run_suite(repo: &Path, mode: &str, out: &Path) -> i32 {
         let made = std::fs::create_dir_all(&proj)
             .and_then(|_| std::fs::create_dir_all(&cfg))
             .and_then(|_| {
-                std::fs::write(
-                    cfg.join("config.toml"),
-                    format!("version = 1\n{}\n", s.policy),
-                )
+                std::fs::write(cfg.join("config.toml"), format!("version = 1\n{policy}\n"))
             })
             .and_then(|_| {
                 // airlock's integrity check refuses group- or world-writable config (umask 002).
@@ -220,16 +242,22 @@ pub fn run_suite(repo: &Path, mode: &str, out: &Path) -> i32 {
             return 1;
         }
         let started = std::time::Instant::now();
-        let child = std::process::Command::new(&airlock)
-            .args([
-                "run",
-                "--non-interactive",
-                "--quiet",
-                "--",
-                "/bin/sh",
-                "-c",
-                &s.command,
-            ])
+        let mut cmd = std::process::Command::new(&airlock);
+        cmd.args([
+            "run",
+            "--non-interactive",
+            "--quiet",
+            "--",
+            "/bin/sh",
+            "-c",
+            &command,
+        ]);
+        // The fixture CA, inherited: airlock trusts it upstream and adds it to the agent's
+        // bundle (EGR-TRUST-003).
+        if let Ok(f) = &fixture {
+            cmd.env("SSL_CERT_FILE", &f.ca_file);
+        }
+        let child = cmd
             .current_dir(&proj)
             .env("XDG_CONFIG_HOME", dir.join("config"))
             .env("XDG_STATE_HOME", dir.join("state"))

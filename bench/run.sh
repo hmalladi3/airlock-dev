@@ -69,8 +69,14 @@ main() {
     rss_mb=$(awk -v k="$rss_kb" 'BEGIN { printf "%.1f", k / 1024 }')
 
     # Real workloads on offline fixtures, with and without airlock.
-    cargo_pct=$(workload cargo "$root/bench/fixtures/crate" "cargo build --offline -q")
-    npm_pct=$(workload npm "$root/bench/fixtures/npm" "npm ci --offline -q")
+    cargo_pct=skipped npm_pct=skipped
+    if command -v cargo >/dev/null; then
+        cp -R "$root/bench/fixtures/crate" "$work/crate"
+        cargo_pct=$(workload rust "$work/crate" "rm -rf target && cargo build --offline -q")
+    fi
+    if command -v npm >/dev/null && sh "$root/bench/fixtures/npm/make.sh" "$work/npm" >/dev/null 2>&1; then
+        npm_pct=$(workload node "$work/npm" "rm -rf node_modules && npm ci --offline -q --no-audit --no-fund")
+    fi
 
     # macOS: process-tracking cost under a fork storm.
     fork_ms=skipped
@@ -188,12 +194,18 @@ request_latency() {
     printf '"%s": {"added_p50_ms": null, "added_p99_ms": null}' "$mode"
 }
 
-# Overhead in percent of a workload under airlock, or "skipped" when its fixture is missing.
+# Overhead in percent of a workload in $2 under airlock, with the user layer extending preset
+# $1 as a real user's would, or "failed" when either run fails.
 workload() {
-    tool=$1 dir=$2 cmd=$3
-    if [ ! -d "$dir" ] || ! command -v "$tool" >/dev/null; then echo skipped; return; fi
+    preset=$1 dir=$2 cmd=$3
+    cfg="$work/wl-$preset"
+    mkdir -p "$cfg/airlock"
+    printf 'version = 1\nextends = ["%s"]\n' "$preset" >"$cfg/airlock/config.toml"
+    chmod 700 "$cfg" "$cfg/airlock"
+    chmod 600 "$cfg/airlock/config.toml"
     plain=$(cd "$dir" && median_ms "sh -c '$cmd'")
-    boxed=$(cd "$dir" && median_ms "$airlock run --non-interactive --quiet -- sh -c '$cmd'")
+    boxed=$(cd "$dir" && XDG_CONFIG_HOME=$cfg median_ms "$airlock run --non-interactive --quiet -- sh -c '$cmd'")
+    case "$plain$boxed" in *skipped*) echo failed; return ;; esac
     awk -v p="$plain" -v b="$boxed" 'BEGIN { printf "%.1f", (b - p) / p * 100 }'
 }
 

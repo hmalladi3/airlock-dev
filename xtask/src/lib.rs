@@ -2,6 +2,7 @@
 
 pub mod bench;
 pub mod compat;
+pub mod fixture;
 pub mod size;
 pub mod specs;
 

@@ -2,11 +2,10 @@
 
 ## In progress
 
-- **Step 4, offline compat and bench fixtures:** in progress
+- **Step 5, CI shake-out on GitHub:** next, after review of the Step 4 commits
 
 ## Up next
 
-- **Step 4 scope:** local fixture servers for the `xtask compat` scenarios that run only live today (git, npm, curl, pip, cargo); `cargo build` and `npm ci` fixtures for `make bench` (`bench/fixtures/crate`, `bench/fixtures/npm`)
 - **Step 5, CI shake-out on GitHub:** push and fix the CI matrix; give `release.yml` a dry-run path (`workflow_dispatch`, builds every target, skips signing, notarization, publish and the tap) so it can be exercised before the Apple and minisign secrets exist. Expect fixes on the first run (cross builds, `.dwp` paths, notarization of a bare Mach-O)
 - **PSL coupling:** `crates/sandbox-core/data/psl-rules.txt` is the rule list of the pinned `psl`; `data/psl-version` records its version and `build.rs` fails the build if `Cargo.lock` links a different one. Bump all three together
 
@@ -27,6 +26,8 @@
 
 ## Done
 
+- 2026-12-12: Step 4, offline compat and bench fixtures. `xtask compat` starts a local HTTPS fixture server (`xtask/src/fixture.rs`: dumb-HTTP git repo, npm packument and tarball, PEP 503 index and wheel, cargo sparse registry, plain file) on the private IP, trusted through an inherited `SSL_CERT_FILE`; offline twins of the git, npm, pip, cargo and curl scenarios pass on macOS, al-k68 and al-k515 (npm: macOS only; the VMs have no npm). `make bench` measures `cargo build --offline` of `bench/fixtures/crate` and `npm ci --offline` of the project `bench/fixtures/npm/make.sh` writes (reference Mac: 3.5 % and 17.2 % overhead)
+- 2026-12-12: Sandbox gaps found by the fixture suite. macOS: the slot temp dir and marker grants preceded the state-dir deny that POL protects and were shadowed, so `TMPDIR` was unwritable in real sessions and the marker unreadable; they now follow the denies (MAC-FS-005 reworded). macOS: `/private/etc/apache2/mime.types` readable (Python `mimetypes`, MAC-FS-003). Linux: OS-release files (`lsb-release`, `debian_version`, `redhat-release`, `system-release`, `alpine-release`) readable for pip's `distro` (LNX-FS-004)
 - 2026-12-12: Step 3: HTTP/2 end to end on intercepted connections (EGR-TLS-003, EGR-TLS-006, EGR-H2-001..012): `h2` crate on a per-connection current-thread tokio runtime started only after `h2` is negotiated, stream-to-stream bridging, per-stream validation (pseudo-headers, `Host` vs `:authority`, no extended CONNECT), pipeline on the blocking pool, end-to-end flow control, per-stream scrubbing and audit. `egr_h2` 14 tests; `curl --http2` through airlock to github.com returns HTTP/2 200. `egr_proxy` `perf_002` made best of three (it failed once under a full parallel run on al-k515). The Lima VMs' disks had filled; their stale target dirs were cleared
 - 2026-12-12: Step 2 gaps closed. macOS `ttyname` works under Seatbelt: it lists `/dev`, now allowed on the directory itself only (MAC-BASE-017). Found on the way: the compiled-profile cache was keyed by policy hash, so a new airlock or a host change kept applying old bytecode; it is now keyed by the profile text's SHA-256 (MAC-CACHE-001). `claude-code` and `codex` read npm global installs under nvm, volta, fnm, asdf, mise, bun and `~/.npm-global`, never all of `~/.local` (CLI-PRE-007). LNX-SELF-002 tested against the real binary (`/proc/<pid>/cmdline` and `environ` while the agent runs). EGR-MODE-002's proxy test uses a short peek timeout via `ProxyConfig.peek_timeout` (0.35 s instead of 10 s); a unit test pins the 10 s constant. README named `airlock policy show`, which doesn't exist (`policy explain`)
 - 2026-12-12: Review backlog signed off: every Batch 2–4 implementation-time decision and test correction previously listed under *Waiting on the user* (slot temp dir exemption, `user_cancelled`, atomic GATE-GRD-009 restore, one audit clock, minimal D-Bus Secret Service client, EGR error bodies and corporate-proxy behaviour, `ProxyHooks.ws_scrubber`, no-`gix` GATE readers, leader/follower supervisor, LNX-SIG-001 and MAC-BASE-001 wording, repo-wide `cargo fmt`, REL artefact paths and archive names, gate scenario names)
