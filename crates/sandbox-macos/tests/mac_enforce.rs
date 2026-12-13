@@ -683,16 +683,28 @@ mod mac {
     pub fn fs_004_slot_tmp_writable_and_tmpdir_set() {
         let s = session();
         let tmp = s.claim.tmp_dir().to_path_buf();
+        // As in a real session: the state dir, which holds the slot dir, is protected.
+        let spec = SandboxSpec {
+            deny: vec![s.state_dir.clone()],
+            ..s.spec()
+        };
         let (_st, r) = s.run(
-            &s.spec(),
+            &spec,
             &format!(
-                "create {}/x; create /private/tmp/airlock-test-{}",
+                "create {}/x; create /private/tmp/airlock-test-{}; read {}; read {}/slots/ports.toml",
                 tmp.display(),
-                rand_suffix()
+                rand_suffix(),
+                s.claim.marker().display(),
+                s.state_dir.display()
             ),
         );
         assert_eq!(r[0], "ok", "{r:?}");
         assert!(denied(&r[1]), "shared /tmp is not granted: {r:?}");
+        assert!(!denied(&r[2]), "the slot marker stays readable: {r:?}");
+        assert!(
+            denied(&r[3]),
+            "the rest of the state dir stays protected: {r:?}"
+        );
     }
 
     // @spec MAC-FS-005, MAC-ESC-003

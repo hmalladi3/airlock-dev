@@ -52,6 +52,18 @@ fn generated() -> (tempfile::TempDir, SandboxSpec, Profile) {
     (d, s, p)
 }
 
+/// The last allow other than the slot grants, which follow the denies (MAC-FS-005).
+fn last_allow(f: &[String]) -> usize {
+    let slot = slot();
+    f.iter()
+        .rposition(|x| {
+            x.starts_with("(allow")
+                && !x.contains(&q(&slot.tmp_dir))
+                && !x.contains(&q(&slot.marker))
+        })
+        .unwrap()
+}
+
 fn q(p: &Path) -> String {
     sbpl_string(p.to_str().unwrap())
 }
@@ -168,7 +180,7 @@ fn base_003_setuid_binaries_denied() {
             "{b}"
         );
     }
-    let last_allow = f.iter().rposition(|x| x.starts_with("(allow")).unwrap();
+    let last_allow = last_allow(&f);
     let first_setuid = f.iter().position(|x| x.contains("/usr/bin/sudo")).unwrap();
     assert!(
         first_setuid > last_allow,
@@ -437,6 +449,7 @@ fn fs_003_base_read_grants() {
         "resolv.conf",
         "services",
         "protocols",
+        "apache2/mime.types",
     ] {
         assert!(
             reads.contains(&format!("\"/private/etc/{e}\"")),
@@ -490,7 +503,7 @@ fn fs_004_base_write_grants() {
 fn fs_005_trailing_explicit_denies() {
     let (_d, s, p) = generated();
     let f = forms(&p.text);
-    let last_allow = f.iter().rposition(|x| x.starts_with("(allow")).unwrap();
+    let last_allow = last_allow(&f);
     let d1 = f
         .iter()
         .position(|x| *x == format!("(deny file-read* file-write* (subpath {}))", q(&s.deny[0])))
@@ -508,6 +521,44 @@ fn fs_005_trailing_explicit_denies() {
         d1 > last_allow && d2 > last_allow,
         "denies come after every allow"
     );
+}
+
+// @spec MAC-FS-005, MAC-FS-004
+#[test]
+fn fs_005_slot_grants_follow_the_state_dir_deny() {
+    // The real session protects the whole state dir (POL-PROT-002), which holds the slot dir.
+    let s = SandboxSpec {
+        deny: vec!["/Users/u/.local/state/airlock".into()],
+        ..Default::default()
+    };
+    let f = forms(&generate(&s, &slot(), &host()).text);
+    let deny = f
+        .iter()
+        .position(|x| {
+            x == "(deny file-read* file-write* (subpath \"/Users/u/.local/state/airlock\"))"
+        })
+        .expect("state dir deny");
+    let tmp = f
+        .iter()
+        .rposition(|x| {
+            x.starts_with("(allow file-read* file-write*")
+                && x.contains(&format!("(subpath {})", q(&slot().tmp_dir)))
+        })
+        .expect("slot tmp grant");
+    let marker = f
+        .iter()
+        .rposition(|x| x.starts_with("(allow file-read*") && x.contains(&q(&slot().marker)))
+        .expect("marker rule");
+    assert!(tmp > deny && marker > deny, "{f:#?}");
+    // Nothing else is allowed after the denies.
+    for x in &f[deny..] {
+        assert!(
+            !x.starts_with("(allow")
+                || x.contains(&q(&slot().tmp_dir))
+                || x.contains(&q(&slot().marker)),
+            "{x}"
+        );
+    }
 }
 
 // @spec MAC-FS-006
@@ -600,7 +651,7 @@ fn net_004_direct_dns_denied() {
             .contains("com.apple.SystemConfiguration.DNSConfiguration")
     );
     let f = forms(&p.text);
-    let last_allow = f.iter().rposition(|x| x.starts_with("(allow")).unwrap();
+    let last_allow = last_allow(&f);
     let i = f
         .iter()
         .position(|x| x.starts_with("(deny") && x.contains("/private/var/run/mDNSResponder"))

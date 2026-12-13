@@ -47,6 +47,12 @@ pub const BASE_ETC: &[&str] = &[
     "pki",
     "alternatives",
     "os-release",
+    // OS identification: pip's `distro` opens the release files it finds.
+    "lsb-release",
+    "debian_version",
+    "redhat-release",
+    "system-release",
+    "alpine-release",
     "mime.types",
 ];
 /// The base write grants besides `{tmp}` (LNX-FS-004).

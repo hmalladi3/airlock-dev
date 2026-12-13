@@ -46,11 +46,13 @@ Terms used throughout:
 
 - [x] **MAC-FS-001**: For each policy `read` path, the profile shall allow `file-read*` and `process-exec*`. For each `write` path, it shall allow `file-read*`, `file-write*` and `process-exec*`. Every path shall be emitted as an escaped string literal in POL canonical form.
 - [x] **MAC-FS-002**: The system shall omit from the profile any grant whose path does not exist at session start, and list it in `sandbox.applied` (POL-PATH-007).
-- [x] **MAC-FS-003**: The profile shall grant read access to the root directory itself (not its tree), `/usr`, `/bin`, `/sbin`, `/System`, `/Library/Apple`, the `/private/etc` entries `hosts`, `passwd`, `group`, `localtime`, `ssl`, `resolv.conf`, `services` and `protocols`, `/private/var/db/timezone`, the dyld shared cache, `/opt/homebrew` (or `/usr/local` on Intel), `/Library/Developer/CommandLineTools`, `/Applications/Xcode.app` where present, and `/private/var/db/xcode_select_link`.
+- [x] **MAC-FS-003**: The profile shall grant read access to the root directory itself (not its tree), `/usr`, `/bin`, `/sbin`, `/System`, `/Library/Apple`, the `/private/etc` entries `hosts`, `passwd`, `group`, `localtime`, `ssl`, `resolv.conf`, `services`, `protocols` and `apache2/mime.types`, `/private/var/db/timezone`, the dyld shared cache, `/opt/homebrew` (or `/usr/local` on Intel), `/Library/Developer/CommandLineTools`, `/Applications/Xcode.app` where present, and `/private/var/db/xcode_select_link`.
 - [x] **MAC-FS-004**: The profile shall grant write access to `/dev/null`, `/dev/zero`, `/dev/random`, `/dev/urandom`, `/dev/tty`, and the slot temp dir.
 - [x] **MAC-FS-005**: The profile shall end with explicit denies:
   - `file-read*` and `file-write*` on every protected path;
   - `file-write*` and `file-link` on every persistence path.
+
+  After them it shall emit only the slot temp dir grant (MAC-FS-004), the slot marker read rule and the `[terminal] new_ptys` grants. The slot dir lies inside the protected state dir (POL-PROT-002), so these grants must follow its deny to take effect.
 - [x] **MAC-FS-006**: The profile shall mark denials of known-noisy probes with `(with no-log)`.
 
 ## Profile: Network

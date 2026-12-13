@@ -95,6 +95,8 @@ const BASE_ETC: &[&str] = &[
     "resolv.conf",
     "services",
     "protocols",
+    // Python's mimetypes stats it, then fails if the open is denied.
+    "apache2/mime.types",
 ];
 
 /// Base write grants on devices (MAC-FS-004).
@@ -375,12 +377,6 @@ pub fn generate(spec: &SandboxSpec, slot: &SlotValues, host: &Host) -> Profile {
         .map(|d| format!(" (literal {})", sbpl_string(d)))
         .collect();
     line(format!("(allow file-read* file-write*{devs})"));
-    line(format!(
-        "(allow file-read* file-write* (subpath {}))",
-        ps(&slot.tmp_dir)
-    ));
-    line("; Slot marker: sandbox_check on it identifies this slot's processes".into());
-    line(format!("(allow file-read* (literal {}))", ps(&slot.marker)));
     if let Some(t) = &host.user_temp {
         line("; xcrun's tool-path cache: read only, after the var/folders deny".into());
         line(format!(
@@ -445,6 +441,15 @@ pub fn generate(spec: &SandboxSpec, slot: &SlotValues, host: &Host) -> Profile {
     for p in &spec.deny_write {
         line(format!("(deny file-write* file-link (subpath {}))", ps(p)));
     }
+    // The slot dir lies inside the protected state dir, so its grants must follow that deny
+    // (MAC-FS-005).
+    line("; Slot grants: after the denies, which cover the state dir holding them".into());
+    line(format!(
+        "(allow file-read* file-write* (subpath {}))",
+        ps(&slot.tmp_dir)
+    ));
+    line("; Slot marker: sandbox_check on it identifies this slot's processes".into());
+    line(format!("(allow file-read* (literal {}))", ps(&slot.marker)));
     if spec.new_ptys {
         line("; [terminal] new_ptys: the agent may create ptys and open their slaves".into());
         line("(allow pseudo-tty)".into());

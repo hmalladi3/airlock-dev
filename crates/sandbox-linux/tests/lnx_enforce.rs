@@ -359,7 +359,7 @@ mod lnx {
         let (_st, r) = s.run(
             &s.spec(),
             &format!(
-                "read /usr/bin/env; read /etc/passwd; read /etc/resolv.conf; read /etc/shadow; read /etc/hostname; write /dev/null; read /dev/urandom; read /sys/devices/system/cpu/online; create {}/x; ls /etc",
+                "read /usr/bin/env; read /etc/passwd; read /etc/resolv.conf; read /etc/shadow; read /etc/hostname; write /dev/null; read /dev/urandom; read /sys/devices/system/cpu/online; create {}/x; ls /etc; read /etc/debian_version",
                 s.tmp.display()
             ),
         );
@@ -370,6 +370,10 @@ mod lnx {
         );
         assert_eq!(&r[5..9], &["ok", "ok", "ok", "ok"], "{r:?}");
         assert!(denied(&r[9]), "/etc is not granted as a tree: {r:?}");
+        // OS identification files, which pip's `distro` opens (Debian-family test hosts).
+        if std::path::Path::new("/etc/debian_version").exists() {
+            assert_eq!(r[10], "ok", "{r:?}");
+        }
     }
 
     // @spec LNX-FS-005
