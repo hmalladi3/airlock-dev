@@ -736,26 +736,27 @@ fn dns_001_pool_and_queue() {
     // The lookups block on a gate, so the pool and queue fill however slow the machine is.
     let (r, f, _) = resolver(Duration::from_millis(1), DnsConfig::default());
     *f.closed.lock().unwrap() = true;
-    let started = Arc::new(AtomicUsize::new(0));
-    let hs: Vec<_> = (0..68)
-        .map(|i| {
-            let (r, started) = (r.clone(), started.clone());
-            std::thread::spawn(move || {
-                started.fetch_add(1, Ordering::SeqCst);
-                r.resolve(&format!("h{i}.example"))
+    let spawn = |range: std::ops::Range<usize>| -> Vec<_> {
+        range
+            .map(|i| {
+                let r = r.clone();
+                std::thread::spawn(move || r.resolve(&format!("h{i}.example")))
             })
-        })
-        .collect();
-    // Wait until the workers hold 4 lookups and 64 wait in the queue; with the workers held at
-    // the gate, nothing leaves it.
-    let deadline = Instant::now() + Duration::from_secs(30);
-    while (started.load(Ordering::SeqCst) < 68
-        || f.calls.load(Ordering::SeqCst) < 4
-        || r.queued() < 64)
-        && Instant::now() < deadline
-    {
-        std::thread::sleep(Duration::from_millis(10));
-    }
+            .collect()
+    };
+    let wait = |done: &dyn Fn() -> bool| {
+        let deadline = Instant::now() + Duration::from_secs(30);
+        while !done() && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    };
+    // Two phases: the workers take the first 4 before the rest arrive. Otherwise a slow machine
+    // can queue all 68 before any worker starts, turning the last 4 away as Busy.
+    let mut hs = spawn(0..4);
+    wait(&|| f.calls.load(Ordering::SeqCst) == 4);
+    hs.extend(spawn(4..68));
+    // With the workers held at the gate, nothing leaves the queue.
+    wait(&|| r.queued() == 64);
     assert_eq!(r.queued(), 64, "64 queued");
     assert_eq!(f.calls.load(Ordering::SeqCst), 4, "4 threads");
     assert_eq!(
