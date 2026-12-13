@@ -2,7 +2,7 @@
 
 ## In progress
 
-- **Step 5, CI shake-out on GitHub:** in progress. First fixes committed: musl `pthread_t`, `/etc/gitconfig` (LNX-FS-004), virtme-ng invocation (cargo on PATH, runner user, latest stable from kernel.org, no-Landlock via `lsm=`), macOS x86_64 leg on `macos-15-intel`, `pty_003` timing. `release.yml` dry-run path added (REL-CI-006); to run from the Actions tab after the push
+- **Step 5, CI shake-out on GitHub:** in progress. Release dry run (REL-CI-006) green end to end on `2dc948e`: musl and universal2 builds, packaging, archive smoke tests on Ubuntu 22.04/24.04 (x86_64, arm64) and macOS 15 Intel/15/26. CI green except the kernel legs (dns_001, minimal-guest assumptions) and one macos-26 pty flake, fixed in `98a0504` and `47b441b` awaiting a run
 
 ## Up next
 
