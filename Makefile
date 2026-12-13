@@ -5,7 +5,7 @@ RELAX ?= 1
 .PHONY: bench bench-check
 
 bench:
-	cargo build --release --locked -p airlock
+	cargo build --profile bench --locked -p airlock
 	sh bench/run.sh
 
 bench-check:

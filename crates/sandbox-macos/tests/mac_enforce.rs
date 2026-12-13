@@ -884,14 +884,20 @@ mod mac {
     // @spec PROC-TRACK-005
     pub fn track_005_fork_bursts_coalesced() {
         let s = session();
-        let script: Vec<String> = (0..60).map(|_| "spawn_sleep 1500".to_string()).collect();
+        let script: Vec<String> = (0..60).map(|_| "spawn_sleep 5000".to_string()).collect();
         let (agent, _o) = s.start(
             &s.spec(),
-            &format!("sleep 100; {}; sleep 500", script.join("; ")),
+            &format!("sleep 100; {}; sleep 3000", script.join("; ")),
         );
         let mut t =
             MacTracker::new(agent, s.claim.marker().to_path_buf(), SystemTime::now()).unwrap();
-        pump(&mut t, Duration::from_millis(900));
+        // Let the burst happen before polling, so its fork events queue up together even when
+        // a loaded machine spreads the 60 spawns out; then poll until all are seen.
+        std::thread::sleep(Duration::from_millis(1500));
+        let deadline = Instant::now() + Duration::from_secs(4);
+        while Instant::now() < deadline && (t.tracked().len() < 50 || t.stats().forks_seen < 60) {
+            pump(&mut t, Duration::from_millis(100));
+        }
         let st = t.stats();
         let n = t.tracked().len();
         for p in t.tracked() {

@@ -310,7 +310,9 @@ fn run_007_wait_input() -> Result<(), Failed> {
             libc::sigemptyset(&mut set);
             libc::sigaddset(&mut set, sig);
             libc::pthread_sigmask(libc::SIG_BLOCK, &set, std::ptr::null_mut());
-            libc::kill(libc::getpid(), sig);
+            // Directed at this thread, where it is blocked. A process-directed `kill` can be
+            // delivered to another thread of the test process and never become pending here.
+            libc::pthread_kill(libc::pthread_self(), sig);
         }
         let got = run::wait_input(p3[0])?;
         check(got == Wait::Cancelled, format!("signal {sig}: {got:?}"))?;

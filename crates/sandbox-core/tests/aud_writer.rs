@@ -1029,8 +1029,13 @@ fn open_run_is_flushed_within_about_a_second_without_further_events() {
     let (w, h) = AuditWriter::start(config(&dir), vec![], header()).unwrap();
     h.send(denied_connect(1, "10.9.9.9:22")).unwrap();
     h.send(denied_connect(2, "10.9.9.9:22")).unwrap();
-    thread::sleep(Duration::from_millis(1400));
-    let mid = local_json(&dir);
+    // About a second; allow for a loaded machine, but not for "only at the seal".
+    let t0 = std::time::Instant::now();
+    let mut mid = local_json(&dir);
+    while types(&mid).len() < 2 && t0.elapsed() < Duration::from_secs(4) {
+        thread::sleep(Duration::from_millis(50));
+        mid = local_json(&dir);
+    }
     assert_eq!(
         types(&mid),
         ["session.start", "audit.coalesced"],

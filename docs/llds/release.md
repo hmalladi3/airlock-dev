@@ -95,7 +95,7 @@ A CI suite (`compat/`) runs real tools inside `airlock run` against live public 
 
 ## `make bench`
 
-Runs on the developer's machine; prints a Markdown table and writes `bench/results/<host>-<date>.json`.
+Runs on the developer's machine; prints a Markdown table and writes `bench/results/<host>-<date>.json`. It builds with `[profile.bench]`: the release settings with thin LTO and 16 codegen units, so the build takes under a minute instead of the fat-LTO link's twenty (Cargo writes it to `target/release`). Start-up measured the same within noise under both on the reference Mac (fat 1.22 ms, thin 1.22–1.33 ms p50).
 
 | Benchmark | Method | Bar |
 |---|---|---|

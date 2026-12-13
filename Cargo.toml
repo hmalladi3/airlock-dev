@@ -17,3 +17,10 @@ codegen-units = 1
 panic = "unwind"
 split-debuginfo = "packed"
 strip = "symbols"
+
+# `make bench`: release settings with thin LTO and parallel codegen, so a benchmark build takes
+# under a minute rather than the fat-LTO link's twenty. Cargo writes it to target/release.
+[profile.bench]
+inherits = "release"
+lto = "thin"
+codegen-units = 16

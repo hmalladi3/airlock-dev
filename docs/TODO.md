@@ -49,7 +49,6 @@
   - **gnome-keyring installed in al-k515** (with `libsecret-tools`) for the Secret Service tests; the test skips when no provider is running or the keyring is locked
   - **Not wired yet:** `ttyname` fails inside the macOS sandbox (it enumerates `/dev`; MAC profile)
   - **REL choices:** the `[profile.release]` uses `split-debuginfo = "packed"` + `strip = "symbols"` so `.debug`/`.dSYM` ship separately; compat runs scenarios in-process from `cargo xtask compat` (no `compat/run.sh`); scenarios that need a server (git, npm, curl) run live only until local fixture servers exist; bench request latency reports `null` until `bench/latency.py` (TLS fixture client) exists; library crates are publishable with versioned path deps; README limitations kept under `### Security limitations` inside `## Threat model` so MAC-GAP-001 and REL-REPO-004 both hold; old clippy findings in test files fixed so CI's `-D warnings` passes
-  - **`aud_writer` `open_run_is_flushed_within_about_a_second…` is timing-sensitive:** fails under the full parallel workspace run on macOS, passes alone
 
 - **Batch 4 Phase 5 decisions (CLI + REL), for review:**
   - **CLI LLD base layer narrowed** (*Built-in base layer*): it now lists only what POL's `base_layer` holds. Platform base grants stay with LNX/MAC and built-in gate rules with GATE (`[builtin]`). This closes the cross-segment item from Batch 3
@@ -95,6 +94,7 @@
 
 ## Done
 
+- 2026-12-12: `[profile.bench]` (thin LTO, 16 codegen units; `make bench` builds in ~25 s). Timing-sensitive tests made condition-based: `track_005`, `EGR-PERF-001` (best of three rounds), `aud_writer` idle flush; `cli_session` `run_007` sent a process-directed signal another thread could take, hanging the run (now `pthread_kill`). Full green: workspace tests, clippy and fixture compat on macOS 15.6, Linux 5.15 and 6.8
 - 2026-12-12: `airlock guard review` wired to GATE's stored state: the snapshot's `project` record, `quarantine/manifest` and `quarantine/resolved` (GATE-GRD-017..019, CLI-GRD-001..003); a developer's deny on a prompt records `user_cancelled` (GATE-CH-001). Test races fixed in `gate_guard` (`grd_006_009` hook written non-atomically, `grd_011` event after the write)
 - 2026-12-12: Pre-launch macOS compat fixes: base layer reads git's global config (CLI-BASE-001); `kern.version`/`hw.machine` sysctls for `uname`/Node (MAC-BASE-009); read-only `xcrun_db` in the Darwin user temp dir (MAC-BASE-015); user-layer `[terminal] new_ptys` switch, off by default (POL-FILE-008, POL-MERGE-013, MAC-BASE-014, LNX-FS-010; MAC/LNX Open Q1 resolved); compat scenarios gain `expect_<os>` and `probe`, the multiprocessing scenario passes on macOS, and the runner writes its config 0700/0600. Fixture compat green on macOS 15.6, Linux 5.15 and 6.8
 - 2026-12-12: Start-up bar restated as airlock's pre-spawn setup (`setup_ns`, CLI-PERF-002); end-to-end exec delta published in `docs/bench.md` and README
