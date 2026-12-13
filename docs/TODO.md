@@ -2,7 +2,7 @@
 
 ## In progress
 
-- **Step 5, CI shake-out on GitHub:** in progress. Release dry run (REL-CI-006) green end to end on `2dc948e`: musl and universal2 builds, packaging, archive smoke tests on Ubuntu 22.04/24.04 (x86_64, arm64) and macOS 15 Intel/15/26. CI green except the kernel legs (dns_001, minimal-guest assumptions) and one macos-26 pty flake, fixed in `98a0504` and `47b441b` awaiting a run
+- Nothing in progress; Steps 1–5 are done. Remaining work is the deferred pre-launch checklist and the x86_64 reference bench row (below)
 
 ## Up next
 
@@ -27,6 +27,7 @@
 
 ## Done
 
+- 2026-12-13: Step 5, CI shake-out. `ci.yml` green on `0f2047c` (19 jobs: checks, size, universal2-size, bench, compat on Ubuntu and macOS, macOS 15 Intel/15/26, kernels 5.13–6.12 and latest stable (7.3.8), no-Landlock); the `release.yml` dry run (REL-CI-006) green on `2dc948e`. Product fixes found along the way: musl `pthread_t`; `/etc/gitconfig` readable on Linux; an agent that exits before tracking starts is an exit, not an abort (macOS, PROC-TRACK-004); release builds ship split line-table debug info. CI fixes: virtme-ng invocation (runner user, toolchain paths, KVM, `lsm=` with Landlock, latest stable from kernel.org), retired macOS 13/14 runners, `AIRLOCK_PERF_RELAX` for timing budgets (3× hosted, 10× kernel VMs), a no-Landlock leg that runs `lnx_no_landlock`, and several timing-dependent tests made deterministic. The repo was made public to get Actions minutes
 - 2026-12-12: Step 4, offline compat and bench fixtures. `xtask compat` starts a local HTTPS fixture server (`xtask/src/fixture.rs`: dumb-HTTP git repo, npm packument and tarball, PEP 503 index and wheel, cargo sparse registry, plain file) on the private IP, trusted through an inherited `SSL_CERT_FILE`; offline twins of the git, npm, pip, cargo and curl scenarios pass on macOS, al-k68 and al-k515 (npm: macOS only; the VMs have no npm). `make bench` measures `cargo build --offline` of `bench/fixtures/crate` and `npm ci --offline` of the project `bench/fixtures/npm/make.sh` writes (reference Mac: 3.5 % and 17.2 % overhead)
 - 2026-12-12: Sandbox gaps found by the fixture suite. macOS: the slot temp dir and marker grants preceded the state-dir deny that POL protects and were shadowed, so `TMPDIR` was unwritable in real sessions and the marker unreadable; they now follow the denies (MAC-FS-005 reworded). macOS: `/private/etc/apache2/mime.types` readable (Python `mimetypes`, MAC-FS-003). Linux: OS-release files (`lsb-release`, `debian_version`, `redhat-release`, `system-release`, `alpine-release`) readable for pip's `distro` (LNX-FS-004)
 - 2026-12-12: Step 3: HTTP/2 end to end on intercepted connections (EGR-TLS-003, EGR-TLS-006, EGR-H2-001..012): `h2` crate on a per-connection current-thread tokio runtime started only after `h2` is negotiated, stream-to-stream bridging, per-stream validation (pseudo-headers, `Host` vs `:authority`, no extended CONNECT), pipeline on the blocking pool, end-to-end flow control, per-stream scrubbing and audit. `egr_h2` 14 tests; `curl --http2` through airlock to github.com returns HTTP/2 200. `egr_proxy` `perf_002` made best of three (it failed once under a full parallel run on al-k515). The Lima VMs' disks had filled; their stale target dirs were cleared
