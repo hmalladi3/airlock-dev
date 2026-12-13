@@ -62,6 +62,12 @@ jobs:
             stable) kver=$(curl -fsSL https://www.kernel.org/releases.json | python3 -c 'import json,sys; print(json.load(sys.stdin)["latest_stable"]["version"])') ;;
             *) kver="${{ matrix.kernel }}" ;;
           esac
+          # Without Landlock only the refusal and unsafe-mode tests apply; the rest of the suite
+          # assumes Landlock.
+          tests="cargo test --workspace --locked --offline"
+          if [ "${{ matrix.kernel }}" = no-landlock ]; then
+            tests="AIRLOCK_EXPECT_NO_LANDLOCK=1 cargo test --locked --offline -p airlock --test lnx_no_landlock"
+          fi
           echo "kernel v$kver ${append:+($append)}"
           # Nested virtualization: start-up budgets relaxed 10x (these legs are for Landlock
           # coverage; the hosted-runner jobs keep 3x).
@@ -69,7 +75,7 @@ jobs:
           # (its package-cache lock) are writable; tests run as the runner user, not root.
           vng --run "v$kver" ${append:+--append "$append"} --memory 4G --cpus 2 \
             --user "$(id -un)" --rwdir "$PWD" --rwdir "$HOME/.cargo" -- \
-            "cd $PWD && export HOME=$HOME RUSTUP_HOME=$HOME/.rustup CARGO_HOME=$HOME/.cargo PATH=$HOME/.cargo/bin:\$PATH AIRLOCK_PERF_RELAX=10 && cargo test --workspace --locked --offline"
+            "cd $PWD && export HOME=$HOME RUSTUP_HOME=$HOME/.rustup CARGO_HOME=$HOME/.cargo PATH=$HOME/.cargo/bin:\$PATH AIRLOCK_PERF_RELAX=10 && $tests"
 
   macos:
     strategy:
