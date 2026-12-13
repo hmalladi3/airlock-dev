@@ -746,14 +746,17 @@ fn dns_001_pool_and_queue() {
             })
         })
         .collect();
-    let deadline = Instant::now() + Duration::from_secs(10);
-    while (started.load(Ordering::SeqCst) < 68 || f.calls.load(Ordering::SeqCst) < 4)
+    // Wait until the workers hold 4 lookups and 64 wait in the queue; with the workers held at
+    // the gate, nothing leaves it.
+    let deadline = Instant::now() + Duration::from_secs(30);
+    while (started.load(Ordering::SeqCst) < 68
+        || f.calls.load(Ordering::SeqCst) < 4
+        || r.queued() < 64)
         && Instant::now() < deadline
     {
         std::thread::sleep(Duration::from_millis(10));
     }
-    // Every thread has entered `resolve`; give the last ones time to reach the queue.
-    std::thread::sleep(Duration::from_millis(300));
+    assert_eq!(r.queued(), 64, "64 queued");
     assert_eq!(f.calls.load(Ordering::SeqCst), 4, "4 threads");
     assert_eq!(
         r.resolve("over.example"),

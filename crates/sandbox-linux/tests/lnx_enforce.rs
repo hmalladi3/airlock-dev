@@ -363,7 +363,14 @@ mod lnx {
                 s.tmp.display()
             ),
         );
-        assert_eq!(&r[0..3], &["ok", "ok", "ok"], "{r:?}");
+        assert_eq!(&r[0..2], &["ok", "ok"], "{r:?}");
+        // Granted, though a minimal guest (CI's kernel VMs) may have no resolv.conf.
+        assert!(
+            r[2] == "ok"
+                || (!std::path::Path::new("/etc/resolv.conf").exists()
+                    && errno_of(&r[2]) == Some(libc::ENOENT)),
+            "{r:?}"
+        );
         assert!(
             denied(&r[3]) && denied(&r[4]),
             "unlisted /etc entries: {r:?}"
@@ -949,12 +956,16 @@ mod lnx {
             .arg("-I")
             .output()
             .unwrap();
-        let ip = String::from_utf8(out.stdout)
+        // CI's kernel VMs have only loopback.
+        let Some(ip) = String::from_utf8(out.stdout)
             .unwrap()
             .split_whitespace()
             .find(|a| a.contains('.'))
-            .unwrap()
-            .to_string();
+            .map(str::to_string)
+        else {
+            eprintln!("skipped: no non-loopback IPv4 address");
+            return;
+        };
         let (_st, r) = s.run(&s.spec(), &format!("socket 2 1 0; bind {ip}:0"));
         assert_eq!(errno_of(&r[1]), Some(libc::EADDRNOTAVAIL), "{r:?}");
     }

@@ -183,6 +183,10 @@ impl Resolver {
         }
         Resolver { inner }
     }
+    /// Lookups waiting for a worker.
+    pub fn queued(&self) -> usize {
+        self.inner.lock().queue.len()
+    }
     pub fn resolve(&self, host: &str) -> Result<Vec<IpAddr>, DnsError> {
         let i = &self.inner;
         let slot = {
