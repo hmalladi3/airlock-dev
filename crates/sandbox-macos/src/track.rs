@@ -293,7 +293,7 @@ fn us_since_epoch(t: SystemTime) -> u64 {
 impl MacTracker {
     /// Track `agent` and its descendants. `marker` is the slot marker path; `session_start`
     /// bounds the escape search.
-    // @spec PROC-TRACK-003
+    // @spec PROC-TRACK-003, PROC-TRACK-004
     pub fn new(
         agent: Pid,
         marker: PathBuf,
@@ -319,10 +319,11 @@ impl MacTracker {
             orphans_possible: false,
             agent_status: None,
         };
-        if !t.track(agent) {
-            return Err(io::Error::from_raw_os_error(libc::ESRCH));
+        // An agent that already exited (a zombie can't be registered) is treated as exited
+        // (PROC-TRACK-004): the run loop's reap collects its status.
+        if t.track(agent) {
+            t.enumerate();
         }
-        t.enumerate();
         t.sample_ledger();
         Ok(t)
     }

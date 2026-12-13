@@ -976,7 +976,7 @@ fn resolution_under_200_us() {
         .collect();
     samples.sort();
     let p50 = samples[samples.len() / 2];
-    assert!(p50 <= 200, "p50 {p50} µs > 200 µs");
+    assert!(p50 <= 200 * u128::from(relax()), "p50 {p50} µs > 200 µs");
 }
 
 #[allow(dead_code)]
@@ -1529,4 +1529,13 @@ fn project_symlink_into_persistence_path_cannot_be_written() {
         &[(User, "[filesystem]\nwrite = [\"{project}/tools\"]\n")],
         "POL-MERGE-005",
     );
+}
+
+/// CI's hosted runners and kernel VMs aren't the reference hardware: `AIRLOCK_PERF_RELAX=N`
+/// multiplies the budgets (CI sets 3, as for `make bench-check`, REL-BENCH-004).
+fn relax() -> u32 {
+    std::env::var("AIRLOCK_PERF_RELAX")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(1)
 }

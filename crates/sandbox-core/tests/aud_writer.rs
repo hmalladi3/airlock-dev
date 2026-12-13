@@ -663,7 +663,10 @@ fn enqueue_p99_under_5_us() {
     w.seal(end(u64::MAX / 2));
     samples.sort();
     let p99 = samples[samples.len() * 99 / 100];
-    assert!(p99 <= 5_000, "p99 enqueue {p99} ns > 5 µs");
+    assert!(
+        p99 <= 5_000 * u128::from(relax()),
+        "p99 enqueue {p99} ns > 5 µs"
+    );
 }
 
 // ================================================================== edge cases
@@ -1213,4 +1216,13 @@ fn concurrent_index_appends_never_interleave() {
     ids.sort();
     ids.dedup();
     assert_eq!(ids.len(), 800, "every entry present exactly once");
+}
+
+/// CI's hosted runners and kernel VMs aren't the reference hardware: `AIRLOCK_PERF_RELAX=N`
+/// multiplies the budgets (CI sets 3, as for `make bench-check`, REL-BENCH-004).
+fn relax() -> u32 {
+    std::env::var("AIRLOCK_PERF_RELAX")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(1)
 }

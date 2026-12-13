@@ -1177,7 +1177,7 @@ mod lnx {
         }
         v.sort();
         eprintln!("detect + prepare p50 = {:?}", v[v.len() / 2]);
-        assert!(v[v.len() / 2] <= Duration::from_micros(400));
+        assert!(v[v.len() / 2] <= Duration::from_micros(400) * super::relax());
     }
 
     // @spec LNX-PERF-002
@@ -1305,4 +1305,14 @@ fn main() {
     airlock_testkit::main(lnx::trials());
     #[cfg(not(target_os = "linux"))]
     airlock_testkit::main(vec![]);
+}
+
+/// CI's hosted runners and kernel VMs aren't the reference hardware: `AIRLOCK_PERF_RELAX=N`
+/// multiplies the budgets (CI sets 3, as for `make bench-check`, REL-BENCH-004).
+#[cfg(target_os = "linux")]
+fn relax() -> u32 {
+    std::env::var("AIRLOCK_PERF_RELAX")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(1)
 }

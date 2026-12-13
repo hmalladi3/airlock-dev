@@ -678,11 +678,26 @@ struct FakeDns {
     calls: AtomicUsize,
     delay: Duration,
     fail: bool,
+    /// While true, lookups block until the test opens the gate.
+    closed: Mutex<bool>,
+    gate: std::sync::Condvar,
+}
+
+impl FakeDns {
+    fn open(&self) {
+        *self.closed.lock().unwrap() = false;
+        self.gate.notify_all();
+    }
 }
 
 impl Lookup for FakeDns {
     fn lookup(&self, host: &str) -> std::io::Result<Vec<IpAddr>> {
         self.calls.fetch_add(1, Ordering::SeqCst);
+        let mut c = self.closed.lock().unwrap();
+        while *c {
+            c = self.gate.wait(c).unwrap();
+        }
+        drop(c);
         std::thread::sleep(self.delay);
         if self.fail || host.starts_with("nx") {
             return Err(std::io::Error::other("NXDOMAIN"));
@@ -699,6 +714,8 @@ fn resolver(
         calls: AtomicUsize::new(0),
         delay,
         fail: false,
+        closed: Mutex::new(false),
+        gate: std::sync::Condvar::new(),
     });
     let evs = Arc::new(Mutex::new(vec![]));
     let e2 = evs.clone();
@@ -716,20 +733,34 @@ fn resolver(
 // @spec EGR-DNS-001
 #[test]
 fn dns_001_pool_and_queue() {
-    let (r, f, _) = resolver(Duration::from_millis(500), DnsConfig::default());
+    // The lookups block on a gate, so the pool and queue fill however slow the machine is.
+    let (r, f, _) = resolver(Duration::from_millis(1), DnsConfig::default());
+    *f.closed.lock().unwrap() = true;
+    let started = Arc::new(AtomicUsize::new(0));
     let hs: Vec<_> = (0..68)
         .map(|i| {
-            let r = r.clone();
-            std::thread::spawn(move || r.resolve(&format!("h{i}.example")))
+            let (r, started) = (r.clone(), started.clone());
+            std::thread::spawn(move || {
+                started.fetch_add(1, Ordering::SeqCst);
+                r.resolve(&format!("h{i}.example"))
+            })
         })
         .collect();
-    std::thread::sleep(Duration::from_millis(150));
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while (started.load(Ordering::SeqCst) < 68 || f.calls.load(Ordering::SeqCst) < 4)
+        && Instant::now() < deadline
+    {
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    // Every thread has entered `resolve`; give the last ones time to reach the queue.
+    std::thread::sleep(Duration::from_millis(300));
     assert_eq!(f.calls.load(Ordering::SeqCst), 4, "4 threads");
     assert_eq!(
         r.resolve("over.example"),
         Err(DnsError::Busy),
         "4 running + 64 queued"
     );
+    f.open();
     for h in hs {
         assert!(h.join().unwrap().is_ok());
     }

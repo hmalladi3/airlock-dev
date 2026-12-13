@@ -1153,5 +1153,14 @@ fn perf_001_cli_share() {
     samples.sort();
     let p50 = samples[samples.len() / 2];
     println!("CLI share p50: {p50:?}");
-    assert!(p50 <= Duration::from_micros(50), "p50 {p50:?}");
+    assert!(p50 <= Duration::from_micros(50) * relax(), "p50 {p50:?}");
+}
+
+/// CI's hosted runners and kernel VMs aren't the reference hardware: `AIRLOCK_PERF_RELAX=N`
+/// multiplies the budgets (CI sets 3, as for `make bench-check`, REL-BENCH-004).
+fn relax() -> u32 {
+    std::env::var("AIRLOCK_PERF_RELAX")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(1)
 }

@@ -93,7 +93,8 @@ jobs:
           tar -czf airlock-universal2-apple-darwin.dSYM.tar.gz airlock.dSYM-all
       - name: only system libraries
         run: |
-          otool -L airlock | tail -n +2 | awk '{print $1}' | tee /dev/stderr \
+          # Dependency lines are indented; a universal binary has one header line per slice.
+          otool -L airlock | grep -E '^[[:space:]]' | awk '{print $1}' | tee /dev/stderr \
             | grep -vE '^(/usr/lib/|/System/Library/)' && exit 1 || true
       - run: cargo xtask size-check --universal2 airlock
       - name: ad-hoc signature (dry run)

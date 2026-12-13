@@ -942,6 +942,23 @@ mod mac {
         assert!(!t.tracked().contains(&dead));
         unsafe { libc::kill(agent, libc::SIGKILL) };
         wait(agent);
+
+        // An agent that exits before tracking starts (`/usr/bin/true` on a fast machine) is an
+        // exited agent, not a tracking failure: it is reaped with its status.
+        use sandbox_core::proc::lifecycle::Tracker;
+        let quick = std::process::Command::new("/usr/bin/false")
+            .spawn()
+            .unwrap();
+        let qpid = quick.id() as Pid;
+        std::mem::forget(quick);
+        std::thread::sleep(Duration::from_millis(200));
+        let mut t = MacTracker::new(qpid, s.claim.marker().to_path_buf(), SystemTime::now())
+            .expect("an already-exited agent is not an error");
+        assert!(t.tracked().is_empty());
+        t.reap();
+        assert!(t.agent_reaped());
+        let st = t.agent_status().unwrap();
+        assert!(libc::WIFEXITED(st) && libc::WEXITSTATUS(st) == 1, "{st}");
     }
 
     // @spec PROC-TRACK-005
@@ -1133,7 +1150,10 @@ mod mac {
         };
         let total = med(&mut prep_t) + med(&mut spawn_sb).saturating_sub(med(&mut spawn_plain));
         eprintln!("generate + lookup + apply (median) = {total:?}");
-        assert!(total <= Duration::from_micros(500), "{total:?}");
+        assert!(
+            total <= Duration::from_micros(500) * super::relax(),
+            "{total:?}"
+        );
     }
 
     pub fn trials() -> Vec<Trial> {
@@ -1197,4 +1217,14 @@ fn main() {
     airlock_testkit::main(mac::trials());
     #[cfg(not(target_os = "macos"))]
     airlock_testkit::main(vec![]);
+}
+
+/// CI's hosted runners and kernel VMs aren't the reference hardware: `AIRLOCK_PERF_RELAX=N`
+/// multiplies the budgets (CI sets 3, as for `make bench-check`, REL-BENCH-004).
+#[cfg(target_os = "macos")]
+fn relax() -> u32 {
+    std::env::var("AIRLOCK_PERF_RELAX")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(1)
 }

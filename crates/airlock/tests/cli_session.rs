@@ -369,7 +369,10 @@ fn perf_002_added_startup() -> Result<(), Failed> {
     } else {
         1_500_000
     };
-    check(p50 < bar, format!("p50 {:.3} ms", p50 as f64 / 1e6))
+    check(
+        p50 < bar * u64::from(relax()),
+        format!("p50 {:.3} ms", p50 as f64 / 1e6),
+    )
 }
 
 fn main() {
@@ -401,4 +404,13 @@ fn main() {
         t("run_007_wait_input", run_007_wait_input),
         t("perf_002_added_startup", perf_002_added_startup),
     ]);
+}
+
+/// CI's hosted runners and kernel VMs aren't the reference hardware: `AIRLOCK_PERF_RELAX=N`
+/// multiplies the budgets (CI sets 3, as for `make bench-check`, REL-BENCH-004).
+fn relax() -> u32 {
+    std::env::var("AIRLOCK_PERF_RELAX")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(1)
 }
