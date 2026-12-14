@@ -191,8 +191,9 @@ RWRm7hZ0Cng7gTMK+eMSLj7Tzv0oV6Ss6ChEp7VWEFqLrG1UzC7NkC//
 ```
 
 Verify by hand with `minisign -Vm SHA256SUMS -P RWRm7hZ0Cng7gTMK+eMSLj7Tzv0oV6Ss6ChEp7VWEFqLrG1UzC7NkC//`. macOS binaries are also signed with a
-Developer ID and notarized. Linux needs kernel 5.13 or newer (Landlock); `airlock doctor` reports
-what your system supports.
+Developer ID and notarized. macOS needs 13 or newer; CI tests 15 and 26, since GitHub no longer
+offers older runners. Linux needs kernel 5.13 or newer (Landlock); CI tests 5.13 through the latest
+stable. `airlock doctor` reports what your system supports.
 
 ### From source
 

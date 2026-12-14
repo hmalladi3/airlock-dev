@@ -35,6 +35,14 @@ cargo xtask compat --mode fixture      # compatibility suite, offline scenarios
 Linux sandbox tests need a kernel with Landlock (≥ 5.13). On macOS, builds are ad-hoc signed;
 nothing in development needs a Developer ID or the release key.
 
+What CI covers: Linux kernels 5.13 through the latest stable, plus 6.8 booted with Landlock
+left out of `lsm=`; macOS 15 (x86_64 and arm64) and 26 (arm64). macOS 13 is the minimum
+deployment target but no CI runner tests it, because GitHub retired its macOS 13 and 14 images.
+
+The `psl` crate is pinned together with two data files: `crates/sandbox-core/data/psl-rules.txt`
+(its rule list) and `crates/sandbox-core/data/psl-version`. Bump all three in one change; the
+build fails if `Cargo.lock` links a different `psl` than `psl-version` records.
+
 New dependencies on the start-up path need a justification in the pull request: the start-up
 budget is tight.
 

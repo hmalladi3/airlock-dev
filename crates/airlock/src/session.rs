@@ -220,8 +220,17 @@ impl Counts {
                 self.injections.fetch_add(1, Ordering::Relaxed);
             }
             EventType::GateDecision => {
+                // Decided without a prompt: no rule matched, a rule's own allow or deny, or a
+                // denial that never reached the developer.
+                const UNPROMPTED: [&str; 5] = [
+                    "allow",
+                    "rule_allow",
+                    "deny",
+                    "denied_noninteractive",
+                    "audit_degraded",
+                ];
                 if let Some(o) = d.get("outcome").and_then(|v| v.as_str())
-                    && o != "rule_allow"
+                    && !UNPROMPTED.contains(&o)
                 {
                     *self
                         .prompts
@@ -1821,5 +1830,46 @@ impl Write for SharedWriter {
     }
     fn flush(&mut self) -> std::io::Result<()> {
         self.0.lock().unwrap_or_else(|e| e.into_inner()).flush()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn gate(outcome: &str, decision: &str) -> Event {
+        let mut data = serde_json::Map::new();
+        data.insert("outcome".into(), outcome.into());
+        data.insert("decision".into(), decision.into());
+        Event {
+            ev_ns: 0,
+            ty: EventType::GateDecision,
+            data,
+        }
+    }
+
+    // The summary counts prompts the developer saw, by outcome; decisions made without a prompt
+    // (no rule matched, a rule's own allow or deny, non-interactive denial) are not prompts.
+    // @spec CLI-SUM-001
+    #[test]
+    fn sum_001_counts_only_prompted_decisions() {
+        let c = Counts::default();
+        for (o, d) in [
+            ("allow", "allow"),
+            ("rule_allow", "allow"),
+            ("deny", "deny"),
+            ("denied_noninteractive", "deny"),
+            ("audit_degraded", "deny"),
+            ("approve_once", "allow"),
+            ("timeout", "deny"),
+        ] {
+            c.observe(&gate(o, d));
+        }
+        let mut p: Vec<_> = c.prompts.lock().unwrap().clone().into_iter().collect();
+        p.sort();
+        assert_eq!(
+            p,
+            vec![("approve_once".to_string(), 1), ("timeout".to_string(), 1)]
+        );
     }
 }
