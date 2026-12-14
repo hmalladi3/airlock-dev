@@ -120,10 +120,11 @@ authenticate client (token; Linux: published peer port)
   ─▶ strict parse ─▶ parse target (host, port) ─▶ normalize host (POL-NET-003 rules)
   ─▶ degraded? ─yes─▶ 503 audit_degraded (AUD-FAIL-003)
   ─▶ target in a form POL bans in every layer? ─yes─▶ 403, no prompt
-  ─▶ resolve (best effort when chaining) ─▶ classify addresses ─▶ nothing usable? ─▶ 403, no prompt
   ─▶ allowlist match (network.allow) or session overlay?
-        no  ─▶ GATE.network_access(descriptor incl. address class) ─▶ approve_once | allow_session | allowlist | deny
+        no  ─▶ GATE.network_access(descriptor; no DNS lookup yet) ─▶ approve_once | allow_session | allowlist | deny
+              deny ─▶ 403; the name was never resolved
         yes ─▶ continue
+  ─▶ resolve (best effort when chaining) ─▶ classify addresses ─▶ nothing usable? ─▶ 403
   ─▶ choose mode (tunnel | intercept)
   ─▶ tunnel: client TLS peek + SNI check ─▶ connect upstream ─▶ splice bytes
   ─▶ intercept: TLS-terminate with an airlock leaf cert ─▶ per request:
@@ -132,7 +133,7 @@ authenticate client (token; Linux: published peer port)
   ─▶ record net.request
 ```
 
-The address check runs **before** GATE. The developer is never asked about a destination that would be refused anyway, and the prompt can show when a host resolves to a private address.
+**No lookup before the decision.** A hostname is resolved only after it matched `network.allow` or the session overlay, or GATE allowed it. A refused name never reaches a resolver: otherwise `https://<data>.attacker.example` would deliver `<data>` to the attacker's nameserver even though the request is refused. The cost is that a prompt for an unlisted name can't say where it resolves. A hostname that resolves only to private addresses is therefore reachable only through an exact `network.allow` entry (*Address classification*), and a prompt approval of such a name ends in a `403` that says so. IP-literal targets need no lookup, so their address class is checked before GATE as before. An allow entry does permit lookups: `*.example.com` lets the agent look up any name under it, which `example.com`'s nameservers see.
 
 ### Host and port rules
 
@@ -160,10 +161,10 @@ Each resolved address is classified before use. Embedded IPv4 addresses are firs
 | Class | Ranges | Allowed when |
 |---|---|---|
 | **Blocked** | loopback (`127.0.0.0/8`, `::1`); unspecified and "this network" (`0.0.0.0/8`, `::`); link-local (`169.254.0.0/16`, `fe80::/10`); cloud metadata (`169.254.169.254`, `fd00:ec2::254`, Alibaba `100.100.100.200`, Oracle `192.0.0.192`); multicast (`224.0.0.0/4`, `ff00::/8`); reserved and broadcast (`240.0.0.0/4`) | never. Loopback access goes only through `network.loopback_ports`, which the kernel enforces. |
-| **Private** | RFC 1918 (`10/8`, `172.16/12`, `192.168/16`); unique-local `fc00::/7`; shared address space `100.64.0.0/10` (CGNAT, Tailscale), except the metadata address above | the host matched an **exact-host** allow entry, an exact-host session approval, or an exact IP-literal entry. Never through a wildcard entry, so `*.nip.io`-style names can't reach the intranet. |
+| **Private** | RFC 1918 (`10/8`, `172.16/12`, `192.168/16`); unique-local `fc00::/7`; shared address space `100.64.0.0/10` (CGNAT, Tailscale), except the metadata address above | the host matched an **exact-host** `network.allow` entry (including one added by an `a` allowlisting this session) or an IP-literal target that matched an entry or an approval (the prompt showed that address). Never through a wildcard entry, so `*.nip.io`-style names can't reach the intranet, and never through an approve-once or session approval, because the developer approved the name without seeing its address. |
 | **Public** | everything else | the host is allowed by any entry or approval |
 
-Addresses that fail are dropped. If none remain, the request gets `403` (`destination_address_blocked`). This blocks DNS rebinding through an allowed name to local services and metadata endpoints.
+Addresses that fail are dropped. If none remain, the request gets `403` (`destination_address_blocked`). When private addresses were dropped only for lack of an exact allow entry, the reason is `private_address_needs_allow` and the body names the address and the `network.allow` entry that would reach it. This blocks DNS rebinding through an allowed name to local services and metadata endpoints.
 
 ### Upstream connect
 
@@ -182,7 +183,7 @@ Many corporate networks reach the internet only through a mandatory proxy, and s
 - **Use.** For a destination not excluded by the inherited `NO_PROXY` (curl's matching rules), airlock connects to the corporate proxy. It issues `CONNECT host:port` for TLS and tunnels, or an absolute-form request for plain `http`.
   - Credentials in the inherited proxy URL's userinfo are sent as `Proxy-Authorization: Basic` to that proxy only. They stay in the supervisor and never reach the agent's environment.
   - Other proxy auth schemes (NTLM, Negotiate) are unsupported in v1 and fail with `502` (`upstream_proxy_auth`).
-- **Address checks while chaining.** airlock still resolves the name locally and applies the address classification when resolution succeeds. A name that resolves locally to a blocked address is refused, chaining or not. When local resolution fails, which is common where only the proxy resolves external names, the request proceeds by hostname through the corporate proxy. The corporate proxy is then the network boundary.
+- **Address checks while chaining.** For a host that is allowed (*No lookup before the decision*), airlock still resolves the name locally and applies the address classification when resolution succeeds. A name that resolves locally to a blocked address is refused, chaining or not. When local resolution fails, which is common where only the proxy resolves external names, the request proceeds by hostname through the corporate proxy. The corporate proxy is then the network boundary.
 - **Upstream TLS trust.** The upstream verifier trusts the platform roots **plus** every certificate from the inherited CA variables (*Bundle contents*). A TLS-inspecting corporate proxy's root is accepted when the developer's environment already trusts it.
 - Every `net.request` records whether it was chained.
 
@@ -379,7 +380,7 @@ For every **exact** hostname in `network.allow` (wildcards excluded), EGR append
 | Always-intercepted hosts | Code-and-package hosts | Only bound or gated hosts | Lets CRED catch pushes and publishes with an attacker's credentials. Costs Keychain-only clients a `trust install` on macOS. |
 | axios-style `https://` forward | Originate TLS upstream; same pipeline | Reject with `400` | Common in MCP servers. Only the loopback hop is plaintext. |
 | `NO_PROXY` for the agent | Fixed to loopback | Inherit the user's | Inherited exclusions only produce kernel-denied direct connects. |
-| Unknown domains | Delegate to GATE (prompt or deny), after the address check | Always deny | The brief's break-glass requirement, without prompting for unreachable targets. |
+| Unknown domains | Delegate to GATE (prompt or deny) before any DNS lookup; private results after a prompt approval are refused | Resolve first, so the prompt can show private addresses; always deny | The brief's break-glass requirement. Resolving a name the policy may refuse is itself an exfiltration channel through DNS labels. |
 | HTTP/3 / QUIC | Not supported (UDP denied by the kernel) | — | Clients fall back to TCP. |
 
 ## Open Questions & Future Decisions

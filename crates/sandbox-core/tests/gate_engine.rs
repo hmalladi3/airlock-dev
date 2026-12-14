@@ -329,7 +329,7 @@ fn net_002_session_grants_are_exact() {
 // ---------------------------------------------------------------------------------------------
 // Choices
 
-// @spec GATE-CH-001
+// @spec GATE-CH-001, EGR-DST-003
 #[test]
 fn ch_001_keys() {
     for (keys, want) in [
@@ -342,6 +342,12 @@ fn ch_001_keys() {
         x.shown(1);
         x.press(keys);
         assert_eq!(h.join().unwrap(), Verdict::Allow(want), "{keys:?}");
+        // Only a permanent allowlisting counts as an exact allow entry (EGR-DST-003).
+        assert_eq!(
+            x.gate.allowlisted("k.example.com", 443),
+            want == Some(Grant::Allowlist),
+            "{keys:?}"
+        );
     }
     for k in [&b"d"[..], b"\x1b", b"\x03", b"\x1a", b"\x04"] {
         let x = t();

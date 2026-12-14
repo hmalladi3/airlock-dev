@@ -20,9 +20,9 @@ Guiding principles:
 
 ## Network Access Decisions
 
-When a `CONNECT` or forward request targets a host with no matching `network.allow` entry, EGR calls `GATE.network_access(descriptor)` **after** the destination-address check (EGR). The descriptor holds:
+When a `CONNECT` or forward request targets a host with no matching `network.allow` entry, EGR calls `GATE.network_access(descriptor)` **before** resolving the name (EGR *No lookup before the decision*). The descriptor holds:
 - host and port;
-- the address class of the usable resolved addresses (public or private);
+- for an IP-literal target only, whether it is a private address (a hostname isn't resolved yet);
 - the requesting process name and pid where known (Linux: from the connect supervisor's published-port record; macOS: unknown);
 - whether CRED reported a placeholder in the request (`destination_mismatch`).
 
@@ -38,7 +38,7 @@ When a `CONNECT` or forward request targets a host with no matching `network.all
 
 `network.unknown` defaults to `"prompt"`. Its merge is most-restrictive: any layer that sets `"deny"` wins. **The project layer may set only `"deny"`**, so a repo can make policy stricter but never turn prompting into silent allowing.
 
-A session approval or permanent allowlisting of a host is an **exact-host** grant. That is what lets a prompted host that resolves to a private address be reached (EGR address classification).
+A session approval or permanent allowlisting of a host is an **exact-host** grant, so it never covers other names under a wildcard. A hostname that resolves to a private address is reachable only through an exact `network.allow` entry: an `a` allowlisting counts, because it writes one; approve-once and session approvals don't, because the prompt couldn't show the address (EGR address classification).
 
 ## Gate Rules and Action Classification
 
@@ -161,7 +161,7 @@ The agent can write anything in `{project}/.git`, so the walk trusts nothing tha
 ```
 
    - **Action prompts** show the class, method, host and concrete path, the matched rule ids, and each rule's `reason`. For example: `destructive: DELETE api.github.com/repos/acme/app`.
-   - **Private destinations** add the line `resolves to a private network address (10.1.2.3)`.
+   - **Private IP literals** add the line `private network address (10.1.2.3)`. Hostnames aren't resolved before the prompt, so it shows no address for them.
    - **Sigil.** `[K7QF]` is the **session sigil**: 4 random characters, also printed in airlock's startup line. Text the agent printed earlier can't carry the right sigil, so a box without it isn't an airlock prompt.
    - **Sanitized text.** Every agent- or policy-controlled string (host, path, process name, reason) is shown with control, bidi and zero-width characters escaped as `\u{…}`. Each is capped in length (host 253, path 120, reason 160 characters, middle-truncated with `…`).
    - **Provenance.** Each `reason` is prefixed with the layer that supplied it: `[builtin]`, `[preset]`, `[managed]`, `[user]`, `[project]`. Repo-supplied text can't pose as airlock's own.
@@ -327,7 +327,7 @@ The outcome of each item is recorded in a `guard.review` event.
 
 | Decision | Chosen | Alternatives Considered | Rationale |
 |----------|--------|------------------------|-----------|
-| Unknown hosts | Prompt (interactive) or deny (non-interactive), after the address check; `network.unknown` may only tighten in the project layer | Always deny | The break-glass requirement, without letting a repo relax it. |
+| Unknown hosts | Prompt (interactive) or deny (non-interactive), before any DNS lookup; `network.unknown` may only tighten in the project layer | Always deny | The break-glass requirement, without letting a repo relax it. |
 | Rule conflicts | Most restrictive wins; nothing lifts `deny` | First match wins | Order-independent and safe under layer merging. |
 | Unmatched intercepted requests | Allow, with built-in rules for GitHub's sensitive endpoints and package publishing, plus CRED's foreign-credential denial | Prompt all writes | Prompting every POST to an LLM API would make the tool unusable. The exfiltration routes through bound hosts are enumerated instead. |
 | "Always" for action prompts | Not offered | Persist an allow rule | Can't override a higher-layer prompt rule. Permanent destructive approval belongs in policy, not a keypress. |

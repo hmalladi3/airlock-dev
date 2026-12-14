@@ -331,6 +331,21 @@ fn inst_001_homebrew() {
     has_all("release.yml", &release(), &["airlock-sh/homebrew-tap"]);
 }
 
+// @spec REL-INST-008
+#[test]
+fn inst_008_install_sh_is_a_release_asset() {
+    let w = read(".github/workflows/release.yml");
+    let cp = w
+        .find("cp install.sh out/")
+        .expect("release.yml copies install.sh into out/");
+    let sums = w.find("sha256sum * > SHA256SUMS").expect("SHA256SUMS");
+    assert!(cp < sums, "install.sh is listed in SHA256SUMS");
+    let url = "https://github.com/airlock-sh/airlock/releases/latest/download/install.sh";
+    for f in ["README.md", "install.sh", "docs/llds/release.md"] {
+        assert!(read(f).contains(url), "{f} uses the release-asset URL");
+    }
+}
+
 // @spec REL-INST-002
 #[test]
 fn inst_002_cargo_install() {

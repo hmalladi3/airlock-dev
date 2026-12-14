@@ -468,6 +468,9 @@ impl ProxyHooks for Hub {
     fn approved(&self, host: &str, port: u16) -> bool {
         self.gate().is_some_and(|g| g.approved(host, port))
     }
+    fn allowlisted(&self, host: &str, port: u16) -> bool {
+        self.gate().is_some_and(|g| g.allowlisted(host, port))
+    }
     fn network_access(&self, d: &NetDescriptor) -> Verdict {
         match self.gate() {
             Some(g) => g.network_access(d, &self.cancel),

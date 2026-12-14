@@ -1002,7 +1002,7 @@ fn ui_002_003_render() {
     let net = PromptView {
         sigil: "K7QF".into(),
         process: Some(("node".into(), 4121)),
-        host: "api.example.com".into(),
+        host: "10.1.2.3".into(),
         port: 443,
         action: None,
         private_addr: Some("10.1.2.3".parse().unwrap()),
@@ -1013,10 +1013,9 @@ fn ui_002_003_render() {
     for want in [
         "K7QF",
         "node (pid 4121)",
-        "api.example.com:443",
+        "10.1.2.3:443",
         "[builtin] domain not in allowlist",
-        "private network address",
-        "10.1.2.3",
+        "private network address (10.1.2.3)",
         "[o]",
         "[s]",
         "[a]",
@@ -1025,6 +1024,8 @@ fn ui_002_003_render() {
     ] {
         assert!(text.contains(want), "{want} missing:\n{text}");
     }
+    // A hostname isn't resolved before the prompt, so the prompt never says where it resolves.
+    assert!(!text.contains("resolves"), "{text}");
     let act = PromptView {
         action: Some(ActionView {
             class: Class::Destructive,

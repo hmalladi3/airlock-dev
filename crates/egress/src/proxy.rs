@@ -15,7 +15,7 @@ use std::time::{Duration, Instant, SystemTime};
 use rustls::pki_types::{CertificateDer, PrivateKeyDer, ServerName};
 use sandbox_core::audit::{Event, events, time};
 use sandbox_core::cred::scrub::{self, ClientVersion, Decoder, Decoding};
-use sandbox_core::gate::engine::{NetDescriptor, Verdict};
+use sandbox_core::gate::engine::{Grant, NetDescriptor, Verdict};
 use sandbox_core::http::{BodyPrefix, Header, Request, Transport};
 use sandbox_core::policy::DomainPattern;
 use serde_json::Value;
@@ -60,6 +60,12 @@ pub trait ProxyHooks: Send + Sync {
     fn audit(&self, ev: Event);
     /// An exact-host session approval exists (GATE-NET-002).
     fn approved(&self, host: &str, port: u16) -> bool;
+    /// The developer permanently allowlisted this exact host this session; it counts as an
+    /// exact `network.allow` entry (EGR-DST-003).
+    fn allowlisted(&self, host: &str, port: u16) -> bool {
+        let _ = (host, port);
+        false
+    }
     fn network_access(&self, d: &NetDescriptor) -> Verdict;
     /// GATE evaluation, with CRED's checks and substitution (intercepted and forward requests).
     /// May edit `req`'s headers. CRED substitutes only on `Transport::VerifiedTls`.
@@ -313,6 +319,7 @@ impl Shared {
 
     /// Allowlist, approvals, GATE and the destination checks (EGR-REQ-005..008, EGR-DST,
     /// EGR-UP-005).
+    // @spec EGR-DNS-005, EGR-REQ-007, EGR-DST-003, EGR-DST-004
     fn admit(&self, host: &Host, port: u16, tls: bool) -> Result<Route, Refusal> {
         let hs = host.as_str();
         let blocked = || {
@@ -336,6 +343,45 @@ impl Shared {
             .any(|p| !p.wildcard && allowed_by(p, host, port));
         let listed = exact || self.allow.iter().any(|p| allowed_by(p, host, port));
         let approved = self.hooks.approved(&hs, port);
+        let literal = matches!(host, Host::Ip(_));
+        // Private addresses need an exact allow entry, or an approval of the literal itself: a
+        // hostname is approved without the developer seeing where it resolves (EGR-DST-003).
+        let mut by_exact = exact || self.hooks.allowlisted(&hs, port) || (literal && approved);
+        // GATE decides before any lookup: resolving a name the policy refuses would carry its
+        // labels to a nameserver (EGR-DNS-005).
+        if !(listed || approved) {
+            let private_addr = match host {
+                Host::Ip(ip) if addr::classify(*ip) == addr::AddrClass::Private => Some(*ip),
+                _ => None,
+            };
+            let d = NetDescriptor {
+                host: hs.clone(),
+                port,
+                private_addr,
+                process: None,
+                placeholder_seen: false,
+            };
+            match self.hooks.network_access(&d) {
+                Verdict::Allow(g) => {
+                    by_exact |= literal || g == Some(Grant::Allowlist);
+                }
+                Verdict::Deny { reason, .. } => {
+                    let entry = if port == 443 {
+                        hs.clone()
+                    } else {
+                        hostport(&hs, port)
+                    };
+                    return Err(refusal(
+                        403,
+                        &reason,
+                        format!(
+                            "airlock: {} is not allowed; add \"{entry}\" to network.allow to allow it",
+                            hostport(&hs, port)
+                        ),
+                    ));
+                }
+            }
+        }
         let via = self.upstream.for_dest(&hs, port, tls).cloned();
         let resolved = match host {
             Host::Ip(ip) => Ok(vec![*ip]),
@@ -366,55 +412,41 @@ impl Shared {
                 ));
             }
         };
-        let mut by_exact = exact || approved;
-        if !(listed || approved) {
-            let private_addr = match &addrs {
-                Some(a) => {
-                    let usable = addr::usable(a, AllowedBy::Exact).map_err(|_| blocked())?;
-                    usable
-                        .into_iter()
-                        .find(|x| addr::classify(*x) == addr::AddrClass::Private)
-                }
-                None => None,
-            };
-            let d = NetDescriptor {
-                host: hs.clone(),
-                port,
-                private_addr,
-                process: None,
-                placeholder_seen: false,
-            };
-            match self.hooks.network_access(&d) {
-                Verdict::Allow(_) => by_exact = true,
-                Verdict::Deny { reason, .. } => {
-                    let entry = if port == 443 {
-                        hs.clone()
-                    } else {
-                        hostport(&hs, port)
-                    };
-                    return Err(refusal(
-                        403,
-                        &reason,
-                        format!(
-                            "airlock: {} is not allowed; add \"{entry}\" to network.allow to allow it",
-                            hostport(&hs, port)
-                        ),
-                    ));
+        let addrs = match addrs {
+            Some(a) => {
+                let by = if by_exact {
+                    AllowedBy::Exact
+                } else {
+                    AllowedBy::Wildcard
+                };
+                match addr::usable(&a, by) {
+                    Ok(u) => Some(u),
+                    Err(_) => {
+                        // Refused only for lack of an exact entry: say which entry would do.
+                        let private = a
+                            .iter()
+                            .find(|x| addr::classify(**x) == addr::AddrClass::Private);
+                        return Err(match private {
+                            Some(ip) if !by_exact => {
+                                let entry = if port == 443 {
+                                    hs.clone()
+                                } else {
+                                    hostport(&hs, port)
+                                };
+                                refusal(
+                                    403,
+                                    "private_address_needs_allow",
+                                    format!(
+                                        "airlock: {} resolves to a private network address ({ip}); add \"{entry}\" to network.allow to reach it",
+                                        hostport(&hs, port)
+                                    ),
+                                )
+                            }
+                            _ => blocked(),
+                        });
+                    }
                 }
             }
-        }
-        let addrs = match addrs {
-            Some(a) => Some(
-                addr::usable(
-                    &a,
-                    if by_exact {
-                        AllowedBy::Exact
-                    } else {
-                        AllowedBy::Wildcard
-                    },
-                )
-                .map_err(|_| blocked())?,
-            ),
             None => None,
         };
         Ok(Route { addrs, via })

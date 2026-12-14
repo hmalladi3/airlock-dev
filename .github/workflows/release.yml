@@ -171,6 +171,8 @@ jobs:
           done
           cp dist/bin-*/airlock-*.debug out/ 2>/dev/null || true
           cp dist/bin-universal2-apple-darwin/airlock-universal2-apple-darwin.dSYM.tar.gz out/
+          # Served at releases/latest/download/install.sh (REL-INST-008).
+          cp install.sh out/
           (cd out && sha256sum * > SHA256SUMS)
       - name: upload the archives
         uses: actions/upload-artifact@v4

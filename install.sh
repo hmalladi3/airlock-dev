@@ -1,5 +1,5 @@
 #!/bin/sh
-# airlock installer: curl -fsSL https://airlock-sh.github.io/airlock/install.sh | sh
+# airlock installer: curl -fsSL https://github.com/airlock-sh/airlock/releases/latest/download/install.sh | sh
 #
 # Every statement lives in a function called on the last line, so a truncated download runs
 # nothing (REL-INST-003). The archive is verified before any binary is written (REL-INST-004):

@@ -21,7 +21,8 @@ use crate::policy::LayerKind;
 pub struct NetDescriptor {
     pub host: String,
     pub port: u16,
-    /// A usable private address, when the host resolves to one (GATE-UI-003).
+    /// The target's address when it is a private IP literal (GATE-UI-003). Hostnames aren't
+    /// resolved before the decision (EGR-DNS-005), so this is `None` for them.
     pub private_addr: Option<IpAddr>,
     /// The requesting process where known (Linux).
     pub process: Option<(String, i32)>,
@@ -137,6 +138,8 @@ struct St {
     stop: bool,
     /// Session keys approved for the session (GATE-CH-005).
     session: HashSet<String>,
+    /// Keys the developer allowlisted permanently this session (also on `session`).
+    allowlisted: HashSet<String>,
     /// Developer denials per key (GATE-Q-007).
     denials: HashMap<String, u32>,
     shown_at: VecDeque<Instant>,
@@ -444,8 +447,12 @@ impl Inner {
                 Shown::Done(res, grant_key) => {
                     let mut st = self.lock();
                     match &res.verdict {
-                        Verdict::Allow(Some(Grant::Session | Grant::Allowlist)) => {
-                            st.session.insert(grant_key.unwrap_or(key));
+                        Verdict::Allow(Some(g @ (Grant::Session | Grant::Allowlist))) => {
+                            let k = grant_key.unwrap_or(key);
+                            if *g == Grant::Allowlist {
+                                st.allowlisted.insert(k.clone());
+                            }
+                            st.session.insert(k);
                         }
                         Verdict::Deny { reason, .. } if reason == "user_cancelled" => {
                             *st.denials.entry(key).or_default() += 1
@@ -926,6 +933,14 @@ impl Gate {
         self.inner
             .lock()
             .session
+            .contains(&format!("{host}:{port}"))
+    }
+
+    /// The developer permanently allowlisted `host:port` this session (EGR-DST-003).
+    pub fn allowlisted(&self, host: &str, port: u16) -> bool {
+        self.inner
+            .lock()
+            .allowlisted
             .contains(&format!("{host}:{port}"))
     }
 

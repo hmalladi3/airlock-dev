@@ -33,6 +33,7 @@ Terms used throughout:
 
 - [x] **REL-INST-001**: The `airlock-sh/homebrew-tap` formula shall install the signed release binary and the license files, so that `brew install airlock-sh/tap/airlock` works.
 - [x] **REL-INST-002**: The workspace shall install from source with `cargo install --locked --git https://github.com/airlock-sh/airlock airlock` and produce a binary named `airlock`; every workspace crate shall be `publish = false`, since v1 publishes nothing to crates.io.
+- [x] **REL-INST-008**: Each release shall publish `install.sh` as a release asset, listed in `SHA256SUMS`, so that `curl -fsSL https://github.com/airlock-sh/airlock/releases/latest/download/install.sh | sh` installs the latest release.
 - [x] **REL-INST-003**: `install.sh` shall define all its logic in a function invoked on the script's last line.
 - [x] **REL-INST-004**: `install.sh` shall verify `SHA256SUMS.minisig` against its embedded public key using `minisign`, or else OpenSSL ≥ 1.1.1 (not LibreSSL, which lacks BLAKE2b and Ed25519), and verify the archive's SHA-256 against `SHA256SUMS`, before writing any binary.
 - [x] **REL-INST-005**: If `install.sh` cannot verify the signature by REL-INST-004 or REL-INST-007, then it shall exit non-zero with instructions to install `minisign`, unless `--insecure-skip-signature` is given, in which case it shall still verify SHA-256 and print a warning.

@@ -198,6 +198,7 @@ impl Dialer for Dial {
 struct Hooks {
     events: Mutex<Vec<Event>>,
     approved: Mutex<Vec<(String, u16)>>,
+    allowlisted: Mutex<Vec<(String, u16)>>,
     net_verdict: Mutex<Verdict>,
     net_asked: Mutex<Vec<NetDescriptor>>,
     requests: Mutex<Vec<(Request, Transport)>>,
@@ -209,6 +210,7 @@ impl Default for Hooks {
         Hooks {
             events: Mutex::new(vec![]),
             approved: Mutex::new(vec![]),
+            allowlisted: Mutex::new(vec![]),
             net_verdict: Mutex::new(Verdict::Deny {
                 reason: "not_allowlisted".into(),
                 body: "x".into(),
@@ -226,6 +228,12 @@ impl ProxyHooks for Hooks {
     }
     fn approved(&self, host: &str, port: u16) -> bool {
         self.approved
+            .lock()
+            .unwrap()
+            .contains(&(host.to_string(), port))
+    }
+    fn allowlisted(&self, host: &str, port: u16) -> bool {
+        self.allowlisted
             .lock()
             .unwrap()
             .contains(&(host.to_string(), port))
@@ -248,6 +256,21 @@ impl Hooks {
             .iter()
             .filter(|e| e.ty == EventType::NetRequest)
             .map(|e| e.data.clone())
+            .collect()
+    }
+    /// Hosts the resolver was asked about (EGR-DNS-004 records every resolution).
+    fn resolved(&self) -> Vec<String> {
+        self.events
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|e| e.ty == EventType::DnsResolve)
+            .filter_map(|e| {
+                e.data
+                    .get("host")
+                    .and_then(|h| h.as_str())
+                    .map(String::from)
+            })
             .collect()
     }
     fn has_reason(&self, reason: &str) -> bool {
@@ -335,6 +358,8 @@ fn dns() -> Dns {
         ("rebind.example.com".to_string(), ip("127.0.0.1")),
         ("lan.example.com".to_string(), ip("10.0.0.5")),
         ("x.wild.example".to_string(), ip("10.0.0.6")),
+        ("intranet.example.com".to_string(), ip("10.0.0.7")),
+        ("data.attacker.example".to_string(), ip("203.0.113.66")),
         ("github.com".to_string(), ip("203.0.113.5")),
         ("corp.example".to_string(), ip("203.0.113.50")),
     ]))
@@ -872,6 +897,125 @@ fn dst_003_private_needs_exact() {
     assert_eq!(st, 200, "exact allow entry");
     let (st, _) = e.connect("x.wild.example:443");
     assert_eq!(st, 403, "never through a wildcard");
+}
+
+// A refused name is never looked up, so DNS labels can't carry data to a nameserver; GATE is
+// asked before any resolution and, for a hostname, learns no address.
+// @spec EGR-DNS-005, EGR-REQ-007
+#[test]
+fn dns_005_refused_name_never_resolved() {
+    let e = start(Opts::default());
+    let (st, _) = e.connect("data.attacker.example:443");
+    assert_eq!(st, 403);
+    let mut c = e.client();
+    write!(c, "GET http://data.attacker.example/ HTTP/1.1\r\nHost: data.attacker.example\r\nProxy-Authorization: {}\r\n\r\n", auth(TOKEN)).unwrap();
+    assert_eq!(read_response(&mut c).0, 403);
+    let asked = e.hooks.net_asked.lock().unwrap().clone();
+    assert_eq!(asked.len(), 2);
+    assert!(asked.iter().all(|d| d.private_addr.is_none()), "{asked:?}");
+    assert!(e.hooks.resolved().is_empty(), "{:?}", e.hooks.resolved());
+    assert!(e.dial.dialed.lock().unwrap().is_empty());
+    // Once GATE allows it, the name is resolved.
+    *e.hooks.net_verdict.lock().unwrap() = Verdict::Allow(Some(Grant::Once));
+    let up = e.https_upstream("203.0.113.66", &["data.attacker.example"], &[]);
+    let (st, _) = e.connect("data.attacker.example:443");
+    assert_eq!(st, 200);
+    assert_eq!(
+        e.hooks.resolved(),
+        vec!["data.attacker.example".to_string()]
+    );
+    let _ = up;
+}
+
+// While chaining through a corporate proxy, a refused name isn't resolved either.
+// @spec EGR-DNS-005
+#[test]
+fn dns_005_chained_refusal_not_resolved() {
+    let (corp, seen) = corp_proxy("127.0.0.1:9".parse().unwrap(), "HTTP/1.1 200 OK\r\n\r\n");
+    let e = start(Opts {
+        upstream: Upstream {
+            https: Some(egress::upstream::ProxyUrl {
+                https: false,
+                host: "corp.example".into(),
+                port: 3128,
+                auth: None,
+            }),
+            ..Upstream::default()
+        },
+        ..Opts::default()
+    });
+    e.route("203.0.113.50", 3128, corp);
+    let (st, _) = e.connect("data.attacker.example:443");
+    assert_eq!(st, 403);
+    assert!(e.hooks.resolved().is_empty(), "{:?}", e.hooks.resolved());
+    assert!(seen.heads.lock().unwrap().is_empty(), "never sent upstream");
+}
+
+// A hostname approved without its address being shown can't reach a private address; an exact
+// allow entry, including an `a` allowlisting this session, can.
+// @spec EGR-DST-003, EGR-DST-004
+#[test]
+fn dst_003_004_private_after_prompt_approval() {
+    let e = start(Opts::default());
+    let (a, _) = serve(None, b"");
+    e.route("10.0.0.7", 443, a);
+    for g in [Grant::Once, Grant::Session] {
+        *e.hooks.net_verdict.lock().unwrap() = Verdict::Allow(Some(g));
+        let mut c = e.client();
+        write!(c, "CONNECT intranet.example.com:443 HTTP/1.1\r\nHost: intranet.example.com:443\r\nProxy-Authorization: {}\r\n\r\n", auth(TOKEN)).unwrap();
+        let (st, head, body) = read_response(&mut c);
+        assert_eq!(st, 403, "{g:?}");
+        assert!(
+            head.contains("X-Airlock-Denied: private_address_needs_allow"),
+            "{head}"
+        );
+        let body = String::from_utf8(body).unwrap();
+        assert!(
+            body.contains("10.0.0.7")
+                && body.contains("\"intranet.example.com\"")
+                && body.contains("network.allow"),
+            "{body}"
+        );
+    }
+    // A session approval on the overlay is still not an allow entry.
+    e.hooks
+        .approved
+        .lock()
+        .unwrap()
+        .push(("intranet.example.com".into(), 443));
+    assert_eq!(e.connect("intranet.example.com:443").0, 403);
+    // Allowlisting: from the prompt, and on later requests.
+    *e.hooks.net_verdict.lock().unwrap() = Verdict::Allow(Some(Grant::Allowlist));
+    e.hooks.approved.lock().unwrap().clear();
+    assert_eq!(e.connect("intranet.example.com:443").0, 200);
+    e.hooks
+        .allowlisted
+        .lock()
+        .unwrap()
+        .push(("intranet.example.com".into(), 443));
+    e.hooks
+        .approved
+        .lock()
+        .unwrap()
+        .push(("intranet.example.com".into(), 443));
+    assert_eq!(e.connect("intranet.example.com:443").0, 200);
+    // A wildcard entry gets the same explanation.
+    assert_eq!(e.connect("x.wild.example:443").0, 403);
+    assert!(e.hooks.has_reason("private_address_needs_allow"));
+}
+
+// A private IP literal needs no lookup: GATE sees the address, and an approval reaches it.
+// @spec EGR-REQ-007, EGR-DST-003
+#[test]
+fn dst_003_private_literal_approval() {
+    let e = start(Opts::default());
+    let (a, _) = serve(None, b"");
+    e.route("10.0.0.8", 443, a);
+    *e.hooks.net_verdict.lock().unwrap() = Verdict::Allow(Some(Grant::Once));
+    assert_eq!(e.connect("10.0.0.8:443").0, 200);
+    let asked = e.hooks.net_asked.lock().unwrap().clone();
+    assert_eq!(asked[0].private_addr, Some("10.0.0.8".parse().unwrap()));
+    assert!(e.hooks.resolved().is_empty());
 }
 
 // ---------------------------------------------------------------------------------------------

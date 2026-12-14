@@ -159,7 +159,7 @@ fn body(view: &PromptView) -> Vec<String> {
         }
     }
     if let Some(ip) = view.private_addr {
-        body.push(format!("resolves to a private network address ({ip})"));
+        body.push(format!("private network address ({ip})"));
     }
     if let Some((layer, reason)) = &view.reason {
         body.push(format!(

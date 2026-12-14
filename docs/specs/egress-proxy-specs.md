@@ -54,7 +54,7 @@ Terms used throughout:
 - [x] **EGR-REQ-004**: The system shall normalize each target host by lowercasing, IDNA-to-punycode conversion and trailing-dot removal, and shall respond `400` if normalization fails.
 - [x] **EGR-REQ-005**: The system shall match an IP-literal target only against IP-literal allow entries.
 - [x] **EGR-REQ-006**: If a target is a loopback, link-local, cloud-metadata or unspecified IP literal, then the system shall respond `403` with reason `destination_address_blocked` without consulting GATE.
-- [x] **EGR-REQ-007**: When a target matches no `network.allow` entry and no session approval, the system shall classify its resolved addresses (EGR-DST) and then call GATE's network-access decision with the host, port, address class, requesting process where known, and whether a credential placeholder was seen.
+- [x] **EGR-REQ-007**: When a target matches no `network.allow` entry and no session approval, the system shall call GATE's network-access decision with the host, port, requesting process where known, whether a credential placeholder was seen, and, for an IP-literal target, whether it is a private address.
 - [x] **EGR-REQ-008**: When a request is denied for lack of an allow entry or approval, the system shall respond `403` with header `X-Airlock-Denied: <reason>` and a one-line body naming the host and the `network.allow` setting that would allow it.
 - [x] **EGR-REQ-009**: The system shall record a `net.request` for every `CONNECT` and forward request, and for every intercepted request, including mode (`tunnel`, `intercept` or `forward`), whether it was chained through a corporate proxy, and the decision.
 
@@ -64,13 +64,14 @@ Terms used throughout:
 - [x] **EGR-DNS-002**: If a lookup has not completed within 5 s, then the system shall respond `502` with reason `dns_timeout` to every request waiting on it.
 - [x] **EGR-DNS-003**: The system shall share one resolution among concurrent lookups of the same host, cache successful results for 30 s and failures for 5 s.
 - [x] **EGR-DNS-004**: The system shall record a `dns.resolve` event for every resolution.
+- [x] **EGR-DNS-005**: The system shall resolve a hostname only after it matched a `network.allow` entry or a session approval, or GATE allowed the request; a request GATE denies shall cause no resolution, chaining or not.
 
 ## Destination Addresses
 
 - [x] **EGR-DST-001**: Before classifying an IPv6 address, the system shall extract an embedded IPv4 address from the IPv4-mapped (`::ffff:0:0/96`), NAT64 (`64:ff9b::/96`, `64:ff9b:1::/48`) and 6to4 (`2002::/16`) forms, and classify the embedded address as IPv4.
 - [x] **EGR-DST-002**: The system shall never connect upstream to an address in `127.0.0.0/8`, `::1`, `0.0.0.0/8`, `::`, `169.254.0.0/16`, `fe80::/10`, `fd00:ec2::254`, `100.100.100.200`, `192.0.0.192`, `224.0.0.0/4`, `ff00::/8` or `240.0.0.0/4`.
-- [x] **EGR-DST-003**: The system shall connect upstream to an address in `10.0.0.0/8`, `172.16.0.0/12`, `192.168.0.0/16`, `fc00::/7` or `100.64.0.0/10` only when the host matched an exact-host allow entry, an exact-host session approval, or an exact IP-literal allow entry.
-- [x] **EGR-DST-004**: The system shall discard resolved addresses that EGR-DST-002 or EGR-DST-003 forbid. If none remain, then it shall respond `403` with reason `destination_address_blocked`.
+- [x] **EGR-DST-003**: The system shall connect upstream to an address in `10.0.0.0/8`, `172.16.0.0/12`, `192.168.0.0/16`, `fc00::/7` or `100.64.0.0/10` only when the host matched an exact-host `network.allow` entry (including one added by a permanent allowlisting this session), or when the target is that IP literal and it matched an allow entry or a session or prompt approval.
+- [x] **EGR-DST-004**: The system shall discard resolved addresses that EGR-DST-002 or EGR-DST-003 forbid. If none remain, then it shall respond `403` with reason `private_address_needs_allow` when EGR-DST-003 alone discarded a private address, naming that address and the `network.allow` entry that would reach it, and otherwise with reason `destination_address_blocked`.
 - [x] **EGR-DST-005**: The system shall connect only to addresses it classified, and shall not re-resolve the host between classification and connect.
 - [x] **EGR-DST-006**: When connecting upstream, the system shall try addresses in resolver order, starting the next attempt if the current one has not succeeded within 250 ms, with an overall timeout of 10 s.
 

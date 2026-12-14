@@ -81,7 +81,7 @@ Terms used throughout:
 
 - [x] **GATE-UI-001**: When opening a prompt, the system shall pause agent output (PROC-PTY-003), take the overlay, discard pending terminal input with `tcflush(TCIFLUSH)`, save the cursor, reset graphic attributes, show the cursor, and disable mouse reporting and bracketed paste.
 - [x] **GATE-UI-002**: The prompt shall show the session sigil (4 random characters, also printed in airlock's startup line), the requesting process where known, the host and port, and for action prompts the class, method, concrete path, matched rule ids and each rule's reason.
-- [x] **GATE-UI-003**: When the destination's usable addresses are private, the prompt shall state that the host resolves to a private network address and show it.
+- [x] **GATE-UI-003**: When the target is a private IP literal, the prompt shall state that it is a private network address and show it.
 - [x] **GATE-UI-004**: The system shall display every host, path, process name and reason in a prompt with control, bidi and zero-width characters escaped, and truncate hosts beyond 253 characters, paths beyond 120 and reasons beyond 160 with a middle ellipsis.
 - [x] **GATE-UI-005**: The system shall prefix each displayed rule reason with the layer that supplied it: `[builtin]`, `[preset]`, `[managed]`, `[user]` or `[project]`.
 - [x] **GATE-UI-006**: The system shall discard all developer input for 400 ms after drawing a prompt. After that, it shall discard whole escape sequences (CSI, SS3, OSC, DCS) and bracketed-paste content, and act only on single keypresses.
