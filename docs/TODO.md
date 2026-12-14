@@ -7,7 +7,6 @@
 ## Up next
 
 - **Agent-agnostic README claims, first nightly run:** the new live scenarios (OpenClaw starts; MCP servers via `npx` and `uvx` answer `initialize` over airlock's stdio) haven't run yet; the nightly job now installs `openclaw` and `uv`. Check `docs/compat.md` after the next nightly, and drop any example from the README whose scenario fails (REL LLD positioning rule). The fixture-mode custom Python and Node stdio agents pass on macOS and Linux
-- **Step 5, CI shake-out on GitHub:** push and fix the CI matrix; give `release.yml` a dry-run path (`workflow_dispatch`, builds every target, skips signing, notarization, publish and the tap) so it can be exercised before the Apple and minisign secrets exist. Expect fixes on the first run (cross builds, `.dwp` paths, notarization of a bare Mach-O)
 - **PSL coupling:** `crates/sandbox-core/data/psl-rules.txt` is the rule list of the pinned `psl`; `data/psl-version` records its version and `build.rs` fails the build if `Cargo.lock` links a different one. Bump all three together
 
 ## Waiting on the user
@@ -23,7 +22,7 @@
   - add the release secrets to the `release` environment: `APPLE_CERT_P12`, `APPLE_CERT_PASSWORD`, `APPLE_TEAM_ID`, `APPLE_NOTARY_KEY`/`_KEY_ID`/`_ISSUER`, `MINISIGN_KEY`, `MINISIGN_PASSWORD`, `TAP_TOKEN`; enable branch protection on `main`, private vulnerability reporting, and CLA Assistant
   - x86_64 reference hardware: run `make bench` on an x86_64 Linux host (kernel ≥ 6.8), record it in `docs/bench.md`'s hardware table and add its column to the results; REL-BENCH-001 stays `[ ]` until then (the Apple Silicon row is filled)
   - have a lawyer look at `CLA.md`/`CCLA.md` (adapted from the ASF ICLA v2.2 / CCLA r190612, "the Project" = the maintainers)
-  - none of the workflows has run on GitHub yet: expect a round of fixes on the first PR and the first tag (cross builds, `.dwp` paths, notarization of a bare Mach-O)
+  - the first real tag: the dry run covers builds, packaging and archive smoke tests, but Developer ID signing, notarization (a bare Mach-O can't be stapled), minisign, attestation, publishing and the tap PR run for the first time then
 - **LNX-PERF-002, EGR-PERF-001, REL-BENCH-001** stay `[ ]` until measured on the x86_64 reference host (checklist above)
 
 ## Done
