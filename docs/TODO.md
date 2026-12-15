@@ -6,6 +6,8 @@
 
 ## Up next
 
+- **Before launch, small CLI fixes found in the reviewer walkthrough (2026-12-14):** `airlock secret set` accepts an empty value without a word (refuse it, CLI LLD + spec first); `airlock doctor`'s preset line reads `presets: none (from the agent command (claude → claude-code, …))`, reword to say the preset is chosen from the command at `run`
+- **Post-launch (v0.1.1/v0.2.0): dynamic shell completions** (decided 2026-12-14: not before Thursday). Static bash/zsh/fish completions already ship (`airlock completions`, and in the `.deb`/`.rpm`/AUR packages); `last` covers the common `replay <id>` case. Later: complete session ids, preset names and secret names dynamically (e.g. clap_complete's `ArgValueCompleter`, or a hidden `airlock __complete` the static scripts call)
 - **Launch: Thursday 2026-12-17, morning (moved from Wednesday). Cut `v0.1.0` Wednesday 2026-12-16; AUR right after the release assets exist.** Brew, the release workflow and the packages below all need `airlock-sh/airlock` to exist with its secrets (see *Waiting on the user*)
 - **Linux packages (decided 2026-12-14; built 2026-12-14 on branch `packaging`):**
   - done: `.deb`/`.rpm` via nfpm 2.49.2 (`packaging/build-packages.sh`, `packaging/nfpm/nfpm.yaml`), in `SHA256SUMS`, minisign-signed and attested; dry-run and post-release smoke jobs (`packaging/smoke-package.sh`). Built, inspected and the `.deb` installed and run in the Linux VM; the `.rpm` contents checked with `rpm`. First real run of the Fedora-container check and of the release-workflow steps: the next release dry run
