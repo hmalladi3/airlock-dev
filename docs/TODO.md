@@ -6,6 +6,14 @@
 
 ## Up next
 
+- **Launch: Thursday 2026-12-17, morning (moved from Wednesday). Cut `v0.1.0` Wednesday 2026-12-16; AUR right after the release assets exist.** Brew, the release workflow and the packages below all need `airlock-sh/airlock` to exist with its secrets (see *Waiting on the user*)
+- **Linux packages (decided 2026-12-14; REL LLD Distribution, specs and release.yml first):**
+  - before `v0.1.0`: `.deb` and `.rpm` of the static musl binary for x86_64 and aarch64, built with `nfpm` from the binary the release already ships (not `cargo-deb`/`cargo-generate-rpm`, which rebuild from Cargo metadata), included in `SHA256SUMS` and minisign-signed; the dry run and the post-release smoke jobs install the `.deb` on Ubuntu and the `.rpm` in a Fedora container, so the README claim is tested
+  - before `v0.1.0`: `flake.nix` that builds from source with the pinned toolchain (`rust-toolchain.toml` via rust-overlay, tests off in the Nix sandbox), checked in CI with `nix build`; `nix run github:airlock-sh/airlock`
+  - after `v0.1.0`: AUR `airlock-bin` (name free as of 2026-12-14) from the release tarballs; needs an AUR account and SSH key
+  - README install section lists only paths that work on launch day, each with a smoke test
+  - post-launch: `nixpkgs` PR; a hosted apt/dnf repository (so `apt upgrade` updates airlock); Fedora COPR / Ubuntu PPA
+  - not planned: crates.io. The name `airlock` is taken (an unrelated no_std crate, 0.0.8), so `cargo install airlock` can't happen; `airlock-cli` would be possible but the REL LLD decided against publishing in v1 (five crates, unsigned path)
 - **Agent-agnostic README claims, first nightly run:** the new live scenarios (OpenClaw starts; MCP servers via `npx` and `uvx` answer `initialize` over airlock's stdio) haven't run yet; the nightly job now installs `openclaw` and `uv`. Check `docs/compat.md` after the next nightly, and drop any example from the README whose scenario fails (REL LLD positioning rule). The fixture-mode custom Python and Node stdio agents pass on macOS and Linux
 - **PSL coupling:** `crates/sandbox-core/data/psl-rules.txt` is the rule list of the pinned `psl`; `data/psl-version` records its version and `build.rs` fails the build if `Cargo.lock` links a different one. Bump all three together
 
