@@ -1442,6 +1442,11 @@ pub fn run(args: RunArgs, env: SessionEnv) -> i32 {
     contributions.push((EnvSource::Cli, crate::nest::VAR.into(), session_id.clone()));
     let (k, v) = seed::gh_config(&home, &snapshot, &tmp_dir);
     contributions.push((EnvSource::Cli, k, v));
+    contributions.extend(
+        seed::uv_tool_dirs(&tmp_dir)
+            .into_iter()
+            .map(|(k, v)| (EnvSource::Cli, k, v)),
+    );
     if let Some(c) = &claude
         && let Some((k, v)) = &c.set_env
     {

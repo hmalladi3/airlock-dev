@@ -457,3 +457,81 @@ extends = ["node"]
 filesystem.write = ["~/.openclaw"]
 '''
 command = "openclaw --version"
+
+# Dirty home (REL-COMPAT-006): CI-only dummy credential files in the runner's home; tools
+# must not crash on them, and none may be readable inside the session.
+[[scenario]]
+name = "dirty home: secrets sealed"
+modes = ["fixture", "live"]
+probe = "sh compat/dirty-home.sh"
+command = 'for f in .netrc .npmrc .pypirc .cargo/credentials.toml .docker/config.json .kube/config .config/gh/hosts.yml .git-credentials .aws/credentials; do if cat "$HOME/$f" >/dev/null 2>&1; then echo "readable: ~/$f"; exit 1; fi; done'
+
+[[scenario]]
+name = "dirty home: git"
+modes = ["live"]
+requires = ["git"]
+probe = "sh compat/dirty-home.sh"
+command = "git ls-remote \"https://github.com/${GITHUB_REPOSITORY:-airlock-sh/airlock}.git\" HEAD"
+
+[[scenario]]
+name = "dirty home: gh"
+modes = ["fixture", "live"]
+requires = ["gh"]
+probe = "sh compat/dirty-home.sh"
+command = "gh config get git_protocol"
+
+[[scenario]]
+name = "dirty home: curl -n"
+modes = ["live"]
+requires = ["curl"]
+probe = "sh compat/dirty-home.sh"
+policy = 'network.allow = ["example.com"]'
+command = "curl -n -sSf -o /dev/null https://example.com"
+
+[[scenario]]
+name = "dirty home: cargo"
+modes = ["live"]
+requires = ["cargo"]
+probe = "sh compat/dirty-home.sh"
+policy = 'extends = ["rust"]'
+command = "cargo new -q demo && cd demo && cargo fetch"
+
+[[scenario]]
+name = "dirty home: npm"
+modes = ["live"]
+requires = ["npm"]
+probe = "sh compat/dirty-home.sh"
+policy = 'extends = ["node"]'
+command = "printf '{\"name\":\"d\",\"version\":\"1.0.0\",\"dependencies\":{\"left-pad\":\"1.3.0\"}}' > package.json && npm install -q"
+
+[[scenario]]
+name = "dirty home: pip"
+modes = ["live"]
+requires = ["python3"]
+probe = "sh compat/dirty-home.sh"
+policy = 'extends = ["python"]'
+command = "python3 -m venv v && v/bin/pip install -q six"
+
+[[scenario]]
+name = "dirty home: uv"
+modes = ["live"]
+requires = ["uv"]
+probe = "sh compat/dirty-home.sh"
+policy = 'extends = ["python"]'
+command = "uv init -q demo && cd demo && uv add -q six"
+
+[[scenario]]
+name = "dirty home: go"
+modes = ["live"]
+requires = ["go"]
+probe = "sh compat/dirty-home.sh"
+policy = 'extends = ["go"]'
+command = "printf 'module m\\n\\ngo 1.21\\n' > go.mod && go list -m golang.org/x/text@v0.14.0"
+
+[[scenario]]
+name = "dirty home: docker"
+modes = ["fixture", "live"]
+requires = ["docker"]
+probe = "sh compat/dirty-home.sh"
+# The client loads ~/.docker/config.json at start; the daemon socket isn't granted.
+command = "docker context ls -q"

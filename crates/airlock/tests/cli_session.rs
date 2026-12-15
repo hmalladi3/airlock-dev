@@ -218,6 +218,32 @@ fn base_002_gh_config_dir_in_session() -> Result<(), Failed> {
     )
 }
 
+// uv's tool dirs are session-private, even when the developer set them.
+// @spec CLI-BASE-003
+fn base_003_uv_tool_dirs_in_session() -> Result<(), Failed> {
+    let w = world();
+    let r = session(
+        &w,
+        &[("UV_TOOL_DIR", "/elsewhere/tools")],
+        &["--non-interactive"],
+        "env UV_TOOL_DIR ; env UV_TOOL_BIN_DIR",
+    );
+    check(r.code == 0, r.stderr.clone())?;
+    let lines = probe_lines(&w);
+    check(
+        lines
+            .first()
+            .is_some_and(|l| l.starts_with("ok /") && l.ends_with("/uv/tools")),
+        format!("UV_TOOL_DIR: {lines:?}"),
+    )?;
+    check(
+        lines
+            .get(1)
+            .is_some_and(|l| l.starts_with("ok /") && l.ends_with("/uv/bin")),
+        format!("UV_TOOL_BIN_DIR: {lines:?}"),
+    )
+}
+
 // @spec CLI-RUN-006
 fn run_006_start_and_end() -> Result<(), Failed> {
     let w = world();
@@ -432,6 +458,10 @@ fn main() {
         t(
             "base_002_gh_config_dir_in_session",
             base_002_gh_config_dir_in_session,
+        ),
+        t(
+            "base_003_uv_tool_dirs_in_session",
+            base_003_uv_tool_dirs_in_session,
         ),
         t("run_004_006_abort", run_004_006_abort),
         t(

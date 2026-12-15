@@ -78,7 +78,7 @@ allow = ["registry.npmjs.org", "registry.yarnpkg.com"]
 
 const PYTHON: &str = r#"
 [filesystem]
-read = ["~/.pyenv", "{data_home}/uv/python", "{data_home}/uv/tools", "{data_home}/pipx"]
+read = ["~/.pyenv", "{data_home}/uv/python", "{data_home}/uv/tools", "{data_home}/pipx", "~/Library/Application Support/pipx", "~/.local/pipx"]
 write = ["{cache_home}/pip", "{cache_home}/uv"]
 [network]
 allow = ["pypi.org", "files.pythonhosted.org"]

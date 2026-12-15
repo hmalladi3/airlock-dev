@@ -223,6 +223,18 @@ impl T {
             })
             .collect()
     }
+    /// Wait until the UI has written `needle`: drawing is asynchronous to the verdict.
+    fn wait_text(&self, needle: &str) {
+        let t0 = Instant::now();
+        while !self.text().contains(needle) {
+            assert!(
+                t0.elapsed() < Duration::from_secs(5),
+                "never drawn: {needle:?}; screen: {}",
+                self.text()
+            );
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
     fn press(&self, k: &[u8]) {
         self.keys.send(k.to_vec()).unwrap();
     }
@@ -865,12 +877,8 @@ fn q_008_009_flood_guard_and_override() {
     }
     let v = x.net("f12.example.com").join().unwrap();
     assert_eq!(deny_reason(&v), "auto_denied_flood");
-    assert!(
-        x.text().contains("too many requests needing approval"),
-        "{}",
-        x.text()
-    );
-    assert!(x.text().contains("[k] keep prompting"));
+    x.wait_text("too many requests needing approval");
+    x.wait_text("[k] keep prompting");
     // Override with k (after the guard).
     std::thread::sleep(GUARD + Duration::from_millis(60));
     x.press(b"k");

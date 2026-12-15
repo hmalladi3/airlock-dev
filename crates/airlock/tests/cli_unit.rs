@@ -918,6 +918,8 @@ fn pre_001_presets() {
                 "{data_home}/uv/python",
                 "{data_home}/uv/tools",
                 "{data_home}/pipx",
+                "~/Library/Application Support/pipx",
+                "~/.local/pipx",
             ],
             &["{cache_home}/pip", "{cache_home}/uv"],
             &["pypi.org", "files.pythonhosted.org"],
@@ -1130,6 +1132,32 @@ fn base_002_gh_config_dir() {
         seed::gh_config(&home, &e, &tmp);
         assert!(tmp.join("gh").is_dir(), "{src:?}");
         assert!(!tmp.join("gh/config.yml").exists(), "{src:?}");
+    }
+}
+
+// @spec CLI-BASE-003
+#[test]
+fn base_003_uv_tool_dirs() {
+    use std::os::unix::fs::PermissionsExt;
+    let d = tempfile::tempdir().unwrap();
+    let env = seed::uv_tool_dirs(d.path());
+    assert_eq!(
+        env,
+        vec![
+            (
+                "UV_TOOL_DIR".to_string(),
+                d.path().join("uv/tools").to_string_lossy().into_owned()
+            ),
+            (
+                "UV_TOOL_BIN_DIR".to_string(),
+                d.path().join("uv/bin").to_string_lossy().into_owned()
+            ),
+        ]
+    );
+    for sub in ["uv", "uv/tools", "uv/bin"] {
+        let m = std::fs::metadata(d.path().join(sub)).unwrap();
+        assert!(m.is_dir(), "{sub}");
+        assert_eq!(m.permissions().mode() & 0o777, 0o700, "{sub}");
     }
 }
 

@@ -957,22 +957,44 @@ mod lnx {
     // @spec LNX-BIND-004
     pub fn bind_004_non_loopback_address() {
         let s = session();
-        let out = std::process::Command::new("hostname")
-            .arg("-I")
-            .output()
-            .unwrap();
+        // From getifaddrs, not `hostname -I`: minimal distro images (Arch) lack `hostname`.
         // CI's kernel VMs have only loopback.
-        let Some(ip) = String::from_utf8(out.stdout)
-            .unwrap()
-            .split_whitespace()
-            .find(|a| a.contains('.'))
-            .map(str::to_string)
-        else {
+        let Some(ip) = non_loopback_ipv4() else {
             eprintln!("skipped: no non-loopback IPv4 address");
             return;
         };
         let (_st, r) = s.run(&s.spec(), &format!("socket 2 1 0; bind {ip}:0"));
         assert_eq!(errno_of(&r[1]), Some(libc::EADDRNOTAVAIL), "{r:?}");
+    }
+
+    /// The first non-loopback IPv4 address of an interface on this host.
+    fn non_loopback_ipv4() -> Option<String> {
+        let mut head: *mut libc::ifaddrs = std::ptr::null_mut();
+        // SAFETY: getifaddrs fills head; freed below.
+        if unsafe { libc::getifaddrs(&mut head) } != 0 {
+            return None;
+        }
+        let mut found = None;
+        let mut cur = head;
+        while !cur.is_null() {
+            // SAFETY: cur is a node of the list getifaddrs returned.
+            let ifa = unsafe { &*cur };
+            if !ifa.ifa_addr.is_null()
+                && i32::from(unsafe { (*ifa.ifa_addr).sa_family }) == libc::AF_INET
+            {
+                // SAFETY: AF_INET addresses are sockaddr_in.
+                let sin = unsafe { &*(ifa.ifa_addr as *const libc::sockaddr_in) };
+                let ip = std::net::Ipv4Addr::from(u32::from_be(sin.sin_addr.s_addr));
+                if !ip.is_loopback() {
+                    found = Some(ip.to_string());
+                    break;
+                }
+            }
+            cur = ifa.ifa_next;
+        }
+        // SAFETY: head came from getifaddrs.
+        unsafe { libc::freeifaddrs(head) };
+        found
     }
 
     // @spec LNX-BIND-005

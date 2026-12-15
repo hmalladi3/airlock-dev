@@ -64,6 +64,7 @@ Terms used throughout:
 - [x] **REL-COMPAT-003**: The compatibility suite shall implement each gated check as a named scenario `gate:<id>`.
 - [x] **REL-COMPAT-005**: The nightly live compatibility run shall receive the workflow's GitHub token as `GITHUB_TOKEN` and `GH_TOKEN`, and the runner shall replace those variables' values with `***` in every scenario's output before printing or writing it.
 - [x] **REL-COMPAT-004**: Phase 5 tests for a component affected by a gated check shall not be written until that check's scenario has reported, and each result shall be recorded in the affected LLD.
+- [x] **REL-COMPAT-006**: The compatibility suite shall include the REL LLD's *dirty home* scenarios: one `dirty home: <tool>` scenario per listed tool, expected to pass, and `dirty home: secrets sealed`, which shall fail if any of the listed credential files is readable inside the session; their setup shall run only when `CI` is set and shall not modify an existing file.
 
 ## Benchmarks
 

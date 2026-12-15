@@ -509,6 +509,53 @@ fn names() -> Vec<String> {
         .collect()
 }
 
+// @spec REL-COMPAT-006
+#[test]
+fn compat_006_dirty_home() {
+    let all = scenarios();
+    let list = all["scenario"].as_array().unwrap();
+    let get = |n: &str| {
+        list.iter()
+            .find(|s| s["name"].as_str() == Some(n))
+            .unwrap_or_else(|| panic!("missing scenario {n:?}"))
+    };
+    let files = [
+        ".netrc",
+        ".npmrc",
+        ".pypirc",
+        ".cargo/credentials.toml",
+        ".docker/config.json",
+        ".kube/config",
+        ".config/gh/hosts.yml",
+        ".git-credentials",
+        ".aws/credentials",
+    ];
+    let setup = read("compat/dirty-home.sh");
+    assert!(setup.contains("CI"), "runs only on CI");
+    assert!(!setup.contains(".gitconfig"), "never edits ~/.gitconfig");
+    for f in files {
+        assert!(setup.contains(f), "setup writes {f}");
+    }
+    for tool in [
+        "git", "gh", "curl -n", "cargo", "npm", "pip", "uv", "go", "docker",
+    ] {
+        let s = get(&format!("dirty home: {tool}"));
+        assert!(
+            s["probe"]
+                .as_str()
+                .unwrap()
+                .contains("compat/dirty-home.sh"),
+            "{tool}"
+        );
+        assert!(s.get("expect").is_none(), "{tool} must pass");
+    }
+    let sealed = get("dirty home: secrets sealed");
+    let cmd = sealed["command"].as_str().unwrap();
+    for f in files {
+        assert!(cmd.contains(f), "sealed checks {f}");
+    }
+}
+
 // @spec REL-COMPAT-001
 #[test]
 fn compat_001_matrix() {

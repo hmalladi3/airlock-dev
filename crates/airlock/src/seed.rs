@@ -141,6 +141,24 @@ pub fn gh_config(home: &Path, env: &EnvSnapshot, tmp: &Path) -> (String, String)
     ("GH_CONFIG_DIR".into(), dir.to_string_lossy().into_owned())
 }
 
+/// Create `{tmp}/uv/tools` and `{tmp}/uv/bin` (0700) and return the `UV_TOOL_DIR` and
+/// `UV_TOOL_BIN_DIR` assignments for the agent, overriding inherited values. The developer's
+/// tool environments run outside the sandbox later, so they stay unwritable. Best effort.
+// @spec CLI-BASE-003
+pub fn uv_tool_dirs(tmp: &Path) -> Vec<(String, String)> {
+    use std::os::unix::fs::DirBuilderExt;
+    let uv = tmp.join("uv");
+    let _ = std::fs::DirBuilder::new().mode(0o700).create(&uv);
+    [("UV_TOOL_DIR", "tools"), ("UV_TOOL_BIN_DIR", "bin")]
+        .into_iter()
+        .map(|(k, sub)| {
+            let d = uv.join(sub);
+            let _ = std::fs::DirBuilder::new().mode(0o700).create(&d);
+            (k.to_string(), d.to_string_lossy().into_owned())
+        })
+        .collect()
+}
+
 fn rel_components(path: &str) -> Result<Vec<String>, String> {
     let rest = path
         .strip_prefix("~/")

@@ -132,6 +132,8 @@ A part whose generating tool (`git`, `tar`, `python3`) is missing is left out, a
 
 Each networked live scenario (git, npm, pip, cargo, curl) has an offline fixture twin.
 
+**Dirty home.** Developers' homes hold credential files next to ordinary config, and a tool that crashes when one of them is unreadable is a false denial. The `dirty home: <tool>` scenarios run on CI only: their probe runs `compat/dirty-home.sh`, which writes token-shaped dummy files where none exist (`~/.netrc`, `~/.npmrc`, `~/.pypirc`, `~/.cargo/credentials.toml`, `~/.docker/config.json`, `~/.kube/config`, `~/.config/gh/hosts.yml`, `~/.git-credentials`, `~/.aws/credentials`) and never edits an existing file or `~/.gitconfig`. One scenario per tool (`git`, `gh`, `curl -n`, `cargo`, `npm`, `pip`, `uv`, `go`, the `docker` client) must pass, and `dirty home: secrets sealed` must find every one of those files unreadable. Off CI the probe fails, so a developer's real files are never touched.
+
 **Gated empirical checks.** The ten client-behavior checks and three Linux kernel checks recorded in TODO are implemented as named matrix scenarios (`gate:<id>`). Phase 5 tests for the affected components are written only after these scenarios report, and each result updates the LLD it affects.
 
 ## `make bench`
