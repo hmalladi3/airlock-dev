@@ -778,10 +778,15 @@ fn grd_019_offline_review_refuses_other_dir_and_symlinks() {
     );
 }
 
+/// A terminal whose typist waits until a screen has been up past the review's input guard
+/// (400 ms) before pressing the next key, however slowly the review draws on a loaded runner.
 struct Fake {
     log: Mutex<Vec<String>>,
     rx: Mutex<Receiver<Vec<u8>>>,
+    drawn: Mutex<std::time::Instant>,
 }
+
+const TYPIST_WAIT: Duration = Duration::from_millis(450);
 
 impl Overlay for Fake {
     fn open(&self) {}
@@ -790,8 +795,14 @@ impl Overlay for Fake {
             .lock()
             .unwrap()
             .push(String::from_utf8_lossy(b).into_owned());
+        *self.drawn.lock().unwrap() = std::time::Instant::now();
     }
     fn read(&self, t: Duration) -> Option<Vec<u8>> {
+        let up = self.drawn.lock().unwrap().elapsed();
+        if up < TYPIST_WAIT {
+            std::thread::sleep(t.min(TYPIST_WAIT - up));
+            return None;
+        }
         self.rx.lock().unwrap().recv_timeout(t).ok()
     }
     fn close(&self) {}
@@ -804,6 +815,7 @@ fn fake() -> (Fake, Sender<Vec<u8>>) {
         Fake {
             log: Mutex::new(vec![]),
             rx: Mutex::new(rx),
+            drawn: Mutex::new(std::time::Instant::now()),
         },
         tx,
     )
