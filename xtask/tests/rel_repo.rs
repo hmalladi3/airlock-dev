@@ -458,7 +458,14 @@ fn ci_004_os_matrices() {
             "rockylinux:9",
             "fedora:latest",
             "archlinux:latest",
+            "useradd -m tester",
+            "su - tester -c",
         ],
+    );
+    // No test step runs as the container's root.
+    assert!(
+        !nightly().contains("- run: . \"$HOME/.cargo/env\" && cargo test"),
+        "the distro suite runs as root"
     );
     has_all(
         "ci.yml",
@@ -548,6 +555,41 @@ fn compat_001_matrix() {
         "nightly.yml",
         &nightly(),
         &["cargo xtask compat --mode live"],
+    );
+}
+
+// @spec REL-COMPAT-005
+#[test]
+fn compat_005_live_token_passed() {
+    let n = nightly();
+    let live = &n[n.find("cargo xtask compat --mode live").expect("live step")..];
+    let step = &live[..live.find("- uses:").unwrap_or(live.len())];
+    has_all(
+        "nightly.yml compat-live step",
+        step,
+        &[
+            "GITHUB_TOKEN: ${{ github.token }}",
+            "GH_TOKEN: ${{ github.token }}",
+        ],
+    );
+    assert!(!n.contains("secrets."), "only the workflow's own token");
+}
+
+// A scenario that only holds on older Node skips on newer Node instead of failing.
+// @spec REL-COMPAT-001
+#[test]
+fn compat_001_node_raw_http_probe() {
+    let s = scenarios();
+    let sc = s["scenario"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|s| s["name"].as_str().unwrap().starts_with("node raw http"))
+        .unwrap();
+    let probe = sc["probe"].as_str().expect("probe");
+    assert!(
+        probe.contains("process.versions.node") && probe.contains("21"),
+        "{probe}"
     );
 }
 

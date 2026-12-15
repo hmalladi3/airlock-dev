@@ -27,11 +27,14 @@ pub struct InitEnv {
 
 impl InitEnv {
     fn locations(&self) -> Locations {
+        let xdg = Locations::resolve(&self.home, &self.env);
         Locations {
             home: self.home.clone(),
             config_dir: self.config_dir.clone(),
             state_dir: self.state_dir.clone(),
             cache_dir: self.cache_dir.clone(),
+            cache_home: xdg.cache_home,
+            data_home: xdg.data_home,
         }
     }
 }

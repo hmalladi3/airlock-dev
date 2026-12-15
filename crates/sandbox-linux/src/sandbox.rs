@@ -67,19 +67,10 @@ pub const BASE_WRITE: &[&str] = &[
     "/dev/tty",
     "/dev/ptmx",
 ];
-/// The `/proc` entries granted for reading (LNX-FS-006).
-pub const PROC_READ: &[&str] = &[
-    "/proc/cpuinfo",
-    "/proc/meminfo",
-    "/proc/stat",
-    "/proc/loadavg",
-    "/proc/uptime",
-    "/proc/version",
-    "/proc/filesystems",
-    "/proc/mounts",
-    "/proc/sys/kernel",
-    "/proc/sys/vm/overcommit_memory",
-];
+/// `/proc` is granted for reading as a tree, so every descendant can read its own `/proc/self`
+/// (LNX-FS-006). Landlock's ptrace scoping keeps other processes' `environ`, `mem`, `maps` and fd
+/// targets closed (LNX-FS-011).
+pub const PROC_READ: &[&str] = &["/proc"];
 
 /// Runtime hooks for the supervisor.
 #[derive(Clone, Default)]
@@ -136,7 +127,7 @@ pub struct LinuxSandbox {
 
 impl LinuxSandbox {
     /// Prepare every artifact the child needs (paths as C strings, the BPF program).
-    // @spec LNX-FS-002, LNX-FS-003, LNX-FS-004, LNX-FS-005, LNX-FS-006, LNX-FS-007, LNX-FS-009, LNX-FS-010, LNX-UNSAFE-001
+    // @spec LNX-FS-002, LNX-FS-003, LNX-FS-004, LNX-FS-005, LNX-FS-006, LNX-FS-007, LNX-FS-009, LNX-FS-010, LNX-FS-011, LNX-UNSAFE-001
     pub fn prepare(
         spec: &SandboxSpec,
         layers: &Layers,
@@ -345,7 +336,7 @@ fn recv_listener(sock: RawFd) -> std::io::Result<OwnedFd> {
 }
 
 impl ChildSandbox for LinuxSandbox {
-    // @spec LNX-SC-015, LNX-FS-001, LNX-FS-006, LNX-SC-016
+    // @spec LNX-SC-015, LNX-FS-001, LNX-SC-016
     fn apply_in_child(&self, handshake: RawFd) -> Result<(), i32> {
         unsafe {
             if libc::prctl(libc::PR_SET_NO_NEW_PRIVS, 1, 0, 0, 0) != 0 {
@@ -378,8 +369,6 @@ impl ChildSandbox for LinuxSandbox {
                 for g in &self.grants {
                     add_rule(rs, g.path.as_ptr(), g.rights)?;
                 }
-                // The agent's own /proc/<pid>: this child becomes the agent at exec.
-                add_rule(rs, c"/proc/self".as_ptr(), landlock::read_rights())?;
                 if libc::syscall(libc::SYS_landlock_restrict_self, rs, 0u32) != 0 {
                     return Err(errno());
                 }

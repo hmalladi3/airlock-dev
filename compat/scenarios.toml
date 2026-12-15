@@ -244,6 +244,8 @@ command = "node -e \"require('node-pty').spawn('sh',['-c','true']).onExit(()=>pr
 name = "node raw http (< 22.21) fails with a clean connection error"
 modes = ["live"]
 requires = ["node"]
+# Node 22.21 and later can honor the proxy variables; the scenario covers older releases only.
+probe = "node -e 'const [a, b] = process.versions.node.split(\".\").map(Number); process.exit(a < 22 || (a === 22 && b < 21) ? 0 : 1)'"
 expect = "deny"
 command = "node -e \"require('http').get('http://example.com/',()=>process.exit(0)).on('error',()=>process.exit(1))\""
 
@@ -262,7 +264,8 @@ modes = ["live"]
 requires = ["git"]
 affects = "docs/llds/credential-broker.md"
 status = "pending"
-command = "git ls-remote https://github.com/airlock-sh/airlock.git"
+# In CI, the repository the workflow token belongs to; `airlock-sh/airlock` once it exists.
+command = "git ls-remote \"https://github.com/${GITHUB_REPOSITORY:-airlock-sh/airlock}.git\""
 
 [[scenario]]
 name = "gate:claude-custom-key"

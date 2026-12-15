@@ -419,25 +419,30 @@ mod lnx {
         drop(other);
     }
 
-    // @spec LNX-FS-006, LNX-FS-007
-    pub fn fs_006_007_curated_proc_no_tmp_no_shm() {
+    // /proc is readable as a tree, so descendants read their own /proc/self (libuv's
+    // memoryUsage); Landlock's ptrace scoping keeps outside processes' secrets closed.
+    // @spec LNX-FS-006, LNX-FS-007, LNX-FS-011
+    pub fn fs_006_007_011_proc_tree_no_tmp_no_shm() {
         let s = session();
         let me = std::process::id();
         let (_st, r) = s.run(
             &s.spec(),
             &format!(
-                "read /proc/cpuinfo; read /proc/sys/kernel/osrelease; status_field Name; read /proc/{me}/environ; read /proc/1/stat; ls /proc; create /tmp/airlock-{u}; create /dev/shm/airlock-{u}; read /proc/sys/vm/swappiness",
+                "read /proc/cpuinfo; status_field Name; forked read /proc/self/stat; read /proc/{me}/environ; read /proc/{me}/mem; read /proc/{me}/maps; read /proc/1/stat; ls /proc; create /tmp/airlock-{u}; create /dev/shm/airlock-{u}; write /proc/self/comm",
                 u = unique()
             ),
         );
-        assert_eq!(&r[0..3], &["ok", "ok", r[2].as_str()], "{r:?}");
-        assert!(r[2].starts_with("ok "), "the agent's own /proc/self: {r:?}");
-        assert!(denied(&r[3]), "the supervisor's environ: {r:?}");
-        assert!(denied(&r[4]), "another process: {r:?}");
-        assert!(denied(&r[5]), "/proc as a tree: {r:?}");
-        assert!(denied(&r[6]), "/tmp: {r:?}");
-        assert!(denied(&r[7]), "/dev/shm: {r:?}");
-        assert!(denied(&r[8]), "unlisted /proc/sys entries: {r:?}");
+        assert_eq!(r[0], "ok", "{r:?}");
+        assert!(r[1].starts_with("ok "), "the agent's own /proc/self: {r:?}");
+        assert_eq!(r[2], "ok", "a descendant's own /proc/self: {r:?}");
+        assert!(denied(&r[3]), "an outside process's environ: {r:?}");
+        assert!(denied(&r[4]), "an outside process's mem: {r:?}");
+        assert!(denied(&r[5]), "an outside process's maps: {r:?}");
+        assert_eq!(r[6], "ok", "ps-level info: {r:?}");
+        assert!(r[7].starts_with("ok"), "/proc as a tree: {r:?}");
+        assert!(denied(&r[8]), "/tmp: {r:?}");
+        assert!(denied(&r[9]), "/dev/shm: {r:?}");
+        assert!(denied(&r[10]), "no write to /proc: {r:?}");
     }
 
     // @spec LNX-FS-008
@@ -1276,7 +1281,7 @@ mod lnx {
             t!(fs_003_missing_paths_skipped_and_listed),
             t!(fs_004_base_grants),
             t!(fs_005_only_the_session_pty_slave),
-            t!(fs_006_007_curated_proc_no_tmp_no_shm),
+            t!(fs_006_007_011_proc_tree_no_tmp_no_shm),
             t!(fs_008_tmpdir),
             t!(fs_009_posix_shm_opt_in),
             t!(fs_010_new_ptys_opt_in),

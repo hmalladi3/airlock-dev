@@ -92,6 +92,8 @@ fn tokens(ctx: &LoadContext) -> Tokens {
         home: ctx.locations.home.clone(),
         project: ctx.project_root.clone(),
         tmp: ctx.tmp_dir.clone(),
+        cache_home: ctx.locations.cache_home.clone(),
+        data_home: ctx.locations.data_home.clone(),
     }
 }
 

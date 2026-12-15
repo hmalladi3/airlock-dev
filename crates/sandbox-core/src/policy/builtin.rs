@@ -70,30 +70,30 @@ allow = ["crates.io", "index.crates.io", "static.crates.io", "static.rust-lang.o
 
 const NODE: &str = r#"
 [filesystem]
-read = ["~/.nvm", "~/.volta", "~/.fnm"]
-write = ["~/.npm", "~/.cache/yarn", "~/.yarn/berry", "~/.local/share/pnpm"]
+read = ["~/.nvm", "~/.volta", "~/.fnm", "~/.yarn"]
+write = ["~/.npm", "{cache_home}/yarn", "~/.yarn/berry", "{data_home}/pnpm"]
 [network]
 allow = ["registry.npmjs.org", "registry.yarnpkg.com"]
 "#;
 
 const PYTHON: &str = r#"
 [filesystem]
-read = ["~/.pyenv", "~/.local/share/uv/python"]
-write = ["~/.cache/pip", "~/.cache/uv"]
+read = ["~/.pyenv", "{data_home}/uv/python", "{data_home}/uv/tools", "{data_home}/pipx"]
+write = ["{cache_home}/pip", "{cache_home}/uv"]
 [network]
 allow = ["pypi.org", "files.pythonhosted.org"]
 "#;
 
 const GO_MACOS: &str = r#"
 [filesystem]
-write = ["~/go/pkg/mod", "~/Library/Caches/go-build"]
+write = ["~/go/pkg/mod", "~/go/pkg/sumdb", "~/Library/Caches/go-build"]
 [network]
 allow = ["proxy.golang.org", "sum.golang.org"]
 "#;
 
 const GO_LINUX: &str = r#"
 [filesystem]
-write = ["~/go/pkg/mod", "~/.cache/go-build"]
+write = ["~/go/pkg/mod", "~/go/pkg/sumdb", "{cache_home}/go-build"]
 [network]
 allow = ["proxy.golang.org", "sum.golang.org"]
 "#;
@@ -172,12 +172,15 @@ pub fn protected_paths(platform: Platform) -> Vec<String> {
     v.into_iter().map(String::from).collect()
 }
 
-/// git's global config files the base layer grants as `read` (CLI-BASE-001).
-pub const GIT_CONFIG_READ: &[&str] = &[
+/// What the base layer grants as `read` under home (CLI-BASE-001): git's global config, so `git`
+/// works in the project, and the XDG user bin dir, so tools installed there can run. All stay
+/// persistence paths (no write).
+pub const BASE_HOME_READ: &[&str] = &[
     "~/.gitconfig",
     "~/.config/git/config",
     "~/.config/git/ignore",
     "~/.config/git/attributes",
+    "~/.local/bin",
 ];
 
 /// Persistence (`deny_write`) paths of the built-in base layer, unexpanded (POL-PROT-003).
@@ -359,8 +362,7 @@ pub fn base_layer(
         .filesystem
         .read
         .push(rule(lossy(&loc.cache_dir.join("trust"))));
-    // git's global config, so `git` works in the project; still persistence paths (no write).
-    for p in GIT_CONFIG_READ {
+    for p in BASE_HOME_READ {
         layer.filesystem.read.push(rule((*p).to_string()));
     }
     layer.filesystem.write.push(rule("{project}".into()));

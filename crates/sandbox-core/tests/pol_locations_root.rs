@@ -40,6 +40,32 @@ fn resolve_ignores_home_variable() {
     }
 }
 
+// The XDG cache and data homes behind `{cache_home}` and `{data_home}`: the variable when it is
+// absolute, otherwise the default under home, on both platforms.
+// @spec POL-PATH-008
+#[test]
+fn xdg_cache_and_data_homes() {
+    let loc = Locations::resolve(Path::new("/home/u"), &EnvSnapshot::default());
+    assert_eq!(loc.cache_home, PathBuf::from("/home/u/.cache"));
+    assert_eq!(loc.data_home, PathBuf::from("/home/u/.local/share"));
+    let env = EnvSnapshot::from_pairs([
+        ("XDG_CACHE_HOME", "/var/cache/u"),
+        ("XDG_DATA_HOME", "/data/u/"),
+    ]);
+    let loc = Locations::resolve(Path::new("/home/u"), &env);
+    assert_eq!(loc.cache_home, PathBuf::from("/var/cache/u"));
+    assert_eq!(loc.data_home, PathBuf::from("/data/u"));
+    assert_eq!(loc.cache_dir, PathBuf::from("/var/cache/u/airlock"));
+    let env = EnvSnapshot::from_pairs([("XDG_CACHE_HOME", "rel/cache"), ("XDG_DATA_HOME", "")]);
+    let loc = Locations::resolve(Path::new("/home/u"), &env);
+    assert_eq!(
+        loc.cache_home,
+        PathBuf::from("/home/u/.cache"),
+        "relative ignored"
+    );
+    assert_eq!(loc.data_home, PathBuf::from("/home/u/.local/share"));
+}
+
 // @spec POL-LOC-002, POL-LOC-003, POL-LOC-007
 #[test]
 fn xdg_defaults() {

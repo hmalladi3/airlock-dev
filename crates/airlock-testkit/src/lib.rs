@@ -506,6 +506,40 @@ fn run_op(w: &[&str], sock: &mut libc::c_int) -> String {
                 "ok".into()
             }
             "print" => format!("ok {}", w[1..].join(" ")),
+            // Run the rest of the line in a forked child (a descendant of the agent) and
+            // report its result.
+            "forked" => {
+                let mut p = [0 as libc::c_int; 2];
+                if libc::pipe(p.as_mut_ptr()) != 0 {
+                    return format!("errno {}", errno());
+                }
+                match libc::fork() {
+                    -1 => format!("errno {}", errno()),
+                    0 => {
+                        libc::close(p[0]);
+                        let mut s2 = -1;
+                        let r = run_op(&w[1..], &mut s2);
+                        libc::write(p[1], r.as_ptr().cast(), r.len());
+                        libc::_exit(0)
+                    }
+                    pid => {
+                        libc::close(p[1]);
+                        let mut out = Vec::new();
+                        let mut b = [0u8; 512];
+                        loop {
+                            let n = libc::read(p[0], b.as_mut_ptr().cast(), b.len());
+                            if n <= 0 {
+                                break;
+                            }
+                            out.extend_from_slice(&b[..n as usize]);
+                        }
+                        libc::close(p[0]);
+                        let mut st = 0;
+                        libc::waitpid(pid, &mut st, 0);
+                        String::from_utf8_lossy(&out).into_owned()
+                    }
+                }
+            }
             "exit" => {
                 emit(std::env::var_os("AIRLOCK_PROBE_OUT").as_deref(), "ok");
                 let _ = std::io::stdout().flush();

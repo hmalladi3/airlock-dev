@@ -15,6 +15,9 @@ pub struct Locations {
     pub config_dir: PathBuf,
     pub state_dir: PathBuf,
     pub cache_dir: PathBuf,
+    /// The XDG user cache and data dirs behind `{cache_home}` and `{data_home}` (POL-PATH-008).
+    pub cache_home: PathBuf,
+    pub data_home: PathBuf,
 }
 
 impl Locations {
@@ -57,23 +60,26 @@ impl Locations {
 
     /// Resolve the config, state and cache dirs from `home` and the `XDG_*` variables in `env`
     /// (POL-LOC-002, POL-LOC-003, POL-LOC-007). Never reads `$HOME`.
-    // @spec POL-LOC-002, POL-LOC-003, POL-LOC-007, POL-LOC-008
+    // @spec POL-LOC-002, POL-LOC-003, POL-LOC-007, POL-LOC-008, POL-PATH-008
     pub fn resolve(home: &Path, env: &EnvSnapshot) -> Locations {
         // Lexical normalization: `components()` drops repeated separators, `.` components and a
         // trailing separator (macOS's $TMPDIR ends in '/', so "$TMPDIR/x" holds "//").
         let norm = |p: PathBuf| -> PathBuf { p.components().collect() };
         let home = norm(home.to_path_buf());
-        let pick = |var: &str, default: &str| -> PathBuf {
+        let xdg = |var: &str, default: &str| -> PathBuf {
             norm(match env.get(var).map(Path::new) {
-                Some(p) if p.is_absolute() => p.join("airlock"),
-                _ => home.join(default).join("airlock"),
+                Some(p) if p.is_absolute() => p.to_path_buf(),
+                _ => home.join(default),
             })
         };
+        let cache_home = xdg("XDG_CACHE_HOME", ".cache");
         Locations {
             home: home.clone(),
-            config_dir: pick("XDG_CONFIG_HOME", ".config"),
-            state_dir: pick("XDG_STATE_HOME", ".local/state"),
-            cache_dir: pick("XDG_CACHE_HOME", ".cache"),
+            config_dir: xdg("XDG_CONFIG_HOME", ".config").join("airlock"),
+            state_dir: xdg("XDG_STATE_HOME", ".local/state").join("airlock"),
+            cache_dir: cache_home.join("airlock"),
+            cache_home,
+            data_home: xdg("XDG_DATA_HOME", ".local/share"),
         }
     }
 

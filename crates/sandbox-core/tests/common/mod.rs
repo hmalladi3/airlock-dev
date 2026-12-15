@@ -73,6 +73,8 @@ impl World {
             config_dir: home.join(".config/airlock"),
             state_dir: home.join(".local/state/airlock"),
             cache_dir: home.join(".cache/airlock"),
+            cache_home: home.join(".cache"),
+            data_home: home.join(".local/share"),
         };
         for d in [&loc.config_dir, &loc.state_dir, &loc.cache_dir] {
             fs::create_dir_all(d).unwrap();
