@@ -162,6 +162,12 @@ pub fn set(name: &str, stdin: bool, input: &mut dyn SecretInput, env: &SecretEnv
         Ok(v) => strip_newline(v),
         Err(e) => return fail(format!("airlock: cannot read the value: {e}\n")),
     };
+    // @spec CLI-SEC-009
+    if value.iter().all(u8::is_ascii_whitespace) {
+        return fail(format!(
+            "airlock: the value for {name} is empty; nothing was stored\n"
+        ));
+    }
     if sandbox_core::cred::source::validate(&value).is_err() {
         return fail(
             "airlock: invalid value: it must be at least 8 bytes with no control characters\n"

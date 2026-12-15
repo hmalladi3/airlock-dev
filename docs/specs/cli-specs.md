@@ -87,6 +87,7 @@ Terms used throughout:
 ## `secret`
 
 - [x] **CLI-SEC-001**: `secret set <name>` shall read the value from the terminal with echo disabled, or from stdin with `--stdin`, validate it (CRED-SRC-007), and store it as `os-store:airlock/<name>`.
+- [x] **CLI-SEC-009**: If the value read by `secret set <name>` is empty or only whitespace once a trailing newline is removed, then the system shall exit 1 with `airlock: the value for <name> is empty; nothing was stored` and store nothing.
 - [x] **CLI-SEC-002**: On macOS, `secret set` shall store a generic-password item with service `airlock` and account `<name>` in the login keychain, with an access list that trusts the airlock binary's code-signing designated requirement.
 - [x] **CLI-SEC-003**: On Linux, `secret set` shall store a Secret Service item with attributes `service=airlock` and `account=<name>`. If no Secret Service provider is available, then it shall exit 1 naming the missing service.
 - [x] **CLI-SEC-004**: When `<name>` is a catalog credential, `secret set` shall write or update a user-layer `[[credentials]]` entry with the catalog entry's fields and `source = "os-store:airlock/<name>"`. It shall edit the user config preserving formatting, through an exclusively created temp file renamed into place.
@@ -108,6 +109,7 @@ Terms used throughout:
 - [x] **CLI-GRD-003**: `guard review` shall apply GATE's review choices and safe file operations (GATE-GRD-005, GATE-GRD-014).
 - [x] **CLI-DOC-001**: `doctor` shall report, without modifying anything: the platform and detected kernel features (LNX-DET-001) or macOS version and slot availability; the config, state and cache dirs and their integrity results; trust-file age and Keychain installation status; git version; detected agents and the preset `run` would use; and the credentials that would be active, by name and source.
 - [x] **CLI-DOC-002**: `doctor` shall exit 0 if a session could start in the current directory, and 1 otherwise.
+- [x] **CLI-DOC-003**: `doctor` shall print the preset line as `presets: <names or none> (from airlock.toml extends)` when the project has an `airlock.toml`. Otherwise it shall print `presets: chosen from the agent command at airlock run (claude → claude-code, codex → codex, cursor-agent → cursor-agent)`, or, when the user config's `extends` names presets, `presets: <names>, plus one chosen from the agent command at airlock run (…)` with the same mapping.
 
 ## Built-in Base Layer and Presets
 

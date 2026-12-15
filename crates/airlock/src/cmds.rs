@@ -344,6 +344,25 @@ pub fn policy_trust(ctx: &Ctx, reviewer: &mut dyn Reviewer) -> Outcome {
     }
 }
 
+/// The doctor's preset line (CLI-DOC-003).
+// @spec CLI-DOC-003
+pub fn doctor_presets_line(presets: &[String], from_file: bool) -> String {
+    const PICKED: &str = "chosen from the agent command at airlock run \
+        (claude → claude-code, codex → codex, cursor-agent → cursor-agent)";
+    if from_file {
+        let names = if presets.is_empty() {
+            "none".to_string()
+        } else {
+            presets.join(", ")
+        };
+        format!("presets: {names} (from airlock.toml extends)")
+    } else if presets.is_empty() {
+        format!("presets: {PICKED}")
+    } else {
+        format!("presets: {}, plus one {PICKED}", presets.join(", "))
+    }
+}
+
 // @spec CLI-POL-004
 pub fn policy_check(ctx: &Ctx) -> Outcome {
     let mut errors = vec![];
@@ -840,14 +859,7 @@ pub fn doctor(ctx: &Ctx) -> Outcome {
     match project(ctx) {
         Ok((root, state)) => {
             o.push_str(&format!("Project: {}\n", root.display()));
-            let presets = match &state {
-                ProjectState::None => {
-                    "from the agent command (claude → claude-code, codex, cursor-agent)".to_string()
-                }
-                ProjectState::Trusted(_) | ProjectState::Pending(_) => {
-                    "from airlock.toml extends".to_string()
-                }
-            };
+            let from_file = !matches!(state, ProjectState::None);
             match &state {
                 ProjectState::Pending(f) => {
                     o.push_str(&format!(
@@ -871,12 +883,8 @@ pub fn doctor(ctx: &Ctx) -> Outcome {
             match resolve_readonly(ctx, &root, &state, None) {
                 Ok(p) => {
                     o.push_str(&format!(
-                        "  presets: {} ({presets})\n",
-                        if p.presets.is_empty() {
-                            "none".into()
-                        } else {
-                            p.presets.join(", ")
-                        }
+                        "  {}\n",
+                        doctor_presets_line(&p.presets, from_file)
                     ));
                     let creds = sandbox_core::cred::credentials(&p).unwrap_or_default();
                     o.push_str("Credentials that would be active:\n");

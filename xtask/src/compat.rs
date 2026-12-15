@@ -118,10 +118,13 @@ pub struct Outcome {
 // @spec REL-COMPAT-007
 pub fn verdict(e: &Expect, o: &Outcome) -> Result<(), String> {
     if e.deny {
-        // A denial is the agent's command failing; airlock's own abort (125) or a panic (101)
-        // is never the intended outcome.
-        if o.code == 0 || o.code == 125 || o.code == 101 {
+        // A denial is the agent's command failing; airlock's own abort (125) or a Rust panic is
+        // never the intended outcome. Exit 101 alone isn't a panic: cargo uses it for errors.
+        if o.code == 0 || o.code == 125 {
             return Err(format!("expected a denial, got exit {}", o.code));
+        }
+        if o.output.contains("panicked at") {
+            return Err(format!("exit {} with a panic, not a denial", o.code));
         }
         if !e
             .denied_with

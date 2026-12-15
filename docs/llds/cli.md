@@ -204,6 +204,7 @@ Goal: a working, reviewed `airlock.toml` in under 30 s, with no network access.
 - **`set <name>`** reads the value from the terminal with echo off (or from stdin with `--stdin`), validates it (CRED-SRC-007), and stores it as `os-store:airlock/<name>`:
   - macOS: a generic-password item, service `airlock`, account `<name>`, in the login keychain. The item's access list trusts the airlock binary's code-signing identity, so signed upgrades don't trigger Keychain dialogs (REL).
   - Linux: Secret Service, attributes `service=airlock`, `account=<name>`. With no provider: exit 1 naming the missing service.
+- **Blank values.** A value that is empty or only whitespace after the trailing newline is removed is refused with exit 1 and `airlock: the value for <name> is empty; nothing was stored`. A truly empty value already fails CRED-SRC-007's length check, but a run of spaces passes it and would fail at the provider later with no hint why.
 - **Binding.** If `<name>` is a catalog credential, `set` also writes (or updates) a user-layer `[[credentials]]` entry with the catalog's fields and `source = "os-store:airlock/<name>"`, which replaces the catalog entry by name (POL-MERGE-003). The user config is edited format-preserving, through the same exclusive-temp-and-rename procedure as POL-PERSIST-003, in the config dir. For a non-catalog name, the user layer must already have an entry with that `os-store` source; otherwise `set` prints a template and exits 1.
 - **`rm <name>`** deletes the stored item (the user-layer entry stays, and the credential becomes unavailable until set again). **`list`** prints names and sources, never values.
 - **`reset-placeholders`** runs CRED-PH-003 and warns that tools that remembered a key will ask again.
@@ -221,7 +222,9 @@ Goal: a working, reviewed `airlock.toml` in under 30 s, with no network access.
   - platform and the detected kernel features (LNX-DET-001), or macOS version and slot availability;
   - config, state and cache dir paths and integrity check results;
   - trust files' age and whether the CA is installed in the Keychain;
-  - git version, detected agents, presets that `run` would pick here;
+  - git version, detected agents, presets that `run` would pick here, and where they come from:
+    - with an `airlock.toml`: `presets: rust (from airlock.toml extends)`, or `presets: none (from airlock.toml extends)`;
+    - without one, `run` picks a preset from the agent command, so doctor can't name one in advance: `presets: chosen from the agent command at airlock run (claude → claude-code, codex → codex, cursor-agent → cursor-agent)`. Presets from the user config come first: `presets: python, plus one chosen from the agent command at airlock run (…)`;
   - credentials that would be active (names and sources only).
 
 ## Built-in Base Layer and Presets

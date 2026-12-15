@@ -311,8 +311,10 @@ name = "jvm without proxy flags fails with a clean connection error"
 modes = ["live"]
 requires = ["java"]
 expect = "deny"
-command = "printf 'public class T{public static void main(String[] a)throws Exception{new java.net.URL(\"https://example.com/\").openStream();}}' > T.java && java T.java"
-denied_with = ["Operation not permitted", "Permission denied"]
+# Prints the cause chain: a stack trace alone hides why the connection failed. Java resolves names
+# itself, so blocked direct DNS shows as UnknownHostException; a blocked connect as a permission error.
+command = "printf 'public class T{public static void main(String[] a){try{new java.net.URL(\"https://example.com/\").openStream();}catch(Exception e){for(Throwable t=e;t!=null;t=t.getCause())System.out.println(\"JVM-ERROR \"+t);System.exit(1);}}}' > T.java && java T.java"
+denied_with = ["java.net.UnknownHostException", "Operation not permitted", "Permission denied"]
 
 # Gated empirical checks (docs/TODO.md).
 

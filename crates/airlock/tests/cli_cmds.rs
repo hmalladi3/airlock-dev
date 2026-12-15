@@ -97,6 +97,30 @@ fn user_config(b: &SecBox) -> String {
     std::fs::read_to_string(b.config.join("config.toml")).unwrap_or_default()
 }
 
+// @spec CLI-SEC-009
+#[test]
+fn sec_009_blank_values_refused() {
+    let b = secbox();
+    for v in [
+        &b""[..],
+        b"\n",
+        b"\r\n",
+        b"        ",
+        b"            \n",
+        b" \t  \t   ",
+    ] {
+        let s = Store::default();
+        let o = secret::set("github", true, &mut input(v), &senv(&b, &s));
+        assert_eq!(o.code, 1, "{v:?}");
+        assert_eq!(
+            o.output, "airlock: the value for github is empty; nothing was stored\n",
+            "{v:?}"
+        );
+        assert!(s.items.borrow().is_empty(), "{v:?}");
+        assert_eq!(user_config(&b), "", "not bound either");
+    }
+}
+
 // @spec CLI-SEC-001
 #[test]
 fn sec_001_set_reads_and_validates() {
@@ -728,6 +752,50 @@ fn doc_001_report() {
     if cfg!(target_os = "macos") {
         assert!(o.output.contains("Keychain"), "{}", o.output);
     }
+}
+
+// @spec CLI-DOC-003
+#[test]
+fn doc_003_preset_line() {
+    const MAP: &str = "(claude → claude-code, codex → codex, cursor-agent → cursor-agent)";
+    let line = |o: &str| {
+        o.lines()
+            .find(|l| l.trim_start().starts_with("presets:"))
+            .unwrap_or_else(|| panic!("no presets line:\n{o}"))
+            .trim()
+            .to_string()
+    };
+    // With an airlock.toml, its extends decides.
+    let b = pbox(Some(PROJECT));
+    trust(&b);
+    assert_eq!(
+        line(&cmds::doctor(&b.ctx).output),
+        "presets: codex (from airlock.toml extends)"
+    );
+    let b = pbox(Some("version = 1\n"));
+    trust(&b);
+    assert_eq!(
+        line(&cmds::doctor(&b.ctx).output),
+        "presets: none (from airlock.toml extends)"
+    );
+    // Without one, run picks from the agent command.
+    let b = pbox(None);
+    assert_eq!(
+        line(&cmds::doctor(&b.ctx).output),
+        format!("presets: chosen from the agent command at airlock run {MAP}")
+    );
+    // Presets from the user config come first.
+    let cfg = &b.ctx.locations.config_dir;
+    std::fs::create_dir_all(cfg).unwrap();
+    std::fs::write(
+        cfg.join("config.toml"),
+        "version = 1\nextends = [\"python\"]\n",
+    )
+    .unwrap();
+    assert_eq!(
+        line(&cmds::doctor(&b.ctx).output),
+        format!("presets: python, plus one chosen from the agent command at airlock run {MAP}")
+    );
 }
 
 // @spec CLI-DOC-002

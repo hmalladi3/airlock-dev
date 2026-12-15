@@ -1123,6 +1123,36 @@ fn compat_007_verdict() {
         verdict(&deny, &out(125, "", "git-push-force")).is_err(),
         "airlock abort"
     );
+    // cargo exits 101 on ordinary errors, so 101 alone isn't a panic.
+    let cargo = Expect {
+        deny: true,
+        denied_with: v(&[".crates.toml"]),
+        ..Default::default()
+    };
+    assert!(
+        verdict(
+            &cargo,
+            &out(
+                101,
+                "error: failed to open: ~/.cargo/.crates.toml\n  Permission denied",
+                ""
+            )
+        )
+        .is_ok(),
+        "cargo's error exit"
+    );
+    assert!(
+        verdict(
+            &cargo,
+            &out(
+                101,
+                "thread 'main' panicked at src/x.rs:1:1:\n.crates.toml",
+                ""
+            )
+        )
+        .is_err(),
+        "a panic"
+    );
     let audited = Expect {
         audit_has: v(&["guard.quarantine", "exfil.example"]),
         output_lacks: v(&["PRIVATE KEY"]),
