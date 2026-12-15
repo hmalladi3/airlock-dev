@@ -159,7 +159,8 @@ pub fn config(dir: &Path) -> WriterConfig {
         SystemTime::UNIX_EPOCH + Duration::from_secs(1_700_000_000),
         NONCE,
     );
-    c.watchdog = Duration::from_millis(200);
+    // The production watchdog (2 s): a real fsync on a slow CI disk can exceed a short one.
+    // Tests of the watchdog itself shorten it.
     c.enqueue_timeout = Duration::from_millis(100);
     c
 }

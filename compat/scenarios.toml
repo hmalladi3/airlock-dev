@@ -324,6 +324,7 @@ command = "cursor-agent --version"
 name = "gate:claude-interactive-hosts"
 modes = ["live"]
 requires = ["claude"]
+policy = 'extends = ["claude-code"]'
 affects = "docs/llds/cli.md"
 status = "pending"
 command = "claude --version"

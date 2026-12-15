@@ -244,7 +244,9 @@ fn slow_required_sink_is_failed_by_watchdog() {
             ..Default::default()
         },
     );
-    let (w, h) = AuditWriter::start(config(&dir), vec![slow], header()).unwrap();
+    let mut c = config(&dir);
+    c.watchdog = Duration::from_millis(200);
+    let (w, h) = AuditWriter::start(c, vec![slow], header()).unwrap();
     h.send(event(
         1,
         EventType::DnsResolve,
