@@ -29,6 +29,11 @@ main() {
     mkdir -p "$out"
     out=$(cd "$out" && pwd)
 
+    # Downloaded workflow artifacts lose the executable bit: work on executable copies.
+    bins=$(mktemp -d)
+    cp "$x86" "$bins/x86_64" && cp "$arm" "$bins/aarch64"
+    chmod 755 "$bins/x86_64" "$bins/aarch64"
+    x86=$bins/x86_64 arm=$bins/aarch64
     gen=""
     for b in "$x86" "$arm"; do
         if "$b" version >/dev/null 2>&1; then gen=$b; break; fi
@@ -56,7 +61,7 @@ main() {
         done
         rm -rf "$stage"
     done
-    rm -rf "$comp"
+    rm -rf "$comp" "$bins"
     ls "$out"/*.deb "$out"/*.rpm
 }
 

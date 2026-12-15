@@ -979,6 +979,80 @@ fn inst_009_deb_rpm_contents() {
     );
 }
 
+// Downloaded workflow artifacts lose the executable bit: the script must still generate
+// completions and package from binaries that arrive as 0644.
+// @spec REL-INST-009
+#[test]
+fn inst_009_packages_from_non_executable_binaries() {
+    use std::os::unix::fs::PermissionsExt;
+    let t = tempfile::tempdir().unwrap();
+    let root = t.path().join("root");
+    std::fs::create_dir_all(root.join("packaging/nfpm")).unwrap();
+    for f in ["LICENSE", "NOTICE"] {
+        std::fs::copy(repo().join(f), root.join(f)).unwrap();
+    }
+    std::fs::write(root.join("THIRD_PARTY_LICENSES.html"), "x").unwrap();
+    std::fs::copy(
+        repo().join("packaging/nfpm/nfpm.yaml"),
+        root.join("packaging/nfpm/nfpm.yaml"),
+    )
+    .unwrap();
+    // A stand-in airlock that answers `version` and `completions`, without the exec bit.
+    let bin = |name: &str| {
+        let p = t.path().join(name);
+        std::fs::write(&p, "#!/bin/sh\necho \"airlock $1 $2\"\n").unwrap();
+        std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o644)).unwrap();
+        p
+    };
+    let (x86, arm) = (bin("airlock-x86"), bin("airlock-arm"));
+    // A stub nfpm that writes one file per package.
+    let stubs = t.path().join("stubs");
+    std::fs::create_dir_all(&stubs).unwrap();
+    std::fs::write(
+        stubs.join("nfpm"),
+        "#!/bin/sh\nwhile [ $# -gt 0 ]; do case $1 in --packager) k=$2;; --target) d=$2;; esac; shift; done\ntouch \"$d/airlock_${NFPM_ARCH}.$k\"\n",
+    )
+    .unwrap();
+    std::fs::set_permissions(stubs.join("nfpm"), std::fs::Permissions::from_mode(0o755)).unwrap();
+    let path = format!("{}:{}", stubs.display(), std::env::var("PATH").unwrap());
+    let out = std::process::Command::new("sh")
+        .arg(repo().join("packaging/build-packages.sh"))
+        .args([
+            "v0.1.0",
+            x86.to_str().unwrap(),
+            arm.to_str().unwrap(),
+            "out",
+        ])
+        .current_dir(&root)
+        .env("PATH", path)
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "{}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    let mut made: Vec<String> = std::fs::read_dir(root.join("out"))
+        .unwrap()
+        .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+        .collect();
+    made.sort();
+    assert_eq!(
+        made,
+        [
+            "airlock_amd64.deb",
+            "airlock_amd64.rpm",
+            "airlock_arm64.deb",
+            "airlock_arm64.rpm"
+        ]
+    );
+    // The inputs are left as they arrived.
+    assert_eq!(
+        std::fs::metadata(&x86).unwrap().permissions().mode() & 0o777,
+        0o644
+    );
+}
+
 // @spec REL-INST-010
 #[test]
 fn inst_010_packages_signed_and_attested() {
