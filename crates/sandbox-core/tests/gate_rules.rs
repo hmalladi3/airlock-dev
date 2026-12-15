@@ -996,6 +996,15 @@ fn ui_005_provenance_tags() {
     assert_eq!(provenance_tag(LayerKind::Project), "[project]");
 }
 
+// @spec GATE-UI-009
+#[test]
+fn ui_009_make_room_bytes() {
+    assert_eq!(
+        sandbox_core::gate::ui::make_room(3),
+        b"\x1bD\x1bD\x1bD\x1b[3A".to_vec()
+    );
+}
+
 // @spec GATE-UI-002, GATE-UI-003
 #[test]
 fn ui_002_003_render() {
@@ -1009,6 +1018,12 @@ fn ui_002_003_render() {
         reason: Some((LayerKind::Builtin, "domain not in allowlist".into())),
         timeout_secs: 60,
     };
+    // @spec GATE-UI-010
+    assert_eq!(
+        sandbox_core::gate::ui::render_confirm(&net).len(),
+        render(&net).len(),
+        "the confirmation box keeps the prompt's height"
+    );
     let text = render(&net).join("\n");
     for want in [
         "K7QF",

@@ -158,6 +158,7 @@ against processes outside the session. See [SECURITY.md](SECURITY.md).
   environment, and credentials reach requests through the proxy, never the agent's environment;
   other programs you run may still keep secrets in theirs.
 - **An agent can still use a credential within its scope on its bound hosts.** It never sees the real token, but actions the built-in rules don't gate, such as pushing a branch or posting an issue comment, go through. Use a fine-grained token limited to the repos the agent needs, or add `[[gate]]` rules for the actions you want to approve.
+- **Blocked file access isn't in the audit log yet.** The kernel enforces filesystem denials, but `airlock replay --denied` lists only network, proxy and gate denials in v0.1.0.
 - **Linux: sandboxed processes can see other processes' command lines.** `/proc` is readable, as
   for any user running `ps`, so a secret passed as a command-line argument to another program is
   visible. Other processes' environment, memory and memory maps stay unreadable.

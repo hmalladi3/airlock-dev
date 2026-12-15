@@ -105,12 +105,15 @@ pub fn render(view: &PromptView) -> Vec<String> {
 }
 
 /// The box after `a`: the choice line becomes the confirmation (GATE-CH-002).
+// @spec GATE-UI-010
 pub fn render_confirm(view: &PromptView) -> Vec<String> {
     let mut body = body(view);
     body.push(format!(
         "press Enter to always allow {}, any other key to go back",
         sanitize(&view.host, HOST_CAP)
     ));
+    // The prompt's two choice lines become one; keep its height (GATE-UI-010).
+    body.push(String::new());
     frame(&view.sigil, &body)
 }
 
@@ -212,6 +215,16 @@ pub fn draw(lines: &[String]) -> Vec<u8> {
 /// Bytes that clear a box of `n` lines at the bottom and restore the cursor (GATE-UI-007).
 pub fn clear(n: usize) -> Vec<u8> {
     format!("\x1b[999;1H\x1b[{}A\r\x1b[J\x1b8", n.saturating_sub(1)).into_bytes()
+}
+
+/// Bytes that make room for an `n`-line box below a line-mode agent's output (GATE-UI-009):
+/// `n` indexes, which scroll the screen once the cursor reaches the bottom, then the cursor
+/// back up `n` rows, column kept. Written before the preamble saves the cursor.
+// @spec GATE-UI-009
+pub fn make_room(n: usize) -> Vec<u8> {
+    let mut out = b"\x1bD".repeat(n);
+    out.extend_from_slice(format!("\x1b[{n}A").as_bytes());
+    out
 }
 
 /// The mode preamble written before drawing (GATE-UI-001): save cursor, reset attributes,

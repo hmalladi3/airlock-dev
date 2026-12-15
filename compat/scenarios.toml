@@ -442,7 +442,9 @@ command = "npx -y -q @modelcontextprotocol/server-everything"
 name = "MCP server via uvx (stdio initialize)"
 modes = ["live"]
 requires = ["uvx"]
-policy = 'extends = ["python"]'
+# rust too: on Intel Macs a dependency has no prebuilt wheel, so uv builds it with maturin,
+# which reads ~/.rustup. A developer building Rust-backed packages extends both presets.
+policy = 'extends = ["python", "rust"]'
 stdin = '''{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"airlock-compat","version":"0"}}}
 '''
 stdout_has = '"serverInfo"'
@@ -481,12 +483,14 @@ probe = "sh compat/dirty-home.sh"
 command = "gh config get git_protocol"
 
 [[scenario]]
-name = "dirty home: curl -n"
+name = "dirty home: curl --netrc-optional"
 modes = ["live"]
 requires = ["curl"]
 probe = "sh compat/dirty-home.sh"
 policy = 'network.allow = ["example.com"]'
-command = "curl -n -sSf -o /dev/null https://example.com"
+# `curl -n` asks for the sealed ~/.netrc's credentials, so some curl versions (macOS 15 Intel's)
+# fail with "(26) .netrc error": an intended denial. Optional netrc must still work.
+command = "curl --netrc-optional -sSf -o /dev/null https://example.com"
 
 [[scenario]]
 name = "dirty home: cargo"

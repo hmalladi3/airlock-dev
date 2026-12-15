@@ -147,6 +147,7 @@ The agent can write anything in `{project}/.git`, so the walk trusts nothing tha
 1. **Pause.** Call `pause_output()` (PROC-PTY-003). The relay stops forwarding at a **ground-state boundary**: never in the middle of an escape sequence, so the overlay never lands inside one (PROC).
 2. **Prepare the terminal.** Call `overlay()`. Then:
    - discard pending developer input (`tcflush(TCIFLUSH)`);
+   - **make room (line-mode programs):** When the agent isn't on the alternate screen (a shell, a CLI printing lines, an inline TUI), the rows at the bottom hold its output. Drawing over them would erase that output for good, because the clear in step 6 can only blank them. So GATE first writes one index (`ESC D`) per box line, which moves the cursor down and scrolls the screen once it reaches the bottom, then moves the cursor back up by the same count (`CSI n A`, column kept). Existing text moves into scrollback instead of under the box, and the cursor the preamble saves sits on the same text it did before. Full-screen programs (alternate screen) skip this step: they own the whole screen and repaint after the redraw nudge.
    - write a mode preamble: save the cursor (DECSC), reset graphic attributes, disable mouse reporting and bracketed paste, show the cursor.
 3. **Draw** a framed box at the bottom of the screen:
 
@@ -188,7 +189,7 @@ The agent can write anything in `{project}/.git`, so the walk trusts nothing tha
 - **Session keys:**
   - network: `host:port`;
   - action: (rule ids, `host:port`, method, concrete path), and for git pushes also the repository path and the set of refs pushed.
-- **Always allow needs confirmation.** `a` changes the bottom line to `press Enter to always allow <host>, any other key to go back`. Only `Enter` confirms. Any other key returns to the choice line.
+- **Always allow needs confirmation.** `a` changes the bottom line to `press Enter to always allow <host>, any other key to go back`. The confirmation box keeps the prompt's height, so redrawing it leaves no stray line. Only `Enter` confirms. Any other key returns to the choice line.
 - **If the persist is refused** (POL-PERSIST-002: the file changed since it was trusted): the grant falls back to `approve_once`, and a second overlay shows the diff and the reason.
 - **Timeout:** 60 s by default, configurable in user config with `[gating] prompt_timeout` (10–600 s).
 - **Waiting.** While a prompt is open, the request waits. EGR holds the client connection, and the agent's client sees latency, not an error.

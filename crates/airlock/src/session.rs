@@ -345,6 +345,8 @@ enum OverlayReq {
     Read(Duration),
     Close,
     Nudge,
+    /// Whether the agent is on the alternate screen: `Some` if so.
+    FullScreen,
 }
 
 /// One overlay call and the channel its result comes back on.
@@ -386,6 +388,9 @@ impl Overlay for OverlayBridge {
     }
     fn nudge(&self) {
         self.call(OverlayReq::Nudge);
+    }
+    fn full_screen(&self) -> bool {
+        self.call(OverlayReq::FullScreen).is_some()
     }
 }
 
@@ -1639,6 +1644,7 @@ pub fn run(args: RunArgs, env: SessionEnv) -> i32 {
                             }
                             None
                         }
+                        OverlayReq::FullScreen => r.modes().alt_screen.then(Vec::new),
                         OverlayReq::Nudge => {
                             let _ = gate::ui::nudge(r.master(), &|| unsafe {
                                 libc::kill(-pid, libc::SIGWINCH);

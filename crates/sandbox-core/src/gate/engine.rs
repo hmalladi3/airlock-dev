@@ -59,6 +59,11 @@ pub trait Overlay: Send + Sync {
     fn close(&self);
     /// The redraw nudge (GATE-UI-008).
     fn nudge(&self);
+    /// Whether the agent is on the alternate screen (PROC's mode tracking). Line-mode agents
+    /// get room made for the box (GATE-UI-009).
+    fn full_screen(&self) -> bool {
+        true
+    }
 }
 
 /// POL's refusal to persist (POL-PERSIST-002).
@@ -499,9 +504,15 @@ impl Inner {
         None
     }
 
+    // @spec GATE-UI-009
     fn open_box(&self, lines: &[String]) {
         self.overlay.open();
-        let mut b = ui::preamble();
+        let mut b = if self.overlay.full_screen() {
+            vec![]
+        } else {
+            ui::make_room(lines.len())
+        };
+        b.extend(ui::preamble());
         b.extend(ui::draw(lines));
         self.overlay.write(&b);
     }

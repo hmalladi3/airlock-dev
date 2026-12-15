@@ -87,6 +87,8 @@ Terms used throughout:
 - [x] **GATE-UI-006**: The system shall discard all developer input for 400 ms after drawing a prompt. After that, it shall discard whole escape sequences (CSI, SS3, OSC, DCS) and bracketed-paste content, and act only on single keypresses.
 - [x] **GATE-UI-007**: When a prompt closes, the system shall clear it, restore the cursor, re-enable the terminal modes the agent had enabled (PROC-PTY-008), and resume agent output.
 - [x] **GATE-UI-008**: After resuming, the system shall set the pty to one column narrower and then back to the developer's size, signalling `SIGWINCH` to the agent's foreground process group after each change, 50 ms apart.
+- [x] **GATE-UI-009**: While the agent isn't on the alternate screen, before drawing a prompt the system shall write one index (`ESC D`) per box line and then move the cursor up by the same count, so that the box covers no line of the agent's output and the cursor restored at close is on the same text.
+- [x] **GATE-UI-010**: The `always allow` confirmation box shall have the same number of lines as the prompt it replaces.
 
 ## Choices
 

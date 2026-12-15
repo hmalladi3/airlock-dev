@@ -30,6 +30,8 @@ enum Ev {
 struct Fake {
     log: Mutex<Vec<(Instant, Ev)>>,
     rx: Mutex<Receiver<Vec<u8>>>,
+    /// The agent isn't on the alternate screen.
+    line_mode: std::sync::atomic::AtomicBool,
 }
 
 impl Overlay for Fake {
@@ -50,6 +52,9 @@ impl Overlay for Fake {
     }
     fn nudge(&self) {
         self.log.lock().unwrap().push((Instant::now(), Ev::Nudge));
+    }
+    fn full_screen(&self) -> bool {
+        !self.line_mode.load(std::sync::atomic::Ordering::SeqCst)
     }
 }
 
@@ -95,6 +100,7 @@ fn t_with(rules: Vec<GateRule>, cfg: GateConfig) -> T {
     let fake = Arc::new(Fake {
         log: Mutex::new(vec![]),
         rx: Mutex::new(rx),
+        line_mode: Default::default(),
     });
     let hooks = Arc::new(Hooks::default());
     let gate = Arc::new(Gate::new(rules, cfg, fake.clone(), hooks.clone()));
@@ -622,6 +628,41 @@ fn fail_001_degraded_denies_even_allows() {
 // Presentation through the overlay
 
 // @spec GATE-UI-001, GATE-UI-007
+// A line-mode agent's output is scrolled up, not drawn over; full-screen agents are left alone.
+// @spec GATE-UI-009
+#[test]
+fn ui_009_make_room_in_line_mode() {
+    let x = t();
+    x.fake
+        .line_mode
+        .store(true, std::sync::atomic::Ordering::SeqCst);
+    let h = x.net("o.example.com");
+    x.shown(1);
+    x.press(b"o");
+    h.join().unwrap();
+    let ev = x.events();
+    let Ev::Write(first) = &ev[1] else {
+        panic!("{ev:?}")
+    };
+    let rows = 1 + first.matches("\x1b[1B\r").count();
+    let room = format!("{}\x1b[{rows}A", "\x1bD".repeat(rows));
+    let pre = String::from_utf8(sandbox_core::gate::ui::preamble()).unwrap();
+    assert!(
+        first.starts_with(&format!("{room}{pre}")),
+        "room for {rows} rows, then the preamble: {first:?}"
+    );
+
+    let x = t();
+    let h = x.net("o.example.com");
+    x.shown(1);
+    x.press(b"o");
+    h.join().unwrap();
+    let Ev::Write(first) = &x.events()[1] else {
+        panic!()
+    };
+    assert!(first.starts_with(&pre), "full screen: no scrolling");
+}
+
 #[test]
 fn ui_001_007_open_and_close_order() {
     let x = t();

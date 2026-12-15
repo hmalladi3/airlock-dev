@@ -627,6 +627,10 @@ impl sandbox_core::gate::engine::Overlay for TtyOverlay {
         self.raw.lock().unwrap_or_else(|e| e.into_inner()).take();
     }
     fn nudge(&self) {}
+    /// `airlock guard review` runs from the developer's shell: line mode (GATE-UI-009).
+    fn full_screen(&self) -> bool {
+        false
+    }
 }
 
 // @spec CLI-GRD-001, CLI-GRD-002, CLI-GRD-003

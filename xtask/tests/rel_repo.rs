@@ -537,7 +537,15 @@ fn compat_006_dirty_home() {
         assert!(setup.contains(f), "setup writes {f}");
     }
     for tool in [
-        "git", "gh", "curl -n", "cargo", "npm", "pip", "uv", "go", "docker",
+        "git",
+        "gh",
+        "curl --netrc-optional",
+        "cargo",
+        "npm",
+        "pip",
+        "uv",
+        "go",
+        "docker",
     ] {
         let s = get(&format!("dirty home: {tool}"));
         assert!(
@@ -916,6 +924,7 @@ fn repo_004_readme_order() {
         "KERN_PROCARGS2",
         "command lines",
         "within its scope",
+        "audit log yet",
         "guard",
         "Keychain",
     ] {
