@@ -110,6 +110,9 @@ Terms used throughout:
 - [x] **POL-TRUST-008**: If project-policy review (POL-TRUST-005 or POL-TRUST-007) is required while the session is non-interactive, then the system shall abort session start with an error naming `airlock policy trust`.
 - [x] **POL-TRUST-009**: The system shall canonicalize the paths of every layer only after the project layer has passed the trust gate and after the CLI's seed step (CLI-SEED-001) has run.
 - [x] **POL-TRUST-010**: When a new version of a project file is approved, the system shall replace the previous trust entry so that no earlier version remains trusted.
+- [x] **POL-TRUST-011**: When a project file is approved in a git checkout, the system shall also replace the repository trust entry keyed by the canonical git common dir. When no project entry matches, the system shall trust a project file whose bytes equal the repository entry's snapshot.
+- [x] **POL-TRUST-012**: The system shall treat a project root as a checkout of a repository only when `{project}/.git` is a directory (common dir: itself) or a file naming a gitdir under `<common dir>/worktrees/` whose `gitdir` file names `{project}/.git`. Otherwise no repository entry shall be read or written.
+- [x] **POL-TRUST-013**: Where `--trust-policy <sha256>` is given, the system shall trust the project file for that session when its SHA-256 equals the value, without review and without writing the trust store, and shall otherwise abort session start, including when there is no `airlock.toml`, with an error naming the file's actual hash.
 
 ## Project-Layer Restrictions
 

@@ -802,13 +802,18 @@ pub fn run(args: RunArgs, env: SessionEnv) -> i32 {
         let _ = e.flush();
     };
 
-    // Nested-session check.
-    if let Err(m) = nest::check(&snapshot) {
-        eprint(&crate::run::abort_line(&Abort {
-            reason: "nested_session".into(),
-            message: m,
-        }));
-        return exit::PRESPAWN;
+    // Nested session: pass through when proven inside a sandbox, refuse otherwise (CLI-NEST).
+    if let Some(id) = nest::session_id(&snapshot) {
+        let state_dir = sandbox_core::policy::Locations::resolve(&home, &snapshot).state_dir;
+        if !nest::inside_sandbox(&state_dir) {
+            eprint(&crate::run::abort_line(&Abort {
+                reason: "nested_session".into(),
+                message: nest::NOT_SANDBOXED.into(),
+            }));
+            return exit::PRESPAWN;
+        }
+        eprint(&nest::notice(&id));
+        return nest::exec(&args.command, &mut |m| eprint(m));
     }
     // Block signals before any thread exists (PROC-SPAWN-001).
     if let Err(e) = signals::block_supervisor_signals() {
@@ -987,6 +992,7 @@ pub fn run(args: RunArgs, env: SessionEnv) -> i32 {
         preset_hint: preset_hint.clone(),
         launch_env: snapshot.clone(),
         interactive,
+        trust_pin: args.trust_policy,
     };
     let reviewer = TerminalReviewer {
         interactive,
@@ -1242,6 +1248,12 @@ pub fn run(args: RunArgs, env: SessionEnv) -> i32 {
         && !spec.write.contains(&c.write_dir)
     {
         spec.write.push(c.write_dir.clone());
+    }
+    // The airlock binary itself, so nested runs pass through (CLI-NEST-004).
+    if let Ok(exe) = std::env::current_exe().and_then(std::fs::canonicalize)
+        && !spec.read.contains(&exe)
+    {
+        spec.read.push(exe);
     }
     let published = Arc::new(PublishedPorts::default());
 

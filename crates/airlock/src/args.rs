@@ -25,6 +25,8 @@ pub struct RunArgs {
     pub non_interactive: bool,
     pub unsafe_no_kernel_sandbox: bool,
     pub preset: Option<String>,
+    /// `--trust-policy <sha256>` (POL-TRUST-013).
+    pub trust_policy: Option<[u8; 32]>,
     pub quiet: bool,
     /// The agent command and its arguments, byte for byte.
     pub command: Vec<OsString>,
@@ -127,7 +129,7 @@ pub fn usage_line(cmd: &str) -> String {
     let all = [
         (
             "run",
-            "airlock run [--non-interactive] [--unsafe-no-kernel-sandbox] [--preset <name>] [--quiet] [--] <cmd> [args…]",
+            "airlock run [--non-interactive] [--unsafe-no-kernel-sandbox] [--preset <name>] [--trust-policy <sha256>] [--quiet] [--] <cmd> [args…]",
         ),
         ("init", "airlock init [--preset <name>] [--yes] [--force]"),
         ("sessions", "airlock sessions [--limit N] [--json]"),
@@ -446,6 +448,7 @@ fn parse_run(argv: &[OsString]) -> Result<Cmd, Usage> {
         non_interactive: false,
         unsafe_no_kernel_sandbox: false,
         preset: None,
+        trust_policy: None,
         quiet: false,
         command: vec![],
     };
@@ -470,6 +473,27 @@ fn parse_run(argv: &[OsString]) -> Result<Cmd, Usage> {
                     .ok_or_else(|| usage("--preset needs a value", "run"))?;
                 r.preset = Some(v.to_string());
                 i += 1;
+            }
+            ("--trust-policy", v) => {
+                let v = match v {
+                    Some(v) => v.to_string(),
+                    None => {
+                        let v = argv
+                            .get(i)
+                            .and_then(|v| v.to_str())
+                            .ok_or_else(|| usage("--trust-policy needs a value", "run"))?;
+                        i += 1;
+                        v.to_string()
+                    }
+                };
+                let mut h = [0u8; 32];
+                if v.len() != 64 || hex::decode_to_slice(&v, &mut h).is_err() {
+                    return Err(usage(
+                        "--trust-policy needs a SHA-256 of 64 hex digits (shasum -a 256 airlock.toml)",
+                        "run",
+                    ));
+                }
+                r.trust_policy = Some(h);
             }
             _ => return Err(usage(format!("unknown option {a}"), "run")),
         }

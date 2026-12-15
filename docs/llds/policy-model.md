@@ -236,13 +236,19 @@ Consequence: commands that install into those PATH dirs (`cargo install`, `go in
 
 - The trust store lives at `<state dir>/trust/`, which is a protected path. It holds **one current entry per (canonical project root, `airlock.toml`)**. Each entry records the SHA-256 of the trusted bytes and a **snapshot** of those bytes, so later changes can be shown as a diff.
 - Entries are replaced atomically (temp file and rename), so concurrent sessions in the same project never read a half-written entry. Approving a new version **replaces** the entry. Older versions are not kept as trusted, so a rollback to a previously approved looser file counts as a change.
+- **Git worktrees share approval.** When the project root is a git checkout, approving also writes a **repository entry**, keyed by the canonical git common dir. A checkout of the same repository whose `airlock.toml` is byte-identical to the repository entry is trusted without review, so `git worktree add` followed by an unattended run works. Any other bytes need review as usual. Same bytes mean the same grants, because project grants are relative to `{project}`.
+  - A linked worktree counts only when git's own back-pointer agrees: `{project}/.git` is a file naming a gitdir under `<common dir>/worktrees/`, and that gitdir's `gitdir` file names `{project}/.git`. Only `git worktree add` in the real repository writes that pair, so an unpacked archive with a forged `.git` file can't claim another repository's approval.
+  - The repository entry holds one version, like a project entry. Approving in any checkout replaces it. Confirming a removal removes only that checkout's own entry.
+- **Pinned approval for CI and scripts.** `airlock run --trust-policy <sha256>` trusts the project file for this run only when its SHA-256 equals the pin, without review and without writing the store. A different hash, or no `airlock.toml`, aborts with exit 125 naming the file's actual hash. The pin lives in the workflow, which is reviewed code. Protecting the workflow file is the developer's job, as it already is for every other step a workflow runs.
 
 ### Loading the project file
 
 1. Open `airlock.toml` with `O_NOFOLLOW`. It must be a regular file of at most 256 KiB. A symlink, directory, FIFO or oversized file aborts the session.
 2. Read the bytes **once**. Those same bytes are displayed, hashed and parsed.
 3. Compare the hash with the trust entry:
+   - **Pinned** (`--trust-policy`): load on a match, abort otherwise. The store is not consulted.
    - **Match:** load.
+   - **No match, but the repository entry matches:** load.
    - **No entry, or a different hash:** go to *Review*.
    - **Entry exists but the file is gone:** treat it as a change, and ask the developer to confirm that the project layer was removed. Interactive: confirm, or abort. Non-interactive: abort.
 

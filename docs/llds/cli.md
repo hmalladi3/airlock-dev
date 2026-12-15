@@ -27,7 +27,7 @@ Guiding principles:
 ## Command Surface
 
 ```
-airlock run [--non-interactive] [--unsafe-no-kernel-sandbox] [--preset <name>] [--quiet] [--] <cmd> [args…]
+airlock run [--non-interactive] [--unsafe-no-kernel-sandbox] [--preset <name>] [--trust-policy <sha256>] [--quiet] [--] <cmd> [args…]
 airlock init [--preset <name>] [--yes] [--force]
 airlock sessions [--limit N] [--json]
 airlock replay <id> [--type T] [--denied] [--since D]
@@ -44,6 +44,7 @@ airlock version
 
 - **`<id>`** is any unique prefix of a session ULID, or `last` (AUD).
 - **`run` argument handling.** Everything after `--`, or after the first non-option argument, is the command and its arguments, passed through byte for byte. airlock never interprets them.
+- **`--trust-policy <sha256>`** trusts the project's `airlock.toml` for this run only when its SHA-256 (64 hex digits, any case) equals the value. It's for CI and scripts, where nobody can answer a review. A mismatch or a missing file aborts with exit 125, and the error names the file's actual hash. Get the value with `shasum -a 256 airlock.toml` or `sha256sum airlock.toml`. See POL § Trust store.
 - **Unknown options and subcommands** are errors (exit 2, usage). No abbreviation matching.
 - `--help` and `-h` work on every command. `version` prints the version, the target triple, the git commit and whether the binary is a signed release build. The commit comes from `AIRLOCK_BUILD_COMMIT` at build time when set (a Nix flake build has no `.git`), otherwise from `.git`, otherwise `unknown`.
 
@@ -115,7 +116,27 @@ Used only when the project has no `airlock.toml`:
 
 ### Nested sessions
 
-airlock sets `AIRLOCK_SESSION=<id>` in the agent's environment (PROC-SPAWN-009). `airlock run` started with that variable present refuses with exit 125: `already inside airlock session <id>`. This is a usability check only: unsetting the variable doesn't help the agent, because the inner airlock can't read its own config and state (protected paths), and on macOS a second sandbox can't be applied.
+airlock sets `AIRLOCK_SESSION=<id>` in the agent's environment (PROC-SPAWN-009). The session grants read and execute on the airlock binary itself, so an orchestrator script that always wraps its workers in `airlock run` keeps working when it is itself started inside a session.
+
+An `airlock run` started with `AIRLOCK_SESSION` present is a **pass-through**. It prints one line, even with `--quiet`:
+
+```
+airlock: already inside session <id>; running under its sandbox and policy, this run's own policy and flags are ignored
+```
+
+It then execs the command directly. The command stays under the outer session's sandbox, proxy, credentials and audit log. It gains nothing and is narrowed by nothing. **Nested runs never narrow privileges**: the inner `--preset`, `--trust-policy`, the inner project's `airlock.toml` and every other flag are ignored. Exec failures exit 127 (not found) or 126 (any other error), as a shell does.
+
+The variable alone is not trusted. A stray `AIRLOCK_SESSION` outside any session must never run a command unsandboxed, so before passing through airlock proves it is inside an airlock sandbox:
+
+- airlock's own state dir must refuse to open with a permission error. Every session denies it, and outside a session the developer owns it;
+- on macOS, `sandbox_check` must report the process sandboxed;
+- on Linux, `/proc/self/status` must show `NoNewPrivs: 1` and a seccomp filter.
+
+If any check fails, airlock exits 125: `AIRLOCK_SESSION is set, but this process is not inside an airlock sandbox; unset it to start a new session`. A session run with `--unsafe-no-kernel-sandbox` fails the proof, so nested runs inside one are refused.
+
+Running the binary inside a session gives the agent nothing new. Every subcommand runs under the agent's sandbox: the Keychain is unreachable (MAC-BASE-012), and airlock's config and state are protected paths.
+
+**Intended use** is one airlock session per head agent, many in parallel. Sub-agents a head agent spawns inherit its sandbox. Nesting is supported so scripts don't break, not as a way to narrow privileges.
 
 ### Terminal output discipline
 
@@ -275,7 +296,7 @@ Toolchain presets never grant writes to persistence paths (`~/.cargo/bin`, `~/go
 | Post-spawn airlock failures | Keep the agent's exit code; report in summary and index | Override with a failure code | Replacing an agent's exit code breaks scripts and `make` for a condition the developer can check with `verify`. |
 | Notices after spawn (interactive) | Deferred to the session-end summary | Print immediately | Writing to stderr under a full-screen agent corrupts its display. |
 | `--preset` with an existing `airlock.toml` | Error | Merge as extra `extends` | A flag must not widen a reviewed policy. |
-| Nested `run` | Refuse with 125 | Exec the command directly | Clear failure; the outer sandbox already applies. |
+| Nested `run` | Exec the command directly, after proving the process is sandboxed | Refuse with 125 | Orchestrator scripts that always wrap workers keep working; the outer sandbox already applies, and the proof keeps a stray variable from unsandboxing anything. |
 | `secret set` for catalog names | Also writes the user-layer binding | Leave config to the user | One command takes a token from the shell to the Keychain. |
 | Missing agent state files | Preset `seed_files` created before resolution | Grant the home dir; document "run once outside" | Narrow, compiled-in only, and keeps POL-PATH-007's rule intact. |
 | Environment variables | None configure airlock's security | `AIRLOCK_UNSAFE`, `AIRLOCK_PRESET` | Agent-influenced inputs must not change protection. |

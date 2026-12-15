@@ -390,13 +390,51 @@ fn hint_004_suggest_init() {
 
 // @spec CLI-NEST-002
 #[test]
-fn nest_002_refuse() {
-    assert_eq!(
-        nest::check(&env(&[("AIRLOCK_SESSION", "01JFX")])).unwrap_err(),
-        "already inside airlock session 01JFX"
-    );
-    assert!(nest::check(&env(&[("PATH", "/bin")])).is_ok());
+fn nest_002_notice() {
     assert_eq!(nest::VAR, "AIRLOCK_SESSION");
+    assert_eq!(nest::session_id(&env(&[("PATH", "/bin")])), None);
+    assert_eq!(
+        nest::session_id(&env(&[("AIRLOCK_SESSION", "01JFX")])).as_deref(),
+        Some("01JFX")
+    );
+    assert_eq!(
+        nest::notice("01JFX"),
+        "airlock: already inside session 01JFX; running under its sandbox and policy, this run's own policy and flags are ignored\n"
+    );
+}
+
+// @spec CLI-NEST-003
+#[test]
+fn nest_003_this_test_is_not_sandboxed() {
+    // The test process runs outside any session: the proof must fail, whatever the state dir.
+    let d = tempfile::tempdir().unwrap();
+    assert!(!nest::inside_sandbox(d.path()));
+    assert!(!nest::inside_sandbox(&d.path().join("missing")));
+    assert_eq!(
+        nest::NOT_SANDBOXED,
+        "AIRLOCK_SESSION is set, but this process is not inside an airlock sandbox; unset it to start a new session"
+    );
+}
+
+// @spec POL-TRUST-013
+#[test]
+fn trust_013_flag_parses() {
+    let h = "ab".repeat(32);
+    let Cmd::Run(r) = args::parse(&a(&["run", "--trust-policy", &h, "--", "true"])).unwrap() else {
+        panic!()
+    };
+    assert_eq!(r.trust_policy, Some([0xab; 32]));
+    let upper = h.to_uppercase();
+    let eq = format!("--trust-policy={upper}");
+    let Cmd::Run(r) = args::parse(&a(&["run", &eq, "true"])).unwrap() else {
+        panic!()
+    };
+    assert_eq!(r.trust_policy, Some([0xab; 32]));
+    for bad in ["abc", &"zz".repeat(32), &"ab".repeat(33)] {
+        let e = args::parse(&a(&["run", "--trust-policy", bad, "true"])).unwrap_err();
+        assert!(e.message.contains("64 hex"), "{bad}: {}", e.message);
+    }
+    assert!(args::parse(&a(&["run", "--trust-policy"])).is_err());
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -1413,7 +1451,7 @@ fn perf_001_cli_share() {
         let Cmd::Run(r) = args::parse(&argv).unwrap() else {
             panic!()
         };
-        nest::check(&e).unwrap();
+        assert!(nest::session_id(&e).is_none());
         let h = hint::preset_hint(&r.command, r.preset.as_deref(), None).unwrap();
         let mut i = info(false);
         i.preset = h;

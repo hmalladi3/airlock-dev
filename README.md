@@ -69,6 +69,31 @@ proposes and asks `[y/N]` before writing it; `airlock init --yes` accepts every 
 without asking, for scripts and dotfiles. When nobody is at the terminal (`--non-interactive`),
 anything that would prompt is denied.
 
+### Your first unattended run
+
+1. **Sign in once.** An `ANTHROPIC_API_KEY` in your environment works as is. With a Claude
+   subscription, run `claude setup-token` and store the token with
+   `airlock secret set claude-oauth`. For pushes, export a fine-grained `GITHUB_TOKEN` limited to
+   this repo, or store one with `airlock secret set github`. The agent only ever sees placeholders.
+2. **Write and inspect the policy.** `airlock init` proposes an `airlock.toml` for your agent and
+   toolchains. `airlock policy explain` prints every host, credential, gate rule and path grant in
+   effect, and where each came from.
+3. **Start the agent and walk away:**
+
+   ```sh
+   git switch -c agent/fix-typos
+   airlock run --non-interactive -- claude --dangerously-skip-permissions \
+     -p "Fix the typos in README.md, commit, and push this branch with git push -u origin HEAD"
+   ```
+
+   The model API, git and the push to `agent/fix-typos` go through without a prompt, with the
+   real token added only on the request to GitHub. If the agent tries to read `~/.ssh`, push to
+   `main` or force-push, it gets a denial naming the rule and carries on. `gh pr create` is
+   denied too until you
+   [allow pull requests](docs/airlock-toml.md#gate).
+4. **Review afterwards:** `airlock sessions` lists runs, `airlock replay last --denied` shows what
+   was refused and why, and `airlock verify last` checks the audit log wasn't altered.
+
 ### What runs without a prompt
 
 Presets and the allowlist decide what goes through silently. A project's `airlock.toml`:
@@ -108,7 +133,10 @@ background, or with `--non-interactive`. The startup line says so. Then:
 - airlock exits with the agent's exit status. A denial doesn't end the session.
 - A new or changed `airlock.toml` must be approved once at a terminal with `airlock policy trust`.
   Until then a non-interactive start stops with exit 125 and a message naming that command, rather
-  than loading policy nobody reviewed.
+  than loading policy nobody reviewed. Approval covers every `git worktree` of the same repository
+  whose `airlock.toml` is byte-identical, so new worktrees start unattended. In CI, where nobody can
+  approve anything, `--trust-policy <sha256>` trusts the file only if it has exactly that hash
+  (`shasum -a 256 airlock.toml`); any other content stops the run.
 - The guard still quarantines hook and git-config writes. Review them later with
   `airlock guard review <session>`; until then they stay blocked.
 - The session-end summary on stderr lists denied hosts (with the `network.allow` fix) apart from
@@ -128,10 +156,69 @@ airlock sessions                  # one line per session: id, start, seal, exit,
 airlock replay <id> --denied      # what one worker was refused, and why
 ```
 
-Sub-agents that a sandboxed agent starts (Claude Code's subagents, worker scripts, MCP servers)
-are its child processes: they run inside its sandbox, under its policy, and in its audit log. A
-nested `airlock run` from inside a session is refused, so workers that need their own policy or
-log are started by an orchestrator outside the sandbox, as above.
+### Intended use: one session per head agent
+
+Run each head agent (the agent you start) in its own `airlock run`, and run as many as you like in
+parallel. Sub-agents a head agent starts (Claude Code's subagents, worker scripts, MCP servers) are
+its child processes: they run inside its sandbox, under its policy, and in its audit log. A nested
+`airlock run` inside a session passes through: it prints one line saying so and runs the command
+under the outer session unchanged. It never narrows anything, so a worker that needs a stricter
+policy or its own log is started by an orchestrator outside the sandbox.
+
+The limits sit outside the agent. An agent's own permission prompts and auto-approval modes are
+rules the agent enforces on itself, and some rely on a model's judgment. airlock's rules are
+deterministic and enforced by the kernel sandbox and the network proxy, which the agent can't
+switch off, whatever it was told or whatever code it runs.
+
+### Recipes
+
+**Parallel head agents, one `git worktree` each.** Approve `airlock.toml` once in the main
+checkout; every worktree with the same file starts without review.
+
+```sh
+for task in tasks/*.md; do
+  name=$(basename "$task" .md); prompt=$(cat "$task")
+  git worktree add -q "../$name" -b "agent/$name"
+  (cd "../$name" && airlock run --non-interactive -- \
+    claude --dangerously-skip-permissions -p "$prompt" > "../$name.log" 2>&1) &
+done
+wait
+airlock sessions
+```
+
+**A safe `--dangerously-skip-permissions`.** Claude Code stops asking. airlock still keeps
+credentials sealed, protected branches and destructive GitHub actions gated (prompted here, since
+you are at the terminal), and unlisted hosts blocked. Inside the project the agent can still edit
+any file and push feature branches, so review its work as you would anyone's.
+
+```sh
+# ~/.zshrc or ~/.bashrc
+alias claude-safe='airlock run -- claude --dangerously-skip-permissions'
+```
+
+**An agent in GitHub Actions.** The pin lives in the workflow, so a pull request that changes
+`airlock.toml` fails until someone updates the pin. Run it on events whose workflow file comes
+from your default branch.
+
+```yaml
+jobs:
+  triage:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - run: curl -fsSL https://github.com/airlock-sh/airlock/releases/latest/download/install.sh | sh
+      - run: curl -fsSL https://claude.ai/install.sh | bash
+      - run: echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+      - env:
+          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+          GITHUB_TOKEN: ${{ github.token }}
+        run: |
+          airlock run --non-interactive --trust-policy <sha256 of airlock.toml> -- \
+            claude --dangerously-skip-permissions -p "Triage the newest issue"
+```
+
+Share your setup or ask for a preset in
+[Discussions](https://github.com/airlock-sh/airlock/discussions).
 
 ## Presets
 

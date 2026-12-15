@@ -98,6 +98,7 @@ impl World {
             preset_hint: None,
             launch_env: EnvSnapshot::default(),
             interactive: true,
+            trust_pin: None,
         }
     }
 

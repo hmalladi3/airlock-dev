@@ -331,8 +331,9 @@ fn run_004_untrusted_noninteractive() -> Result<(), Failed> {
     )
 }
 
-// @spec CLI-NEST-002
-fn nest_002_refused() -> Result<(), Failed> {
+// @spec CLI-NEST-003
+fn nest_003_stray_variable_refused() -> Result<(), Failed> {
+    // This harness runs the session outside any sandbox, so the variable must not be trusted.
     let w = world();
     let r = session(
         &w,
@@ -342,9 +343,37 @@ fn nest_002_refused() -> Result<(), Failed> {
     );
     check(r.code == 125, format!("{}", r.code))?;
     check(
-        r.stderr.contains("already inside airlock session 01JFX"),
+        r.stderr.contains("not inside an airlock sandbox; unset it"),
         r.stderr.clone(),
     )?;
+    check(!w.out.exists(), "agent not spawned")
+}
+
+// @spec POL-TRUST-013
+fn trust_013_pin_in_session() -> Result<(), Failed> {
+    use sha2::{Digest, Sha256};
+    let w = world();
+    let body = "version = 1\n";
+    std::fs::write(w.proj.join("airlock.toml"), body).unwrap();
+    let hash = hex::encode(Sha256::digest(body));
+    let r = session(
+        &w,
+        &[],
+        &["--non-interactive", "--trust-policy", &hash],
+        "exit 0",
+    );
+    check(r.code == 0, format!("{} {}", r.code, r.stderr))?;
+    check(w.out.exists(), "agent ran")?;
+    std::fs::remove_file(&w.out).unwrap();
+    let wrong = "00".repeat(32);
+    let r = session(
+        &w,
+        &[],
+        &["--non-interactive", "--trust-policy", &wrong],
+        "exit 0",
+    );
+    check(r.code == 125, format!("{} {}", r.code, r.stderr))?;
+    check(r.stderr.contains(&hash), r.stderr.clone())?;
     check(!w.out.exists(), "agent not spawned")
 }
 
@@ -494,7 +523,11 @@ fn main() {
             "run_004_untrusted_noninteractive",
             run_004_untrusted_noninteractive,
         ),
-        t("nest_002_refused", nest_002_refused),
+        t(
+            "nest_003_stray_variable_refused",
+            nest_003_stray_variable_refused,
+        ),
+        t("trust_013_pin_in_session", trust_013_pin_in_session),
         t("out_001_startup_and_summary", out_001_startup_and_summary),
         t("run_007_wait_input", run_007_wait_input),
         t("perf_002_added_startup", perf_002_added_startup),

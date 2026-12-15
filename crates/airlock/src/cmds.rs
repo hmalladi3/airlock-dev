@@ -102,6 +102,7 @@ pub fn resolve_readonly(
         preset_hint,
         launch_env: ctx.env.clone(),
         interactive: false,
+        trust_pin: None,
     };
     let mut providers = Resolver::default_providers(&lctx, Box::new(Refuse))?;
     if !matches!(state, ProjectState::Trusted(_)) {
@@ -334,7 +335,7 @@ pub fn policy_trust(ctx: &Ctx, reviewer: &mut dyn Reviewer) -> Outcome {
     use sandbox_core::policy::trust::TrustOutcome::*;
     match r {
         Ok(NoProjectFile) => ok("No airlock.toml in this project.\n".into()),
-        Ok(AlreadyTrusted) => ok("airlock.toml is already trusted.\n".into()),
+        Ok(AlreadyTrusted | Pinned) => ok("airlock.toml is already trusted.\n".into()),
         Ok(Approved) => ok("airlock.toml trusted.\n".into()),
         Ok(RemovalConfirmed) => {
             ok("Removal of airlock.toml confirmed; its trust entry is cleared.\n".into())

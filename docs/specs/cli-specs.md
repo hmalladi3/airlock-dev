@@ -44,7 +44,9 @@ Terms used throughout:
 ## Nested Sessions
 
 - [x] **CLI-NEST-001**: The system shall set `AIRLOCK_SESSION` to the session id in the agent's environment (PROC-SPAWN-009).
-- [x] **CLI-NEST-002**: If `airlock run` starts with `AIRLOCK_SESSION` present in its environment, then the system shall exit 125 with the message `already inside airlock session <id>`.
+- [x] **CLI-NEST-002**: If `airlock run` starts with `AIRLOCK_SESSION` present in its environment and the process is proven to be inside an airlock sandbox (CLI-NEST-003), then the system shall print `airlock: already inside session <id>; running under its sandbox and policy, this run's own policy and flags are ignored` to stderr, even with `--quiet`, and shall exec the command directly without resolving policy, reading the project's `airlock.toml` or applying any flag. An exec failure shall exit 127 when the command is not found and 126 otherwise.
+- [x] **CLI-NEST-003**: The system shall treat the process as inside an airlock sandbox only when opening airlock's state dir fails with a permission error and, on macOS, `sandbox_check` reports the process sandboxed, or, on Linux, `/proc/self/status` shows `NoNewPrivs: 1` and a seccomp mode of 2. If `AIRLOCK_SESSION` is present and the proof fails, then the system shall exit 125 with `AIRLOCK_SESSION is set, but this process is not inside an airlock sandbox; unset it to start a new session`.
+- [x] **CLI-NEST-004**: The system shall grant the session read and execute on the canonical path of the running airlock binary.
 
 ## Terminal Output
 

@@ -54,30 +54,7 @@ impl TrustStore {
     }
 
     pub fn get(&self, project_root: &Path) -> std::io::Result<Option<TrustEntry>> {
-        let path = self.entry_path(project_root);
-        let bytes = match fs::read(&path) {
-            Ok(b) => b,
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
-            Err(e) => return Err(e),
-        };
-        let nl = bytes
-            .iter()
-            .position(|&b| b == b'\n')
-            .ok_or_else(|| invalid(format!("{}: malformed trust entry", path.display())))?;
-        let mut sha = [0u8; 32];
-        hex::decode_to_slice(&bytes[..nl], &mut sha)
-            .map_err(|_| invalid(format!("{}: malformed trust entry", path.display())))?;
-        let snapshot = bytes[nl + 1..].to_vec();
-        if sha256(&snapshot) != sha {
-            return Err(invalid(format!(
-                "{}: trust entry does not match its hash",
-                path.display()
-            )));
-        }
-        Ok(Some(TrustEntry {
-            sha256: sha,
-            snapshot,
-        }))
+        read_entry(&self.entry_path(project_root))
     }
 
     /// Replace the entry for `project_root` (POL-TRUST-010).
@@ -87,7 +64,28 @@ impl TrustStore {
         let mut body = hex::encode(sha256(bytes)).into_bytes();
         body.push(b'\n');
         body.extend_from_slice(bytes);
-        atomic_write(&self.dir, &path, &body)
+        atomic_write(&self.dir, &path, &body)?;
+        if let Some(c) = repo_key(project_root) {
+            atomic_write(&self.dir, &self.repo_entry_path(&c), &body)?;
+        }
+        Ok(())
+    }
+
+    fn repo_entry_path(&self, common: &Path) -> PathBuf {
+        use std::os::unix::ffi::OsStrExt;
+        self.dir.join(format!(
+            "repo-{}",
+            hex::encode(sha256(common.as_os_str().as_bytes()))
+        ))
+    }
+
+    /// The repository entry for `project_root`'s git repository, when it is a genuine checkout
+    /// (POL-TRUST-011, POL-TRUST-012).
+    pub fn get_repo(&self, project_root: &Path) -> std::io::Result<Option<TrustEntry>> {
+        match repo_key(project_root) {
+            Some(c) => read_entry(&self.repo_entry_path(&c)),
+            None => Ok(None),
+        }
     }
 
     // @spec POL-TRUST-007
@@ -96,6 +94,88 @@ impl TrustStore {
             Err(e) if e.kind() != std::io::ErrorKind::NotFound => Err(e),
             _ => Ok(()),
         }
+    }
+}
+
+fn read_entry(path: &Path) -> std::io::Result<Option<TrustEntry>> {
+    let bytes = match fs::read(path) {
+        Ok(b) => b,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(e),
+    };
+    let nl = bytes
+        .iter()
+        .position(|&b| b == b'\n')
+        .ok_or_else(|| invalid(format!("{}: malformed trust entry", path.display())))?;
+    let mut sha = [0u8; 32];
+    hex::decode_to_slice(&bytes[..nl], &mut sha)
+        .map_err(|_| invalid(format!("{}: malformed trust entry", path.display())))?;
+    let snapshot = bytes[nl + 1..].to_vec();
+    if sha256(&snapshot) != sha {
+        return Err(invalid(format!(
+            "{}: trust entry does not match its hash",
+            path.display()
+        )));
+    }
+    Ok(Some(TrustEntry {
+        sha256: sha,
+        snapshot,
+    }))
+}
+
+/// The canonical git common dir of `project_root`, when it is a genuine checkout: `.git` is a
+/// directory, or a file naming `<common>/worktrees/<name>` whose `gitdir` file names this
+/// `.git` back. Only `git worktree add` writes that pair.
+// @spec POL-TRUST-012
+pub fn repo_key(project_root: &Path) -> Option<PathBuf> {
+    let root = fs::canonicalize(project_root).ok()?;
+    let dotgit = root.join(".git");
+    let md = fs::symlink_metadata(&dotgit).ok()?;
+    if md.is_dir() {
+        return fs::canonicalize(&dotgit).ok();
+    }
+    if !md.is_file() || md.len() > 4096 {
+        return None;
+    }
+    let text = fs::read_to_string(&dotgit).ok()?;
+    let target = text.lines().find_map(|l| l.strip_prefix("gitdir:"))?.trim();
+    let admin = fs::canonicalize(root.join(target)).ok()?;
+    let parent = admin.parent()?;
+    if parent.file_name()? != "worktrees" {
+        return None;
+    }
+    let common = parent.parent()?.to_path_buf();
+    if !fs::symlink_metadata(&common).ok()?.is_dir() {
+        return None;
+    }
+    let back = fs::read_to_string(admin.join("gitdir")).ok()?;
+    let back = fs::canonicalize(Path::new(back.trim_end_matches(['\n', '\r']))).ok()?;
+    (back == dotgit).then_some(common)
+}
+
+/// `--trust-policy`: the project file must exist and hash to `pin` (POL-TRUST-013).
+// @spec POL-TRUST-013
+pub fn pinned_gate(
+    project_root: &Path,
+    file: Option<&ProjectFile>,
+    pin: &[u8; 32],
+) -> Result<TrustOutcome, PolicyError> {
+    match file {
+        Some(f) if &f.sha256 == pin => Ok(TrustOutcome::Pinned),
+        Some(f) => Err(gate_err(
+            "POL-TRUST-013",
+            project_root,
+            format!(
+                "--trust-policy {} does not match: the file's SHA-256 is {}; review the change and update the pin",
+                hex::encode(pin),
+                hex::encode(f.sha256)
+            ),
+        )),
+        None => Err(gate_err(
+            "POL-TRUST-013",
+            project_root,
+            "--trust-policy is set, but there is no airlock.toml".into(),
+        )),
     }
 }
 
@@ -204,6 +284,8 @@ pub trait Reviewer {
 pub enum TrustOutcome {
     NoProjectFile,
     AlreadyTrusted,
+    /// Matched `--trust-policy` (POL-TRUST-013).
+    Pinned,
     Approved,
     RemovalConfirmed,
 }
@@ -223,7 +305,7 @@ fn io_err(root: &Path, e: std::io::Error) -> PolicyError {
 }
 
 /// Run the trust gate for the project file (POL-TRUST-004 to POL-TRUST-008, POL-TRUST-010).
-// @spec POL-TRUST-004, POL-TRUST-005, POL-TRUST-007, POL-TRUST-008, POL-TRUST-010
+// @spec POL-TRUST-004, POL-TRUST-005, POL-TRUST-007, POL-TRUST-008, POL-TRUST-010, POL-TRUST-011
 pub fn trust_gate(
     store: &TrustStore,
     project_root: &Path,
@@ -264,6 +346,13 @@ pub fn trust_gate(
         return Ok(TrustOutcome::RemovalConfirmed);
     };
     if entry.as_ref().is_some_and(|e| e.sha256 == f.sha256) {
+        return Ok(TrustOutcome::AlreadyTrusted);
+    }
+    // Another checkout of the same repository approved these exact bytes (POL-TRUST-011).
+    let repo = store
+        .get_repo(project_root)
+        .map_err(|e| io_err(project_root, e))?;
+    if repo.as_ref().is_some_and(|e| e.sha256 == f.sha256) {
         return Ok(TrustOutcome::AlreadyTrusted);
     }
     if !interactive {

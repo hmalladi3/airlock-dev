@@ -73,7 +73,9 @@ impl PolicyProvider for ProjectFileProvider {
     // @spec POL-TRUST-002, POL-TRUST-003, POL-TRUST-004
     fn load(&self, ctx: &LoadContext) -> Result<Vec<PolicyLayer>, PolicyError> {
         let file = ProjectFile::load(&ctx.project_root)?;
-        {
+        if let Some(pin) = &ctx.trust_pin {
+            super::trust::pinned_gate(&ctx.project_root, file.as_ref(), pin)?;
+        } else {
             let mut reviewer = self.reviewer.lock().unwrap_or_else(|p| p.into_inner());
             trust_gate(
                 &self.store,

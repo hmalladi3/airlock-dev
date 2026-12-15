@@ -897,6 +897,11 @@ fn repo_004_readme_order() {
         "airlock run -- claude",
         "airlock init",
         "--yes",
+        "### Your first unattended run",
+        "claude setup-token",
+        "airlock policy explain",
+        "--dangerously-skip-permissions",
+        "airlock replay",
         "network.allow",
         "ping",
         "## Unattended runs and multiple agents",
@@ -989,9 +994,30 @@ fn repo_006_unattended_section() {
             "airlock policy trust",
             "airlock guard review",
             "own sandbox",
-            "nested",
+            "worktree",
+            "--trust-policy",
+            "passes through",
+            "outside the agent",
             "airlock sessions",
             "agent's exit status",
+        ],
+    );
+}
+
+// @spec REL-REPO-009
+#[test]
+fn repo_009_recipes() {
+    let r = read("README.md");
+    let s = section(&r, "## Unattended runs and multiple agents");
+    has_all(
+        "README recipes",
+        s,
+        &[
+            "git worktree add",
+            "alias claude-safe=",
+            "--trust-policy",
+            "runs-on:",
+            "github.com/airlock-sh/airlock/discussions",
         ],
     );
 }

@@ -290,6 +290,8 @@ pub struct LoadContext {
     pub preset_hint: Option<String>,
     pub launch_env: EnvSnapshot,
     pub interactive: bool,
+    /// `--trust-policy`: the SHA-256 the project file must have (POL-TRUST-013).
+    pub trust_pin: Option<[u8; 32]>,
 }
 
 /// The extension seam for policy sources (POL-PROV-001).

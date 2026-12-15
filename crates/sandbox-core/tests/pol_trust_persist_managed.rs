@@ -82,7 +82,7 @@ fn store_lives_under_state_dir_with_hash_and_snapshot() {
     assert!(s.get(&w.home).unwrap().is_none(), "entries are per project");
 }
 
-// @spec POL-TRUST-001, POL-TRUST-010
+// @spec POL-TRUST-001, POL-TRUST-010, POL-TRUST-011
 #[test]
 fn one_entry_per_project_replaced_on_approval() {
     let w = World::new();
@@ -91,11 +91,18 @@ fn one_entry_per_project_replaced_on_approval() {
     s.set(&w.project, b"v2").unwrap();
     let e = s.get(&w.project).unwrap().unwrap();
     assert_eq!(e.sha256, sha(b"v2"));
+    let names: Vec<String> = fs::read_dir(&s.dir)
+        .unwrap()
+        .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+        .collect();
     assert_eq!(
-        fs::read_dir(&s.dir).unwrap().count(),
+        names.iter().filter(|n| !n.starts_with("repo-")).count(),
         1,
-        "exactly one entry for the project"
+        "exactly one entry for the project: {names:?}"
     );
+    // The project is a git checkout: its repository entry holds one version too (POL-TRUST-011).
+    assert_eq!(names.iter().filter(|n| n.starts_with("repo-")).count(), 1);
+    assert_eq!(s.get_repo(&w.project).unwrap().unwrap().sha256, sha(b"v2"));
 }
 
 // @spec POL-TRUST-002
@@ -1367,4 +1374,157 @@ fn truncated_or_malformed_signature_files_are_rejected() {
         fs::write(b.dir.join("bundle.toml.minisig"), text).unwrap();
         assert_eq!(b.load().unwrap_err().spec, "POL-MGD-003", "{what} accepted");
     }
+}
+
+// ------------------------------------------------------------------ Worktrees and pins
+
+/// Make `wt` a linked worktree of `w.project`'s repository the way `git worktree add` does:
+/// `wt/.git` names `<common>/worktrees/<name>`, whose `gitdir` file names `wt/.git` back.
+fn linked_worktree(w: &World, name: &str) -> PathBuf {
+    let common = w.project.join(".git");
+    fs::create_dir_all(&common).unwrap();
+    let wt = w.home.join(name);
+    fs::create_dir_all(&wt).unwrap();
+    let admin = common.join("worktrees").join(name);
+    fs::create_dir_all(&admin).unwrap();
+    fs::write(wt.join(".git"), format!("gitdir: {}\n", admin.display())).unwrap();
+    fs::write(
+        admin.join("gitdir"),
+        format!("{}\n", wt.join(".git").display()),
+    )
+    .unwrap();
+    fs::write(admin.join("commondir"), "../..\n").unwrap();
+    wt
+}
+
+fn file_at(root: &Path, toml: &str) -> ProjectFile {
+    fs::write(root.join("airlock.toml"), toml).unwrap();
+    ProjectFile::load(root).unwrap().unwrap()
+}
+
+// @spec POL-TRUST-011
+#[test]
+fn trust_011_worktrees_share_identical_approval() {
+    let w = World::new();
+    let wt = linked_worktree(&w, "wt1");
+    let s = store(&w);
+    let body = "[network]\nallow = [\"a.example\"]\n";
+    let main = file_at(&w.project, body);
+    s.set(&w.project, &main.bytes).unwrap();
+
+    // Same bytes in a new worktree: trusted without review, even non-interactive.
+    let f = file_at(&wt, body);
+    assert_eq!(
+        trust_gate(&s, &wt, Some(&f), false, &mut Silent).unwrap(),
+        TrustOutcome::AlreadyTrusted
+    );
+    // Different bytes still need review.
+    let changed = file_at(&wt, "[network]\nallow = [\"b.example\"]\n");
+    let e = trust_gate(&s, &wt, Some(&changed), false, &mut Silent).unwrap_err();
+    assert_eq!(e.spec, "POL-TRUST-008");
+
+    // Approving in the worktree replaces the repository entry: the main checkout's old bytes
+    // stay trusted through its own entry, and the new bytes are trusted there too.
+    s.set(&wt, &changed.bytes).unwrap();
+    assert_eq!(
+        trust_gate(&s, &w.project, Some(&main), false, &mut Silent).unwrap(),
+        TrustOutcome::AlreadyTrusted
+    );
+    let main2 = file_at(&w.project, "[network]\nallow = [\"b.example\"]\n");
+    assert_eq!(
+        trust_gate(&s, &w.project, Some(&main2), false, &mut Silent).unwrap(),
+        TrustOutcome::AlreadyTrusted
+    );
+    // The first version is no longer the repository's: a fresh worktree with it needs review.
+    let wt2 = linked_worktree(&w, "wt2");
+    let old = file_at(&wt2, body);
+    assert!(trust_gate(&s, &wt2, Some(&old), false, &mut Silent).is_err());
+}
+
+// @spec POL-TRUST-012
+#[test]
+fn trust_012_only_genuine_checkouts_share() {
+    use sandbox_core::policy::trust::repo_key;
+    let w = World::new();
+    let wt = linked_worktree(&w, "wt1");
+    let common = fs::canonicalize(w.project.join(".git")).unwrap();
+    assert_eq!(repo_key(&w.project), Some(common.clone()));
+    assert_eq!(repo_key(&wt), Some(common.clone()));
+    let plain = w.home.join("plain");
+    fs::create_dir_all(&plain).unwrap();
+    assert_eq!(repo_key(&plain), None);
+
+    // A forged `.git` file naming the repository's admin dir, without git's back-pointer.
+    let forged = w.home.join("forged");
+    fs::create_dir_all(&forged).unwrap();
+    let admin = common.join("worktrees/wt1");
+    fs::write(
+        forged.join(".git"),
+        format!("gitdir: {}\n", admin.display()),
+    )
+    .unwrap();
+    assert_eq!(repo_key(&forged), None);
+    // A `.git` file naming the common dir itself (not under worktrees/).
+    let direct = w.home.join("direct");
+    fs::create_dir_all(&direct).unwrap();
+    fs::write(
+        direct.join(".git"),
+        format!("gitdir: {}\n", common.display()),
+    )
+    .unwrap();
+    assert_eq!(repo_key(&direct), None);
+
+    let s = store(&w);
+    let body = "[network]\nallow = [\"a.example\"]\n";
+    s.set(&w.project, &file_at(&w.project, body).bytes).unwrap();
+    for root in [&forged, &direct, &plain] {
+        let f = file_at(root, body);
+        let e = trust_gate(&s, root, Some(&f), false, &mut Silent).unwrap_err();
+        assert_eq!(e.spec, "POL-TRUST-008", "{}", root.display());
+    }
+}
+
+/// Load the project layer with `pin`, non-interactive, with a reviewer that must not be asked.
+fn pinned(
+    w: &World,
+    pin: [u8; 32],
+) -> Result<Vec<sandbox_core::policy::PolicyLayer>, sandbox_core::policy::PolicyError> {
+    let mut ctx = w.ctx();
+    ctx.interactive = false;
+    ctx.trust_pin = Some(pin);
+    ProjectFileProvider {
+        store: store(w),
+        reviewer: Mutex::new(Box::new(Silent)),
+    }
+    .load(&ctx)
+}
+
+// @spec POL-TRUST-013
+#[test]
+fn trust_013_pinned_hash() {
+    let w = World::new();
+    let body = "[network]\nallow = [\"a.example\"]\n";
+    w.write_project_file(body);
+
+    // Match: loads without review and without writing the store.
+    let layers = pinned(&w, sha(body.as_bytes())).unwrap();
+    assert_eq!(layers.len(), 1);
+    assert!(store(&w).get(&w.project).unwrap().is_none());
+
+    // Mismatch: aborts, naming the actual hash.
+    let e = pinned(&w, [0u8; 32]).unwrap_err();
+    assert_eq!(e.spec, "POL-TRUST-013");
+    assert!(
+        e.message.contains(&hex::encode(sha(body.as_bytes()))),
+        "{}",
+        e.message
+    );
+    // A pin also beats a trusted entry for other bytes.
+    store(&w).set(&w.project, b"version = 1\n").unwrap();
+    assert!(pinned(&w, [0u8; 32]).is_err());
+
+    // No airlock.toml: aborts.
+    fs::remove_file(w.project.join("airlock.toml")).unwrap();
+    let e = pinned(&w, sha(body.as_bytes())).unwrap_err();
+    assert_eq!(e.spec, "POL-TRUST-013");
 }
