@@ -17,6 +17,8 @@
   - post-launch: `nixpkgs` PR; a signed apt/dnf repository (so `apt upgrade` updates airlock); Fedora COPR / Ubuntu PPA
   - not planned: crates.io. The name `airlock` is taken (an unrelated no_std crate, 0.0.8), so `cargo install airlock` can't happen; `airlock-cli` would be possible but the REL LLD decided against publishing in v1 (five crates, unsigned path)
 - **Agent-agnostic README claims, first nightly run:** the new live scenarios (OpenClaw starts; MCP servers via `npx` and `uvx` answer `initialize` over airlock's stdio) haven't run yet; the nightly job now installs `openclaw` and `uv`. Check `docs/compat.md` after the next nightly, and drop any example from the README whose scenario fails (REL LLD positioning rule). The fixture-mode custom Python and Node stdio agents pass on macOS and Linux
+- **Nightly fixes (branch `nightly-fixes`, 2026-12-14), from nightly run 49370044248:** merge, then check the next nightly: yarn berry, `go mod download`, `uv sync`, `uvx`, `gh api` and `gate:github-git-auth` should pass on every leg, `node raw http` should skip on Node ≥ 22.21, and the distro jobs should run as `tester`. Design changes in it: `/proc` read as a tree on Linux (revises D4, LNX-FS-006/011); `{cache_home}`/`{data_home}` path tokens (POL-PATH-008); `~/.local/bin` base read (CLI-BASE-001); preset/seed changes (`~/.yarn`, `~/.yarn/berry`, `~/go/pkg/sumdb`, pipx/uv-tools reads)
+- **Open: Go toolchain auto-download.** When a module needs a newer Go than the installed one, `go` (GOTOOLCHAIN=auto) downloads the toolchain from `storage.googleapis.com`, which the `go` preset doesn't allow, so the session fails with a denied host. Seen with Go 1.23 in the VM; CI's Go is new enough. Decide whether the `go` preset should allow it (it's an executable download) or leave it to `network.allow`
 - **PSL coupling:** `crates/sandbox-core/data/psl-rules.txt` is the rule list of the pinned `psl`; `data/psl-version` records its version and `build.rs` fails the build if `Cargo.lock` links a different one. Bump all three together
 
 ## Waiting on the user
@@ -84,7 +86,7 @@
 
 - 2026-12-10: Batch 3 decisions B3-1…B3-8 approved with the full EGR/CRED/GATE fix list; Batch 1–2 obligations for EGR (D1, LNX-NET-001, PROC-STOP-002, AUD-FAIL-003), CRED (D2, AUD-SCRUB-003, AUD-FAIL-003) and GATE (D7, PROC-PTY-003, POL-PERSIST-002, AUD-FAIL-003) satisfied in the rewritten LLDs/specs
 
-- 2026-12-10: Batch 2 (LNX, MAC, PROC) approved and locked through Phase 4; D4 `/proc/self` (agent pid only) and D6 sensitive-port rejection confirmed — revisit `/proc` if REL matrix shows runtime breakage
+- 2026-12-10: Batch 2 (LNX, MAC, PROC) approved and locked through Phase 4; D4 `/proc/self` (agent pid only) and D6 sensitive-port rejection confirmed — revisit `/proc` if REL matrix shows runtime breakage (revisited 2026-12-14: `/proc` granted as a tree, see *Nightly fixes*)
 
 - 2026-12-10: Batch 2 decisions D1–D9 applied; POL updated (D6 `network.loopback_ports` + sensitive-port list, D8 interactive term, POL-PATH-007 inert missing-path grants); HLD cascaded
 

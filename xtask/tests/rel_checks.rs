@@ -154,3 +154,16 @@ fn compat_002_report() {
     }
     assert_eq!(compat::report(d.path()).unwrap(), md, "deterministic");
 }
+
+// @spec REL-COMPAT-005
+#[test]
+fn compat_005_redact() {
+    let secrets = vec!["ghs_abc123".to_string(), String::new()];
+    assert_eq!(
+        compat::redact("token ghs_abc123 and ghs_abc123x", &secrets),
+        "token *** and ***x"
+    );
+    assert_eq!(compat::redact("nothing here", &secrets), "nothing here");
+    assert_eq!(compat::redact("x", &[]), "x");
+    assert_eq!(compat::SECRET_VARS, ["GITHUB_TOKEN", "GH_TOKEN"]);
+}

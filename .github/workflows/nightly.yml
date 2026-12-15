@@ -23,12 +23,17 @@ jobs:
     steps:
       - name: toolchain prerequisites
         run: |
-          if command -v apt-get >/dev/null; then apt-get update && apt-get install -y curl gcc git make;
-          elif command -v dnf >/dev/null; then dnf install -y gcc git make;
-          elif command -v pacman >/dev/null; then pacman -Syu --noconfirm gcc git make; fi
-          curl -fsSL --proto '=https' https://sh.rustup.rs | sh -s -- -y --default-toolchain none
+          if command -v apt-get >/dev/null; then apt-get update && apt-get install -y curl gcc git make login passwd;
+          elif command -v dnf >/dev/null; then dnf install -y gcc git make shadow-utils util-linux;
+          elif command -v pacman >/dev/null; then pacman -Syu --noconfirm gcc git make shadow util-linux; fi
+          useradd -m tester
       - uses: actions/checkout@v4
-      - run: . "$HOME/.cargo/env" && cargo test --workspace --locked
+      # The suite runs as a normal user, as developers run it: some tests check file ownership
+      # and refuse to run as root.
+      - name: test as a non-root user
+        run: |
+          chown -R tester "$GITHUB_WORKSPACE"
+          su - tester -c "curl -fsSL --proto '=https' https://sh.rustup.rs | sh -s -- -y --default-toolchain none && . \"\$HOME/.cargo/env\" && cd '$GITHUB_WORKSPACE' && cargo test --workspace --locked"
 
   compat-live:
     strategy:
@@ -45,7 +50,13 @@ jobs:
         run: |
           npm install -g openclaw || echo "openclaw not installed"
           pipx install uv || echo "uv not installed"
+      # The workflow's own read-only token, for the `gh` and git-auth scenarios through the
+      # `github` credential entry. The agent only sees a placeholder, and the runner redacts the
+      # value from what it prints and writes.
       - run: cargo xtask compat --mode live --out compat/results
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          GH_TOKEN: ${{ github.token }}
       - uses: actions/upload-artifact@v4
         with:
           name: compat-live-${{ matrix.runner }}

@@ -159,7 +159,7 @@ fn os_name() -> String {
 
 /// Run every scenario for `mode` inside `airlock run` and write `<out>/<os>.json`
 /// (REL-COMPAT-001). Returns the exit code: non-zero when a scenario failed.
-// @spec REL-COMPAT-001
+// @spec REL-COMPAT-001, REL-COMPAT-005
 pub fn run_suite(repo: &Path, mode: &str, out: &Path) -> i32 {
     let list = match scenarios(repo) {
         Ok(l) => l,
@@ -179,6 +179,10 @@ pub fn run_suite(repo: &Path, mode: &str, out: &Path) -> i32 {
         eprintln!("build airlock first (cargo build --release -p airlock)");
         return 1;
     };
+    let secrets: Vec<String> = SECRET_VARS
+        .iter()
+        .filter_map(|v| std::env::var(v).ok())
+        .collect();
     let mut results = vec![];
     let mut failed = 0;
     let base = std::env::temp_dir().join(format!("airlock-compat-{}", std::process::id()));
@@ -284,6 +288,7 @@ pub fn run_suite(repo: &Path, mode: &str, out: &Path) -> i32 {
             Ok(c) => run_child(c, s.stdin.as_bytes()),
             Err(e) => (-1, String::new(), e.to_string()),
         };
+        let (stdout, stderr) = (redact(&stdout, &secrets), redact(&stderr, &secrets));
         // A denial is the agent's command failing; airlock's own abort (125) or a panic (101)
         // is never the intended outcome.
         let ok = if s.expect_deny {
@@ -328,6 +333,18 @@ pub fn run_suite(repo: &Path, mode: &str, out: &Path) -> i32 {
         return 1;
     }
     (failed > 0) as i32
+}
+
+/// The variables whose values the runner never prints or writes (REL-COMPAT-005).
+pub const SECRET_VARS: &[&str] = &["GITHUB_TOKEN", "GH_TOKEN"];
+
+/// Replace every occurrence of each non-empty secret in `text` with `***` (REL-COMPAT-005).
+// @spec REL-COMPAT-005
+pub fn redact(text: &str, secrets: &[String]) -> String {
+    secrets
+        .iter()
+        .filter(|s| !s.is_empty())
+        .fold(text.to_string(), |t, s| t.replace(s.as_str(), "***"))
 }
 
 /// Feed `input` to the child, collect its output, and kill it after [`SCENARIO_TIMEOUT`].

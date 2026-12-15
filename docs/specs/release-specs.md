@@ -51,7 +51,7 @@ Terms used throughout:
 - [x] **REL-CI-001**: Every pull request shall pass `cargo fmt --check`, `clippy` with warnings denied, unit and spec tests, `cargo-deny`, and the binary-size check.
 - [x] **REL-CI-002**: CI shall fail when code cites an EARS ID that doesn't exist in `docs/specs/`, or when a spec marked `[x]` has no test citing it.
 - [x] **REL-CI-003**: Every pull request shall run the Linux test suite on kernels 5.13, 5.15, 5.19, 6.1, 6.2, 6.7, 6.10, 6.12 and the latest stable, and on a 6.8 kernel booted without Landlock in its `lsm=` list.
-- [x] **REL-CI-004**: CI shall run the test suite nightly on Ubuntu 22.04 and 24.04, Debian 12, RHEL 9, Fedora latest and Arch, and on every pull request on macOS 15 (x86_64), 15 and 26 (arm64).
+- [x] **REL-CI-004**: CI shall run the test suite nightly on Ubuntu 22.04 and 24.04, Debian 12, RHEL 9, Fedora latest and Arch, as a non-root user, and on every pull request on macOS 15 (x86_64), 15 and 26 (arm64).
 - [x] **REL-CI-005**: The release workflow shall, after publishing, install the release through `install.sh` on each supported OS and run `airlock doctor` and a smoke session.
 - [x] **REL-CI-007**: The release workflow's dry run and its post-release smoke test shall install the `.deb` on Ubuntu x86_64 and arm64 and run `airlock version`, `airlock doctor` and a session, and install the `.rpm` with `dnf` in a `fedora:latest` container and run `airlock version` and check the installed files.
 - [x] **REL-CI-008**: Every pull request shall run `nix build` on Linux x86_64 and macOS arm64 and run the built `airlock version`.
@@ -62,6 +62,7 @@ Terms used throughout:
 - [x] **REL-COMPAT-001**: The compatibility suite shall run each scenario from the REL LLD's compatibility table inside `airlock run` on every OS in the CI matrix: against local fixtures on every pull request, and against live public endpoints nightly.
 - [x] **REL-COMPAT-002**: The system shall generate `docs/compat.md` from compatibility-suite results.
 - [x] **REL-COMPAT-003**: The compatibility suite shall implement each gated check as a named scenario `gate:<id>`.
+- [x] **REL-COMPAT-005**: The nightly live compatibility run shall receive the workflow's GitHub token as `GITHUB_TOKEN` and `GH_TOKEN`, and the runner shall replace those variables' values with `***` in every scenario's output before printing or writing it.
 - [x] **REL-COMPAT-004**: Phase 5 tests for a component affected by a gated check shall not be written until that check's scenario has reported, and each result shall be recorded in the affected LLD.
 
 ## Benchmarks
