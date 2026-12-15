@@ -15,7 +15,7 @@ set -eu
 # The release public key (minisign). Also published in README.md and SECURITY.md.
 AIRLOCK_PUBKEY="RWRm7hZ0Cng7gTMK+eMSLj7Tzv0oV6Ss6ChEp7VWEFqLrG1UzC7NkC//"
 # The airlock-sh Apple Developer Team ID that signs the macOS binary.
-AIRLOCK_TEAM_ID="AIRLOCKSH0"
+AIRLOCK_TEAM_ID="87XR536Q2X"
 AIRLOCK_REPO="https://github.com/airlock-sh/airlock"
 
 say() {
