@@ -165,6 +165,64 @@ fn cmd_005_version() {
     assert!(t.contains("signed release"), "{t}");
 }
 
+/// The build script's commit selection, shared with `build.rs`.
+#[path = "../build/commit.rs"]
+#[allow(dead_code)]
+mod build_commit;
+
+// A build without `.git` (a Nix flake build) passes its revision in `AIRLOCK_BUILD_COMMIT`;
+// it wins over `.git`, and an empty value counts as unset.
+// @spec CLI-CMD-007
+#[test]
+fn cmd_007_build_commit_override() {
+    let d = tempfile::tempdir().unwrap();
+    let git = d.path().join(".git");
+    std::fs::create_dir_all(git.join("refs/heads")).unwrap();
+    std::fs::write(git.join("HEAD"), "ref: refs/heads/main\n").unwrap();
+    std::fs::write(
+        git.join("refs/heads/main"),
+        "0123456789abcdef0123456789abcdef01234567\n",
+    )
+    .unwrap();
+    let (from_git, watched) = build_commit::from_git(&git);
+    assert_eq!(from_git.as_deref(), Some("0123456789ab"));
+    assert!(watched.contains(&git.join("refs/heads/main")));
+    assert_eq!(
+        build_commit::select(Some("4f2a9c1".into()), from_git.clone()),
+        "4f2a9c1"
+    );
+    assert_eq!(
+        build_commit::select(Some(String::new()), from_git.clone()),
+        "0123456789ab"
+    );
+    assert_eq!(build_commit::select(None, from_git), "0123456789ab");
+    // A linked worktree: `.git` is a file; HEAD is per worktree, refs are shared.
+    let wt = d.path().join("wt");
+    let wgit = git.join("worktrees/wt");
+    std::fs::create_dir_all(&wgit).unwrap();
+    std::fs::create_dir_all(git.join("refs/heads")).unwrap();
+    std::fs::write(
+        git.join("refs/heads/feature"),
+        "fedcba9876543210fedcba9876543210fedcba98\n",
+    )
+    .unwrap();
+    std::fs::write(wgit.join("HEAD"), "ref: refs/heads/feature\n").unwrap();
+    std::fs::write(wgit.join("commondir"), "../..\n").unwrap();
+    std::fs::create_dir_all(&wt).unwrap();
+    std::fs::write(wt.join(".git"), format!("gitdir: {}\n", wgit.display())).unwrap();
+    assert_eq!(
+        build_commit::from_git(&wt.join(".git")).0.as_deref(),
+        Some("fedcba987654")
+    );
+    let (none, _) = build_commit::from_git(&d.path().join("missing"));
+    assert_eq!(build_commit::select(None, none), "unknown");
+    let b = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/build.rs")).unwrap();
+    assert!(
+        b.contains("cargo:rerun-if-env-changed=AIRLOCK_BUILD_COMMIT"),
+        "rebuilds when it changes"
+    );
+}
+
 // @spec CLI-CMD-006
 #[test]
 fn cmd_006_no_env_configuration() {
