@@ -916,3 +916,276 @@ fn ci_006_release_dry_run() {
         assert!(r.contains(m), "{m}");
     }
 }
+
+// ------------------------------------------------------------------------- Linux packages, Nix
+
+fn nfpm() -> String {
+    read("packaging/nfpm/nfpm.yaml")
+}
+
+// @spec REL-INST-009
+#[test]
+fn inst_009_deb_rpm_contents() {
+    let n = nfpm();
+    has_all(
+        "packaging/nfpm/nfpm.yaml",
+        &n,
+        &[
+            "name: airlock",
+            "dst: /usr/bin/airlock",
+            "dst: /usr/share/doc/airlock/LICENSE",
+            "dst: /usr/share/doc/airlock/NOTICE",
+            "dst: /usr/share/doc/airlock/THIRD_PARTY_LICENSES.html",
+            "dst: /usr/share/bash-completion/completions/airlock",
+            "dst: /usr/share/fish/vendor_completions.d/airlock.fish",
+            // zsh's completion dir differs: Debian's fpath has vendor-completions, Fedora's
+            // site-functions.
+            "dst: /usr/share/zsh/vendor-completions/_airlock",
+            "dst: /usr/share/zsh/site-functions/_airlock",
+        ],
+    );
+    for no in ["depends:", "scripts:", "postinstall", "preinstall"] {
+        assert!(
+            !n.contains(no),
+            "no dependencies or maintainer scripts: {no}"
+        );
+    }
+    let s = read("packaging/build-packages.sh");
+    has_all(
+        "packaging/build-packages.sh",
+        &s,
+        &[
+            "completions bash",
+            "completions zsh",
+            "completions fish",
+            "for packager in deb rpm",
+            "--packager \"$packager\"",
+            "amd64",
+            "arm64",
+            "x86_64",
+            "aarch64",
+        ],
+    );
+    let r = release();
+    has_all(
+        "release.yml",
+        &r,
+        &[
+            "NFPM_VERSION: 2.49.2",
+            "NFPM_SHA256: 494554fc9105c0bcea5c5e8e6cb9b4ac155ff5b22f27501c9e9e8d8803ca1c15",
+            "sha256sum -c",
+            "sh packaging/build-packages.sh",
+        ],
+    );
+}
+
+// @spec REL-INST-010
+#[test]
+fn inst_010_packages_signed_and_attested() {
+    let r = release();
+    let pkgs = r
+        .find("sh packaging/build-packages.sh")
+        .expect("packages built");
+    let sums = r.find("sha256sum * > SHA256SUMS").expect("SHA256SUMS");
+    assert!(pkgs < sums, "packages are listed in SHA256SUMS");
+    // minisign signs every file in out/, the packages included.
+    assert!(r.contains("for f in out/*; do"), "minisign covers out/*");
+    has_all("release.yml", &r, &["out/*.deb", "out/*.rpm"]);
+    let att = r.find("subject-path:").expect("attestation");
+    let line = &r[att..r[att..].find('\n').map_or(r.len(), |i| att + i)];
+    let block = &r[att..(att + 200).min(r.len())];
+    assert!(
+        block.contains("out/*.deb") && block.contains("out/*.rpm"),
+        "attested: {line}"
+    );
+}
+
+// @spec REL-INST-011
+#[test]
+fn inst_011_package_versions() {
+    for (tag, want) in [
+        ("v0.1.0", "0.1.0"),
+        ("v0.1.0-rc.1", "0.1.0~rc.1"),
+        ("v1.2.3-beta.2", "1.2.3~beta.2"),
+    ] {
+        let o = std::process::Command::new("sh")
+            .arg(repo().join("packaging/build-packages.sh"))
+            .args(["--version-only", tag])
+            .output()
+            .unwrap();
+        assert!(o.status.success(), "{tag}: {o:?}");
+        assert_eq!(String::from_utf8_lossy(&o.stdout).trim(), want, "{tag}");
+    }
+    assert!(
+        nfpm().contains("version_schema: none"),
+        "the mapped version is used as is"
+    );
+}
+
+// @spec REL-INST-012
+#[test]
+fn inst_012_flake() {
+    let f = read("flake.nix");
+    has_all(
+        "flake.nix",
+        &f,
+        &[
+            "rust-overlay",
+            "fromRustupToolchainFile ./rust-toolchain.toml",
+            "makeRustPlatform",
+            "buildRustPackage",
+            "lockFile = ./Cargo.lock",
+            "\"-p\" \"airlock\"",
+            "doCheck = false",
+            "AIRLOCK_BUILD_COMMIT",
+            "self.shortRev or self.dirtyShortRev or \"unknown\"",
+            "\"x86_64-linux\"",
+            "\"aarch64-linux\"",
+            "\"aarch64-darwin\"",
+            "packages = ",
+            "apps = ",
+        ],
+    );
+    let lock: serde_json::Value = serde_json::from_str(&read("flake.lock")).expect("flake.lock");
+    for n in ["nixpkgs", "rust-overlay"] {
+        assert!(lock["nodes"][n]["locked"]["rev"].is_string(), "{n} pinned");
+    }
+}
+
+// @spec REL-INST-013
+#[test]
+fn inst_013_aur_pkgbuild() {
+    let p = read("packaging/aur/PKGBUILD");
+    has_all(
+        "packaging/aur/PKGBUILD",
+        &p,
+        &[
+            "pkgname=airlock-bin",
+            "arch=('x86_64' 'aarch64')",
+            "provides=('airlock')",
+            "conflicts=('airlock')",
+            "https://github.com/airlock-sh/airlock/releases/download/v${pkgver}/airlock-x86_64-unknown-linux-musl.tar.gz",
+            "https://github.com/airlock-sh/airlock/releases/download/v${pkgver}/airlock-aarch64-unknown-linux-musl.tar.gz",
+            "sha256sums_x86_64=",
+            "sha256sums_aarch64=",
+            "\"$pkgdir/usr/bin/airlock\"",
+            "/usr/share/licenses/airlock-bin/",
+            "completions bash",
+            "completions zsh",
+            "completions fish",
+        ],
+    );
+    assert!(!p.contains("SKIP"), "every source is checksummed");
+    assert!(read("packaging/aur/README.md").contains("makepkg --printsrcinfo > .SRCINFO"));
+}
+
+// @spec REL-INST-014
+#[test]
+fn inst_014_readme_install_order() {
+    let r = read("README.md");
+    let at = r.find("## Install").expect("install section");
+    let end = r[at..].find("## Extending").map_or(r.len(), |i| at + i);
+    let s = &r[at..end];
+    let mut from = 0;
+    for w in [
+        "brew install airlock-sh/tap/airlock",
+        "releases/latest/download/install.sh | sh",
+        "sudo apt install ./airlock_",
+        "sudo dnf install ./airlock-",
+        "yay -S airlock-bin",
+        "nix run github:airlock-sh/airlock",
+        "cargo install --locked --git https://github.com/airlock-sh/airlock airlock",
+    ] {
+        let i = s[from..]
+            .find(w)
+            .unwrap_or_else(|| panic!("install section: {w:?} missing or out of order"));
+        from += i + w.len();
+    }
+    // (The `rust` preset's row names crates.io as a host; only the install section matters.)
+    assert!(!s.contains("crates.io"), "crates.io is not an install path");
+}
+
+/// A workflow job's text: from `  <job>` to the next top-level job key.
+fn job_text<'a>(w: &'a str, job: &str) -> &'a str {
+    let at = w
+        .find(&format!("\n  {job}\n"))
+        .unwrap_or_else(|| panic!("job {job}"))
+        + 1;
+    let rest = &w[at + 2 + job.len()..];
+    let end = rest
+        .split_inclusive('\n')
+        .scan(0, |off, l| {
+            let o = *off;
+            *off += l.len();
+            Some((o, l))
+        })
+        .find(|(_, l)| l.starts_with("  ") && !l.starts_with("   ") && l.trim_end().ends_with(':'))
+        .map_or(rest.len(), |(o, _)| o);
+    &w[at..at + 2 + job.len() + end]
+}
+
+// @spec REL-CI-007
+#[test]
+fn ci_007_package_smoke() {
+    let r = release();
+    for job in ["smoke-archives:", "smoke:"] {
+        let j = job_text(&r, job);
+        has_all(
+            job,
+            j,
+            &[
+                "package: deb",
+                "package: rpm",
+                "ubuntu-24.04-arm",
+                "sh packaging/smoke-package.sh",
+            ],
+        );
+    }
+    let s = read("packaging/smoke-package.sh");
+    has_all(
+        "packaging/smoke-package.sh",
+        &s,
+        &[
+            "sha256sum -c",
+            "sudo apt-get install -y \"./$f\"",
+            "fedora:latest",
+            "dnf install -y",
+            "/usr/bin/airlock version",
+            "/usr/bin/airlock doctor",
+            "/usr/share/doc/airlock/LICENSE",
+            "run --non-interactive",
+        ],
+    );
+    // The container check stays to version and files: a default container profile may
+    // withhold the kernel features a session needs.
+    let rpm = &s[s.find("rpm)").expect("rpm branch")..];
+    assert!(!rpm[..rpm.find(";;").unwrap()].contains("run --non-interactive"));
+}
+
+// @spec REL-CI-008
+#[test]
+fn ci_008_nix_build() {
+    let c = ci();
+    let j = job_text(&c, "nix:");
+    has_all(
+        "ci.yml nix job",
+        j,
+        &[
+            "ubuntu-24.04",
+            "macos-15",
+            "nix build",
+            "./result/bin/airlock version",
+        ],
+    );
+    let uses = j
+        .lines()
+        .find(|l| l.contains("uses:") && l.contains("nix"))
+        .expect("nix installer action");
+    assert!(
+        uses.split('@')
+            .nth(1)
+            .and_then(|v| v.split_whitespace().next())
+            .is_some_and(|v| v.len() == 40 && v.chars().all(|c| c.is_ascii_hexdigit())),
+        "the installer action is pinned by commit: {uses}"
+    );
+}

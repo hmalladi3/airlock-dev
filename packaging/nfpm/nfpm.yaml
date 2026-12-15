@@ -1,0 +1,43 @@
+# .deb and .rpm packages of the release's static Linux binary (REL-INST-009). Built by
+# packaging/build-packages.sh from a staging dir (relative paths below), with NFPM_ARCH and
+# NFPM_VERSION set; nothing is rebuilt here.
+name: airlock
+arch: ${NFPM_ARCH}
+platform: linux
+version: ${NFPM_VERSION}
+# The script already maps v0.1.0-rc.1 to 0.1.0~rc.1 (REL-INST-011).
+version_schema: none
+release: 1
+section: utils
+priority: optional
+maintainer: hmalladi3 <hmalladi3@users.noreply.github.com>
+vendor: airlock
+homepage: https://github.com/airlock-sh/airlock
+license: Apache-2.0
+description: |-
+  Sandbox for local AI coding agents.
+  airlock run -- <command> confines an agent and everything it starts with OS-level
+  containment, keeps real credentials out of its reach, asks before destructive
+  actions, and records a tamper-evident audit log.
+contents:
+  - src: ./airlock
+    dst: /usr/bin/airlock
+    file_info:
+      mode: 0755
+  - src: ./LICENSE
+    dst: /usr/share/doc/airlock/LICENSE
+  - src: ./NOTICE
+    dst: /usr/share/doc/airlock/NOTICE
+  - src: ./THIRD_PARTY_LICENSES.html
+    dst: /usr/share/doc/airlock/THIRD_PARTY_LICENSES.html
+  - src: ./completions/airlock.bash
+    dst: /usr/share/bash-completion/completions/airlock
+  # Debian's zsh searches vendor-completions; Fedora's searches site-functions.
+  - src: ./completions/_airlock
+    dst: /usr/share/zsh/vendor-completions/_airlock
+    packager: deb
+  - src: ./completions/_airlock
+    dst: /usr/share/zsh/site-functions/_airlock
+    packager: rpm
+  - src: ./completions/airlock.fish
+    dst: /usr/share/fish/vendor_completions.d/airlock.fish

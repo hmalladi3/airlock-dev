@@ -163,6 +163,16 @@ jobs:
         with:
           tool: cargo-about
       - run: cargo about generate about.hbs > THIRD_PARTY_LICENSES.html
+      - name: install nfpm (pinned, checksum-verified)
+        env:
+          NFPM_VERSION: 2.49.2
+          NFPM_SHA256: 494554fc9105c0bcea5c5e8e6cb9b4ac155ff5b22f27501c9e9e8d8803ca1c15
+        run: |
+          f=nfpm_${NFPM_VERSION}_Linux_x86_64.tar.gz
+          curl -fsSLO "https://github.com/goreleaser/nfpm/releases/download/v${NFPM_VERSION}/$f"
+          echo "$NFPM_SHA256  $f" | sha256sum -c -
+          mkdir -p "$RUNNER_TEMP/nfpm" && tar -xzf "$f" -C "$RUNNER_TEMP/nfpm" nfpm
+          echo "$RUNNER_TEMP/nfpm" >> "$GITHUB_PATH"
       - name: archives
         run: |
           mkdir out
@@ -178,6 +188,14 @@ jobs:
           cp dist/bin-universal2-apple-darwin/airlock-universal2-apple-darwin.dSYM.tar.gz out/
           # Served at releases/latest/download/install.sh (REL-INST-008).
           cp install.sh out/
+          # .deb and .rpm from the same binaries (REL-INST-009..011). A dry run has no tag, so
+          # it packages the workspace version.
+          tag=$GITHUB_REF_NAME
+          case $tag in v[0-9]*) ;; *) tag=v$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml | head -n 1) ;; esac
+          sh packaging/build-packages.sh "$tag" \
+            dist/bin-x86_64-unknown-linux-musl/target/x86_64-unknown-linux-musl/release/airlock \
+            dist/bin-aarch64-unknown-linux-musl/target/aarch64-unknown-linux-musl/release/airlock \
+            out
           (cd out && sha256sum * > SHA256SUMS)
       - name: upload the archives
         uses: actions/upload-artifact@v4
@@ -200,7 +218,10 @@ jobs:
         if: github.event_name == 'push'
         uses: actions/attest-build-provenance@v2
         with:
-          subject-path: out/*.tar.gz
+          subject-path: |
+            out/*.tar.gz
+            out/*.deb
+            out/*.rpm
       - name: gh release create
         if: github.event_name == 'push'
         env:
@@ -230,14 +251,34 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        runner: [ubuntu-24.04, ubuntu-22.04, macos-15, macos-26]
+        include:
+          - { runner: ubuntu-24.04, install: true }
+          - { runner: ubuntu-22.04, install: true }
+          - { runner: macos-15, install: true }
+          - { runner: macos-26, install: true }
+          # The published .deb and .rpm (REL-CI-007).
+          - { runner: ubuntu-24.04, package: deb }
+          - { runner: ubuntu-24.04-arm, package: deb }
+          - { runner: ubuntu-24.04, package: rpm }
+          - { runner: ubuntu-24.04-arm, package: rpm }
     runs-on: ${{ matrix.runner }}
     steps:
       - uses: actions/checkout@v4
-      - run: sh install.sh --version "$GITHUB_REF_NAME"
-      - run: ~/.local/bin/airlock version
-      - run: ~/.local/bin/airlock doctor
-      - run: cd "$(mktemp -d)" && ~/.local/bin/airlock run --non-interactive -- /bin/sh -c 'echo inside airlock'
+      - if: matrix.install
+        run: sh install.sh --version "$GITHUB_REF_NAME"
+      - if: matrix.install
+        run: ~/.local/bin/airlock version
+      - if: matrix.install
+        run: ~/.local/bin/airlock doctor
+      - if: matrix.install
+        run: cd "$(mktemp -d)" && ~/.local/bin/airlock run --non-interactive -- /bin/sh -c 'echo inside airlock'
+      - name: install the published ${{ matrix.package }}
+        if: matrix.package
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release download "$GITHUB_REF_NAME" -D pkgs -p '*.deb' -p '*.rpm' -p SHA256SUMS
+          sh packaging/smoke-package.sh pkgs ${{ matrix.package }}
 
   # Dry run: unpack the archives the run just built and smoke-test them on each OS.
   smoke-archives:
@@ -253,13 +294,24 @@ jobs:
           - { runner: macos-26, archive: airlock-universal2-apple-darwin.tar.gz }
           - { runner: macos-15, archive: airlock-universal2-apple-darwin.tar.gz }
           - { runner: macos-15-intel, archive: airlock-universal2-apple-darwin.tar.gz }
+          # The .deb and .rpm (REL-CI-007).
+          - { runner: ubuntu-24.04, package: deb }
+          - { runner: ubuntu-24.04-arm, package: deb }
+          - { runner: ubuntu-24.04, package: rpm }
+          - { runner: ubuntu-24.04-arm, package: rpm }
     runs-on: ${{ matrix.runner }}
     steps:
+      # Check out before downloading: checkout cleans the workspace.
+      - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
         with:
           name: dist
           path: dist
+      - name: install the ${{ matrix.package }}
+        if: matrix.package
+        run: sh packaging/smoke-package.sh dist ${{ matrix.package }}
       - name: checksum, unpack, run
+        if: matrix.archive
         run: |
           cd dist
           grep " ${{ matrix.archive }}$" SHA256SUMS | (command -v sha256sum >/dev/null && sha256sum -c - || shasum -a 256 -c -)

@@ -171,17 +171,25 @@ against processes outside the session. See [SECURITY.md](SECURITY.md).
 
 ## Install
 
-Homebrew (macOS and Linux):
+Every method installs the same single binary. Pick the one that fits your machine:
 
 ```sh
+# Homebrew (macOS and Linux)
 brew install airlock-sh/tap/airlock
-```
 
-Or the install script, which verifies the release signature before installing to `~/.local/bin`
-(no sudo):
-
-```sh
+# Install script: any Linux distro or macOS, verifies the release signature, installs to
+# ~/.local/bin without sudo
 curl -fsSL https://github.com/airlock-sh/airlock/releases/latest/download/install.sh | sh
+
+# Debian / Ubuntu, Fedora / RHEL / openSUSE: download the package from the latest release
+sudo apt install ./airlock_<version>-1_amd64.deb        # or _arm64.deb
+sudo dnf install ./airlock-<version>-1.x86_64.rpm       # or .aarch64.rpm
+
+# Arch, EndeavourOS, Manjaro (AUR)
+yay -S airlock-bin
+
+# Nix / NixOS
+nix run github:airlock-sh/airlock                # or: nix profile install github:airlock-sh/airlock
 ```
 
 Releases are signed with minisign. The public key is:
@@ -190,7 +198,8 @@ Releases are signed with minisign. The public key is:
 RWRm7hZ0Cng7gTMK+eMSLj7Tzv0oV6Ss6ChEp7VWEFqLrG1UzC7NkC//
 ```
 
-Verify by hand with `minisign -Vm SHA256SUMS -P RWRm7hZ0Cng7gTMK+eMSLj7Tzv0oV6Ss6ChEp7VWEFqLrG1UzC7NkC//`. macOS binaries are also signed with a
+Verify by hand with `minisign -Vm SHA256SUMS -P RWRm7hZ0Cng7gTMK+eMSLj7Tzv0oV6Ss6ChEp7VWEFqLrG1UzC7NkC//`;
+`SHA256SUMS` covers every archive and package. macOS binaries are also signed with a
 Developer ID and notarized. macOS needs 13 or newer; CI tests 15 and 26, since GitHub no longer
 offers older runners. Linux needs kernel 5.13 or newer (Landlock); CI tests 5.13 through the latest
 stable. `airlock doctor` reports what your system supports.
@@ -201,8 +210,9 @@ stable. `airlock doctor` reports what your system supports.
 cargo install --locked --git https://github.com/airlock-sh/airlock airlock
 ```
 
-Needs the Rust toolchain pinned in `rust-toolchain.toml` (macOS also needs the Xcode Command Line
-Tools). Source builds are unsigned; the release binaries above are the signed ones.
+Needs Rust 1.99 or newer, the version pinned in `rust-toolchain.toml` (macOS also needs the Xcode
+Command Line Tools). Source builds, including the Nix flake's, are unsigned; the release binaries
+and packages are the signed ones.
 
 ## Extending
 
