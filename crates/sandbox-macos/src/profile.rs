@@ -74,6 +74,35 @@ pub const DYLD_CACHE_CANDIDATES: &[&str] = &[
 
 const XCODE: &str = "/Applications/Xcode.app";
 
+/// Where `xcode-select -s` records the selected developer dir.
+const XCODE_SELECT_LINK: &str = "/private/var/db/xcode_select_link";
+
+/// The Xcode bundles of the selected developer dir: for the target of `select_link` and for
+/// `developer_dir` (the inherited `DEVELOPER_DIR`), the nearest ancestor of the canonical path
+/// named `*.app` that contains `Contents/Developer`. Anything else adds nothing, so
+/// `DEVELOPER_DIR` can't widen the profile beyond an Xcode bundle.
+// @spec MAC-FS-007
+pub fn xcode_bundles(select_link: &Path, developer_dir: Option<&Path>) -> Vec<PathBuf> {
+    let bundle_of = |p: &Path| -> Option<PathBuf> {
+        let c = std::fs::canonicalize(p).ok()?;
+        c.ancestors()
+            .find(|a| {
+                a.extension().is_some_and(|e| e == "app") && a.join("Contents/Developer").is_dir()
+            })
+            .map(Path::to_path_buf)
+    };
+    let mut out: Vec<PathBuf> = vec![];
+    for b in std::iter::once(select_link)
+        .chain(developer_dir)
+        .filter_map(bundle_of)
+    {
+        if !out.contains(&b) {
+            out.push(b);
+        }
+    }
+    out
+}
+
 /// Base read grants that are directory trees (MAC-FS-003).
 const BASE_READ_TREES: &[&str] = &[
     "/usr",
@@ -115,7 +144,8 @@ const MDNS: &str = "/private/var/run/mDNSResponder";
 pub struct Host {
     /// `/opt/homebrew` on Apple Silicon, `/usr/local` on Intel.
     pub homebrew: PathBuf,
-    pub xcode_present: bool,
+    /// Xcode bundles granted as read and exec trees (MAC-FS-003, MAC-FS-007).
+    pub xcode_bundles: Vec<PathBuf>,
     /// The dyld shared-cache directories present on this OS.
     pub dyld_cache_dirs: Vec<PathBuf>,
     /// The canonical Darwin per-user temp dir (`confstr(_CS_DARWIN_USER_TEMP_DIR)`), for
@@ -124,7 +154,7 @@ pub struct Host {
 }
 
 impl Host {
-    fn detect_without_temp() -> Host {
+    fn detect_without_temp(developer_dir: Option<&Path>) -> Host {
         let homebrew = if cfg!(target_arch = "aarch64") {
             "/opt/homebrew"
         } else {
@@ -137,16 +167,28 @@ impl Host {
             .collect();
         Host {
             homebrew: homebrew.into(),
-            xcode_present: Path::new(XCODE).is_dir(),
+            xcode_bundles: {
+                let mut b: Vec<PathBuf> = Some(PathBuf::from(XCODE))
+                    .filter(|x| x.is_dir())
+                    .into_iter()
+                    .collect();
+                for x in xcode_bundles(Path::new(XCODE_SELECT_LINK), developer_dir) {
+                    if !b.contains(&x) {
+                        b.push(x);
+                    }
+                }
+                b
+            },
             dyld_cache_dirs,
             user_temp: None,
         }
     }
-    /// Detect the current host, resolving the Darwin user temp dir afresh.
+    /// Detect the current host, resolving the Darwin user temp dir afresh. No inherited
+    /// `DEVELOPER_DIR`: only `xcode-select`'s choice.
     pub fn detect() -> Host {
         Host {
             user_temp: darwin_user_temp(),
-            ..Host::detect_without_temp()
+            ..Host::detect_without_temp(None)
         }
     }
 }
@@ -156,7 +198,8 @@ impl Host {
     /// when the cached value still holds, since the first `confstr` in a process costs
     /// 0.6–1.1 ms (MAC-BASE-016).
     // @spec MAC-BASE-016
-    pub fn detect_cached(state_dir: &Path) -> Host {
+    /// `developer_dir` is the inherited `DEVELOPER_DIR` (MAC-FS-007).
+    pub fn detect_cached(state_dir: &Path, developer_dir: Option<&Path>) -> Host {
         let cache = state_dir.join("darwin-user-temp");
         let cached = std::fs::read(&cache)
             .ok()
@@ -169,7 +212,7 @@ impl Host {
         });
         Host {
             user_temp,
-            ..Host::detect_without_temp()
+            ..Host::detect_without_temp(developer_dir)
         }
     }
 }
@@ -349,9 +392,7 @@ pub fn generate(spec: &SandboxSpec, slot: &SlotValues, host: &Host) -> Profile {
     line("; Base filesystem".into());
     let mut trees: Vec<PathBuf> = BASE_READ_TREES.iter().map(PathBuf::from).collect();
     trees.push(host.homebrew.clone());
-    if host.xcode_present {
-        trees.push(XCODE.into());
-    }
+    trees.extend(host.xcode_bundles.iter().cloned());
     trees.extend(host.dyld_cache_dirs.iter().cloned());
     let mut base = format!(
         "(allow file-read* process-exec*{}",

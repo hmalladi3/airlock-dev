@@ -106,6 +106,7 @@ A CI suite (`compat/`) runs real tools inside `airlock run` against live public 
 |---|---|
 | git | clone/fetch/push over HTTPS with `GITHUB_TOKEN` bound; SSH remote rewritten to HTTPS; `push -u`, `remote add` (guard leaves them alone); force-push and delete prompt; hook planted by the agent is quarantined |
 | Rust | `cargo build`/`fetch` with a registry, `cargo install` fails by design |
+| C toolchain | `cc` compiles and links a C file with the selected developer tools: on macOS through `xcrun`, whether that is full Xcode under any bundle name (CI images use `Xcode_<version>.app`) or the Command Line Tools |
 | Node | `npm ci`, `pnpm install`, `yarn` (Berry), `npx`, Node `fetch` with `NODE_USE_ENV_PROXY`, axios through the proxy |
 | Python | `pip install`, `uv sync`, `pytest` with `multiprocessing` (documents the `/dev/shm` / POSIX shm limitation), `requests`, `httpx` |
 | Go | `go mod download`, `go build`; `gh` on intercepted hosts with and without `trust install` (macOS) |

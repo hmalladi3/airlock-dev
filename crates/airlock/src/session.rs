@@ -1227,7 +1227,10 @@ pub fn run(args: RunArgs, env: SessionEnv) -> i32 {
         let profile = sandbox_macos::profile::generate(
             &spec,
             &slot,
-            &sandbox_macos::profile::Host::detect_cached(&loc.state_dir),
+            &sandbox_macos::profile::Host::detect_cached(
+                &loc.state_dir,
+                snapshot.get("DEVELOPER_DIR").map(Path::new),
+            ),
         );
         match sandbox_macos::cache::prepare(
             backend,

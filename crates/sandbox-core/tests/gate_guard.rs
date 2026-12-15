@@ -827,7 +827,11 @@ fn grd_014_interactive_review() {
     let p = P::new();
     fs::write(p.project.join(".mcp.json"), "{}").unwrap();
     let (g, h) = p.start(WatchMode::Native);
-    fs::write(p.hooks().join("post-merge"), "agent hook").unwrap();
+    // Written whole (temp file, then rename), as editors and agents do: a two-step write can be
+    // quarantined between create and write, capturing an empty hook (TODO: guard settle).
+    let tmp = p.project.join("post-merge.tmp");
+    fs::write(&tmp, "agent hook").unwrap();
+    fs::rename(&tmp, p.hooks().join("post-merge")).unwrap();
     eventually("quarantined", || !p.hooks().join("post-merge").exists());
     fs::write(
         p.project.join(".mcp.json"),

@@ -8,7 +8,7 @@ use sandbox_macos::profile::*;
 fn host() -> Host {
     Host {
         homebrew: "/opt/homebrew".into(),
-        xcode_present: true,
+        xcode_bundles: vec!["/Applications/Xcode.app".into()],
         dyld_cache_dirs: vec!["/System/Volumes/Preboot/Cryptexes/OS/System/Library/dyld".into()],
         user_temp: Some("/private/var/folders/ab/cdef/T".into()),
     }
@@ -464,12 +464,74 @@ fn fs_003_base_read_grants() {
     // Intel hosts, no Xcode.
     let h = Host {
         homebrew: "/usr/local".into(),
-        xcode_present: false,
+        xcode_bundles: vec![],
         dyld_cache_dirs: vec![],
         user_temp: None,
     };
     let t = generate(&SandboxSpec::default(), &slot(), &h).text;
     assert!(t.contains("(subpath \"/usr/local\")") && !t.contains("Xcode.app"));
+}
+
+// The selected Xcode, whatever its bundle is named, and nothing that isn't an Xcode bundle.
+// @spec MAC-FS-007
+#[test]
+fn fs_007_selected_xcode_bundle() {
+    let d = tempfile::tempdir().unwrap();
+    let root = std::fs::canonicalize(d.path()).unwrap();
+    let xcode = |name: &str| {
+        let b = root.join(name);
+        std::fs::create_dir_all(b.join("Contents/Developer/usr/bin")).unwrap();
+        b
+    };
+    let ci = xcode("Xcode_16.4.app");
+    let beta = xcode("Xcode-beta.app");
+    let link = root.join("xcode_select_link");
+    std::os::unix::fs::symlink(ci.join("Contents/Developer"), &link).unwrap();
+
+    assert_eq!(
+        xcode_bundles(&link, None),
+        vec![ci.clone()],
+        "xcode-select's choice"
+    );
+    assert_eq!(
+        xcode_bundles(&link, Some(&beta.join("Contents/Developer"))),
+        vec![ci.clone(), beta.clone()],
+        "and DEVELOPER_DIR's"
+    );
+    assert_eq!(
+        xcode_bundles(&link, Some(&ci.join("Contents/Developer/usr/bin"))),
+        vec![ci.clone()],
+        "deduplicated, from deeper inside the bundle"
+    );
+
+    // Nothing that isn't an Xcode bundle.
+    let clt = root.join("CommandLineTools");
+    std::fs::create_dir_all(clt.join("usr/bin")).unwrap();
+    let fake = root.join("Fake.app");
+    std::fs::create_dir_all(fake.join("Contents/MacOS")).unwrap();
+    let missing = root.join("missing");
+    for dev in [&clt, &root, &fake, &missing] {
+        assert_eq!(
+            xcode_bundles(&missing, Some(dev)),
+            Vec::<PathBuf>::new(),
+            "{dev:?}"
+        );
+    }
+
+    // The bundle is a read and exec tree in the profile.
+    let h = Host {
+        xcode_bundles: vec![ci.clone()],
+        ..host()
+    };
+    let t = generate(&SandboxSpec::default(), &slot(), &h).text;
+    let base = t
+        .lines()
+        .find(|l| l.starts_with("(allow file-read* process-exec*"))
+        .unwrap();
+    assert!(
+        base.contains(&format!("(subpath {:?})", ci.to_str().unwrap())),
+        "{base}"
+    );
 }
 
 // @spec MAC-FS-004
@@ -705,18 +767,24 @@ fn base_016_user_temp_cached_and_revalidated() {
     let state = d.path();
     let fresh = Host::detect().user_temp.expect("a Darwin user temp dir");
     let cache = state.join("darwin-user-temp");
-    assert_eq!(Host::detect_cached(state).user_temp, Some(fresh.clone()));
+    assert_eq!(
+        Host::detect_cached(state, None).user_temp,
+        Some(fresh.clone())
+    );
     assert_eq!(
         std::fs::read(&cache).unwrap(),
         fresh.as_os_str().as_encoded_bytes(),
         "written on first use"
     );
-    assert_eq!(Host::detect_cached(state).user_temp, Some(fresh.clone()));
+    assert_eq!(
+        Host::detect_cached(state, None).user_temp,
+        Some(fresh.clone())
+    );
     // A cached value outside /private/var/folders, or not a directory, is not trusted.
     for bad in ["/etc", "/private/var/folders/no-such-dir/T"] {
         std::fs::write(&cache, bad).unwrap();
         assert_eq!(
-            Host::detect_cached(state).user_temp,
+            Host::detect_cached(state, None).user_temp,
             Some(fresh.clone()),
             "{bad}"
         );

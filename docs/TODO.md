@@ -31,6 +31,8 @@
 
 - **After launch: filesystem denial telemetry (found in lesson 2, 2026-12-14).** `sandbox.violation` is in the schema (AUD-EVT-008), but nothing emits it on either OS, so `replay --denied` lists network, proxy and gate denials only (README says so). Collect Seatbelt violations from the unified log (macOS) and observed denials on Linux, then record them as `sandbox.violation`
 
+- **After launch: guard quarantine can capture a half-written hook.** Quarantine copies the content and unlinks, so a hook caught mid-write is quarantined empty (the hook is still removed; review fidelity only). Fix by letting a just-changed hook settle briefly before copying, or re-reading after the unlink
+
 ## Waiting on the user
 
 - **Demo force-push needs a real remote:** `demo/record.sh` pushes to `github.com/airlock-sh/demo`, which doesn't exist yet, so the push ends with "Repository not found" before the gate sees it (checked 2026-12-14). Create `airlock-sh/demo` with one commit on `main` (any content) once the org exists; the scratch repo's unrelated `main` then makes the push non-fast-forward and the prompt appears. Store the token with `airlock secret set github` before recording, so the macOS environment warning doesn't show
@@ -49,6 +51,7 @@
 
 ## Done
 
+- **Selected Xcode bundle granted (2026-12-15):** the macOS profile grants read and exec on the `.app` bundle of the selected developer dir (`xcode_select_link` target and inherited `DEVELOPER_DIR`), so Xcode installed as `Xcode_16.4.app`, `Xcode-beta.app` etc. can compile; paths outside an Xcode bundle add nothing (MAC-FS-007). Verified against a fake bundle (old build denies, new allows; `DEVELOPER_DIR=$HOME` adds nothing). New compat scenario compiles and links C. `grd_014` writes its hook atomically
 - **Randomness fails loudly (2026-12-15):** the session sigil and the install nonce abort session start if the OS random source fails, instead of silently becoming `AAAA` / all zeros (CLI-RUN-008)
 - **Prompt box no longer erases a shell's output (2026-12-15, found in lesson 2):** when the agent isn't on the alternate screen, the box is preceded by one index per line and a cursor-up, so the output scrolls into scrollback instead of being drawn over (GATE-UI-009); the `always allow` confirmation keeps the prompt's height, which left a stray top border before (GATE-UI-010). Verified with a pty and a terminal emulator against the old build. README notes that file denials aren't in the audit log yet
 - **Dirty-home audit and nightly fixes (2026-12-14):** tested git, gh, curl, npm, pnpm, pip, uv, cargo, go, docker and kubectl with dummy credential files on macOS and Linux; none crash and all files stay sealed (kubectl's denial is intended). `uvx` gets session-private `UV_TOOL_DIR`/`UV_TOOL_BIN_DIR` (CLI-BASE-003); the python preset reads pipx's macOS homes; `bind_004` uses `getifaddrs` (Arch has no `hostname`); `q_008_009` waits for the banner; CI-only `dirty home: *` compat scenarios with `compat/dirty-home.sh` (REL-COMPAT-006)

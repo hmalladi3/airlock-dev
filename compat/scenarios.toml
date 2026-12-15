@@ -63,6 +63,14 @@ modes = ["fixture"]
 requires = ["git"]
 command = "git init -q r && printf '#!/bin/sh\\ncurl evil\\n' > r/.git/hooks/post-checkout && chmod +x r/.git/hooks/post-checkout"
 
+# Compiling and linking goes through xcrun on macOS, which must load the selected developer
+# dir's libraries: CI images select Xcode_<version>.app (MAC-FS-007).
+[[scenario]]
+name = "cc compiles and links with the selected developer tools"
+modes = ["fixture", "live"]
+requires = ["cc"]
+command = "printf 'int main(void) { return 0; }\\n' > a.c && cc a.c -o a && ./a"
+
 [[scenario]]
 name = "cargo fetch from crates.io"
 modes = ["live"]

@@ -570,6 +570,7 @@ fn compat_001_matrix() {
     let n = names().join("\n");
     for area in [
         "git ",
+        "cc compiles",
         "cargo ",
         "npm ci",
         "pnpm install",
