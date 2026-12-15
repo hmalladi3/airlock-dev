@@ -212,6 +212,20 @@ fn sign_001_macos() {
             "spctl --assess",
         ],
     );
+    // An individual enrollment's certificate carries the maintainer's name: find it, don't
+    // name it, and check the Team ID.
+    assert!(
+        !r.contains("Developer ID Application: airlock-sh"),
+        "no hard-coded identity"
+    );
+    has_all(
+        "release.yml",
+        &r,
+        &[
+            "security find-identity -v -p codesigning",
+            "TeamIdentifier=$APPLE_TEAM_ID",
+        ],
+    );
     let codesign = r.find("codesign --sign").expect("signs");
     let publish = r.find("gh release create").expect("publishes");
     assert!(codesign < publish, "signing precedes publishing");

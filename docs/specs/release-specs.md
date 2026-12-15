@@ -22,7 +22,7 @@ Terms used throughout:
 
 ## Signing and Provenance
 
-- [x] **REL-SIGN-001**: Every macOS binary in a public tagged release shall be codesigned with the `airlock-sh` Developer ID Application certificate with the hardened runtime, notarized with `notarytool`, and stapled. The release workflow shall fail rather than publish an unsigned or unnotarized macOS binary.
+- [x] **REL-SIGN-001**: Every macOS binary in a public tagged release shall be codesigned with the project's Developer ID Application certificate, whose Team ID matches `APPLE_TEAM_ID`, with the hardened runtime, notarized with `notarytool`, and stapled. The release workflow shall fail rather than publish an unsigned or unnotarized macOS binary.
 - [x] **REL-SIGN-002**: Every release shall publish `SHA256SUMS` and a minisign signature for it and for each archive, made with the project release key.
 - [x] **REL-SIGN-003**: Every release archive shall carry a GitHub artifact attestation of build provenance.
 - [x] **REL-SIGN-004**: The release workflow shall run only for `v*` tags on protected `main`, in an environment requiring manual approval.

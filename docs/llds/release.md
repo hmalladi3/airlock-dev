@@ -44,7 +44,7 @@ Guiding principles:
 
 | Artifact | Mechanism |
 |---|---|
-| macOS binary | **Required for every release:** codesigned (`codesign`) with the `airlock-sh` organization's **Developer ID Application** certificate, hardened runtime, then notarized (`notarytool`) and stapled. A release can't be published unsigned. The Keychain access list for `airlock secret set` items trusts the binary's designated requirement (team id + identifier), so upgrades don't cause Keychain dialogs. |
+| macOS binary | **Required for every release:** codesigned (`codesign`) with the project's **Developer ID Application** certificate (the maintainer's individual Apple Developer enrollment, so the certificate carries the maintainer's name; the workflow finds it in the imported keychain rather than by name, and checks its Team ID against `APPLE_TEAM_ID`), hardened runtime, then notarized (`notarytool`) and stapled. A release can't be published unsigned. The Keychain access list for `airlock secret set` items trusts the binary's designated requirement (team id + identifier), so upgrades don't cause Keychain dialogs. |
 | All archives | **minisign** signature (`.minisig`) by the project release key, plus `SHA256SUMS` and `SHA256SUMS.minisig`. The release public key is published in the README, `SECURITY.md` and the installer. |
 | Build provenance | GitHub artifact attestations (SLSA build provenance) for every archive, verifiable with `gh attestation verify`. |
 
