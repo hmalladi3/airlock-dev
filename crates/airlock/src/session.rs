@@ -1465,6 +1465,13 @@ pub fn run(args: RunArgs, env: SessionEnv) -> i32 {
     {
         contributions.push((EnvSource::Cli, k.clone(), v.clone()));
     }
+    if claude.is_some() {
+        contributions.extend(
+            seed::claude_env(&tmp_dir)
+                .into_iter()
+                .map(|(k, v)| (EnvSource::Cli, k, v)),
+        );
+    }
     let inherited: Vec<(OsString, OsString)> = snapshot
         .0
         .iter()

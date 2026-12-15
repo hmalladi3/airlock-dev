@@ -159,6 +159,24 @@ pub fn uv_tool_dirs(tmp: &Path) -> Vec<(String, String)> {
         .collect()
 }
 
+/// What the `claude-code` preset sets in the agent's environment, overriding inherited
+/// values: Claude Code's temp dir (it ignores `TMPDIR` for `/tmp/claude-<uid>`, which isn't
+/// writable and is shared with unsandboxed sessions) and its switch for telemetry, error
+/// reporting and update checks.
+// @spec CLI-PRE-008
+pub fn claude_env(tmp: &Path) -> Vec<(String, String)> {
+    vec![
+        (
+            "CLAUDE_CODE_TMPDIR".into(),
+            tmp.to_string_lossy().into_owned(),
+        ),
+        (
+            "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC".into(),
+            "1".into(),
+        ),
+    ]
+}
+
 fn rel_components(path: &str) -> Result<Vec<String>, String> {
     let rest = path
         .strip_prefix("~/")

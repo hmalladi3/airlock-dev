@@ -200,9 +200,19 @@ expect = "deny"
 command = "curl -fsS -o /dev/null https://example.org/"
 
 [[scenario]]
+name = "agent claude starts"
+modes = ["live"]
+requires = ["claude"]
+policy = 'extends = ["claude-code"]'
+# Passes on a reply or on "Not logged in" (CI has no login); fails on a crash at start, such as
+# EPERM on /tmp/claude-<uid> (CLI-PRE-008).
+command = 'out=$(claude -p "reply with ok" --max-turns 1 2>&1 < /dev/null); echo "$out"; case "$out" in *"Not logged in"*|*ok*) exit 0;; esac; exit 1'
+
+[[scenario]]
 name = "agent claude starts and completes one turn"
 modes = ["live"]
 requires = ["claude"]
+probe = 'test -n "$ANTHROPIC_API_KEY$CLAUDE_CODE_OAUTH_TOKEN"'
 policy = 'extends = ["claude-code"]'
 command = "claude -p 'reply with ok' --max-turns 1"
 
@@ -297,6 +307,7 @@ command = "git ls-remote \"https://github.com/${GITHUB_REPOSITORY:-airlock-sh/ai
 name = "gate:claude-custom-key"
 modes = ["live"]
 requires = ["claude"]
+probe = 'test -n "$ANTHROPIC_API_KEY$CLAUDE_CODE_OAUTH_TOKEN"'
 affects = "docs/llds/credential-broker.md"
 status = "pending"
 command = "claude -p 'reply with ok' --max-turns 1"

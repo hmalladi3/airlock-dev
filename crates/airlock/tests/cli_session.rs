@@ -244,6 +244,28 @@ fn base_003_uv_tool_dirs_in_session() -> Result<(), Failed> {
     )
 }
 
+// The claude-code preset points Claude Code's temp dir at the session's, overriding the
+// developer's value, and turns off its background traffic.
+// @spec CLI-PRE-008
+fn pre_008_claude_env_in_session() -> Result<(), Failed> {
+    let w = world();
+    let r = session(
+        &w,
+        &[
+            ("CLAUDE_CODE_TMPDIR", "/tmp"),
+            ("CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC", "0"),
+        ],
+        &["--non-interactive", "--preset", "claude-code"],
+        "env CLAUDE_CODE_TMPDIR ; env TMPDIR ; env CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC",
+    );
+    check(r.code == 0, r.stderr.clone())?;
+    let l = probe_lines(&w);
+    check(
+        l.len() == 3 && l[0] == l[1] && l[0] != "ok /tmp" && l[2] == "ok 1",
+        format!("{l:?}"),
+    )
+}
+
 // @spec CLI-RUN-006
 fn run_006_start_and_end() -> Result<(), Failed> {
     let w = world();
@@ -462,6 +484,10 @@ fn main() {
         t(
             "base_003_uv_tool_dirs_in_session",
             base_003_uv_tool_dirs_in_session,
+        ),
+        t(
+            "pre_008_claude_env_in_session",
+            pre_008_claude_env_in_session,
         ),
         t("run_004_006_abort", run_004_006_abort),
         t(

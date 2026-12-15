@@ -1045,6 +1045,25 @@ fn pre_003_seeds() {
     assert_eq!(seed::seeds_for("nope", p, &e), seed::Seeds::default());
 }
 
+// @spec CLI-PRE-008
+#[test]
+fn pre_008_claude_tmpdir_and_traffic() {
+    let tmp = Path::new("/state/slots/0/tmp");
+    assert_eq!(
+        seed::claude_env(tmp),
+        vec![
+            (
+                "CLAUDE_CODE_TMPDIR".to_string(),
+                "/state/slots/0/tmp".to_string()
+            ),
+            (
+                "CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC".to_string(),
+                "1".to_string()
+            ),
+        ]
+    );
+}
+
 // @spec CLI-PRE-005
 #[test]
 fn pre_005_claude_config_dir() {

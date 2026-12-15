@@ -111,7 +111,7 @@ A CI suite (`compat/`) runs real tools inside `airlock run` against live public 
 | Python | `pip install`, `uv sync`, `pytest` with `multiprocessing` (documents the `/dev/shm` / POSIX shm limitation), `requests`, `httpx` |
 | Go | `go mod download`, `go build`; `gh` on intercepted hosts with and without `trust install` (macOS) |
 | curl | Apple `/usr/bin/curl` and Homebrew curl, intercepted and tunneled |
-| Agents | `claude`, `codex`, `cursor-agent` start, authenticate (API key and subscription token), complete one tool-using turn against a fixture repo; `openclaw` starts |
+| Agents | `claude`, `codex`, `cursor-agent` start, authenticate (API key and subscription token), complete one tool-using turn against a fixture repo; `openclaw` starts. The nightly installs Claude Code with its native installer (`~/.local/bin/claude`, as most developers have it), and `agent claude starts` runs on every live runner: it passes on a reply or on `Not logged in` and fails on anything else, such as a crash at start. Scenarios that need a model reply skip unless an Anthropic API key or OAuth token is present |
 | MCP servers and custom agents | A Python and a Node agent answer JSON-RPC sent through `airlock run`'s stdin, on its stdout (fixture); MCP servers launched with `npx` and `uvx` answer `initialize` the same way (live). The runner pipes `stdin` to airlock and checks `stdout_has`, with a 300 s timeout per scenario |
 | Long-lived children | `tsserver`, `rust-analyzer`, `vite` dev server: inherit proxy and trust env, are terminated at exit, leave no listening ports |
 | pty programs | `pexpect`, `node-pty` spawning a shell: denied by default, passing with the user-layer `[terminal] new_ptys` switch |

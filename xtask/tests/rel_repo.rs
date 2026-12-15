@@ -610,8 +610,38 @@ fn compat_001_matrix() {
     has_all(
         "nightly.yml",
         &nightly(),
-        &["cargo xtask compat --mode live"],
+        &[
+            "cargo xtask compat --mode live",
+            "https://claude.ai/install.sh",
+        ],
     );
+    // Claude Code must at least start under airlock on every live runner; turns that need a
+    // model reply skip without a key.
+    let all = scenarios();
+    let list = all["scenario"].as_array().unwrap();
+    let starts = list
+        .iter()
+        .find(|s| s["name"].as_str() == Some("agent claude starts"))
+        .expect("agent claude starts");
+    assert!(starts.get("probe").is_none(), "runs without a key");
+    assert!(
+        starts["command"]
+            .as_str()
+            .unwrap()
+            .contains("Not logged in")
+    );
+    for s in list.iter().filter(|s| {
+        s["command"]
+            .as_str()
+            .is_some_and(|c| c.starts_with("claude -p"))
+    }) {
+        assert!(
+            s["probe"]
+                .as_str()
+                .is_some_and(|p| p.contains("ANTHROPIC_API_KEY")),
+            "{s}"
+        );
+    }
 }
 
 // @spec REL-COMPAT-005

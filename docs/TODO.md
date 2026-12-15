@@ -6,7 +6,7 @@
 
 ## Up next
 
-- **Before launch: rerun the nightly** after the Intel scenario fixes (uvx with the rust preset, `curl --netrc-optional`); nightly 49447830175 had 11/12 jobs green, and `gh api` TLS on Intel stays an open item
+- **Before launch: nightly 49456901821 on a4bb552 (2026-12-15):** all green except `macos-15-intel`'s two `gh api` scenarios (the open TLS item below); CI green; `cc` compiles under the runners' `Xcode_16.4.app` on all three Macs
 - **Open: `gh api` TLS on macOS without `trust install`:** fails on macos-15-intel and on a local arm64 Mac (gh 2.92.0, `x509: certificate signed by unknown authority`), passes on the macos-15/26 arm64 runners. Find what differs; the README's `trust install` step covers users meanwhile
 - **After launch: state dir under a symlink (found 2026-12-14):** with `XDG_STATE_HOME` spelled through a symlink (macOS `/var/folders/...`), the Seatbelt profile's state-dir deny and slot temp-dir grant use the unresolved path, which Seatbelt never matches, so the session's `TMPDIR` is unwritable. Not a leak: `/var/folders` is denied by default and a state dir under writable `/tmp` is refused (POL-LOC-004). Canonicalizing only the slots dir trips POL-MERGE-004 against the unresolved deny, so the fix belongs in `Locations::resolve` (policy-model segment). The compat harness uses a resolved temp root meanwhile
 - **Post-launch: automate the AUR update** in the release workflow (an AUR SSH key as a `release` secret, bump `pkgver`/`sha256sums` from `SHA256SUMS`, regenerate `.SRCINFO`, push to `aur@aur.archlinux.org:airlock-bin.git`); auto-merge the Homebrew tap PR
@@ -51,6 +51,7 @@
 
 ## Done
 
+- **Claude Code starts under airlock (2026-12-15, found in lesson 3):** Claude Code 2.1.347 exited at start with `EPERM ... open '/tmp/claude-501'`. The `claude-code` preset now sets `CLAUDE_CODE_TMPDIR={tmp}` and `CLAUDE_CODE_DISABLE_NONESSENTIAL_TRAFFIC=1` (no per-session telemetry prompt) (CLI-PRE-008). The nightly installs Claude Code natively; `agent claude starts` fails on a crash at start (verified against the old build) and passes on `Not logged in`; scenarios needing a model reply skip without a key
 - **Selected Xcode bundle granted (2026-12-15):** the macOS profile grants read and exec on the `.app` bundle of the selected developer dir (`xcode_select_link` target and inherited `DEVELOPER_DIR`), so Xcode installed as `Xcode_16.4.app`, `Xcode-beta.app` etc. can compile; paths outside an Xcode bundle add nothing (MAC-FS-007). Verified against a fake bundle (old build denies, new allows; `DEVELOPER_DIR=$HOME` adds nothing). New compat scenario compiles and links C. `grd_014` writes its hook atomically
 - **Randomness fails loudly (2026-12-15):** the session sigil and the install nonce abort session start if the OS random source fails, instead of silently becoming `AAAA` / all zeros (CLI-RUN-008)
 - **Prompt box no longer erases a shell's output (2026-12-15, found in lesson 2):** when the agent isn't on the alternate screen, the box is preceded by one index per line and a cursor-up, so the output scrolls into scrollback instead of being drawn over (GATE-UI-009); the `always allow` confirmation keeps the prompt's height, which left a stray top border before (GATE-UI-010). Verified with a pty and a terminal emulator against the old build. README notes that file denials aren't in the audit log yet
