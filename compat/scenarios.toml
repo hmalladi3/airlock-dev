@@ -38,7 +38,20 @@ name = "git push --force prompts and is denied"
 modes = ["fixture"]
 requires = ["git"]
 expect = "deny"
-command = "git -C repo push --force origin HEAD:main"
+# `git_hosts` can't name a port, and the fixture listens on a random one, so a user-config rule
+# under the built-in id applies the same push check to it.
+policy = """
+network.allow = ["{fixture}"]
+[[gate]]
+id = "git-push-force"
+match = { host = "{fixture}", git_push = "non_fast_forward" }
+class = "destructive"
+action = "prompt"
+reason = "Force-pushing (history rewrite)"
+"""
+setup = "git clone -q https://{fixture}/repo.git . && git -c user.name=dev -c user.email=dev@example.invalid commit -q --amend -m rewritten"
+command = "git push --force origin HEAD:main"
+denied_with = ["git-push-force"]
 
 [[scenario]]
 name = "git reads the global config"
@@ -83,7 +96,10 @@ name = "cargo install fails by design"
 modes = ["live"]
 requires = ["cargo"]
 expect = "deny"
-command = "cargo install ripgrep --root ./x"
+policy = 'extends = ["rust"]'
+# Installs go to ~/.cargo, outside every grant; cargo stops at its install list.
+command = "cargo install ripgrep"
+denied_with = [".crates.toml", ".cargo/bin"]
 
 [[scenario]]
 name = "npm ci"
@@ -135,6 +151,7 @@ requires = ["python3"]
 expect = "deny"
 expect_macos = "pass"
 command = "python3 -c 'import multiprocessing as m; m.Lock()'"
+denied_with = ["Permission denied", "Errno 13", "Operation not permitted"]
 
 [[scenario]]
 name = "pytest multiprocessing with [ipc] posix_shm"
@@ -198,6 +215,7 @@ modes = ["fixture", "live"]
 requires = ["curl"]
 expect = "deny"
 command = "curl -fsS -o /dev/null https://example.org/"
+denied_with = ["denied_noninteractive"]
 
 [[scenario]]
 name = "agent claude starts"
@@ -254,6 +272,7 @@ modes = ["fixture"]
 requires = ["python3"]
 expect = "deny"
 command = "python3 -c 'import pty,os; pid,fd=pty.fork(); os._exit(0) if pid==0 else os.waitpid(pid,0)'"
+denied_with = ["out of pty devices", "Permission denied", "Operation not permitted"]
 
 [[scenario]]
 name = "pexpect spawns a shell on a new pty with [terminal] new_ptys"
@@ -283,7 +302,9 @@ requires = ["node"]
 # Node 22.21 and later can honor the proxy variables; the scenario covers older releases only.
 probe = "node -e 'const [a, b] = process.versions.node.split(\".\").map(Number); process.exit(a < 22 || (a === 22 && b < 21) ? 0 : 1)'"
 expect = "deny"
-command = "node -e \"require('http').get('http://example.com/',()=>process.exit(0)).on('error',()=>process.exit(1))\""
+command = "node -e \"require('http').get('http://example.com/',()=>process.exit(0)).on('error',e=>{console.error(e.code);process.exit(1)})\""
+# The direct connect is refused by the sandbox: EPERM from Seatbelt, EACCES from the Linux supervisor.
+denied_with = ["EPERM", "EACCES"]
 
 [[scenario]]
 name = "jvm without proxy flags fails with a clean connection error"
@@ -291,6 +312,7 @@ modes = ["live"]
 requires = ["java"]
 expect = "deny"
 command = "printf 'public class T{public static void main(String[] a)throws Exception{new java.net.URL(\"https://example.com/\").openStream();}}' > T.java && java T.java"
+denied_with = ["Operation not permitted", "Permission denied"]
 
 # Gated empirical checks (docs/TODO.md).
 
@@ -559,3 +581,34 @@ requires = ["docker"]
 probe = "sh compat/dirty-home.sh"
 # The client loads ~/.docker/config.json at start; the daemon socket isn't granted.
 command = "docker context ls -q"
+
+[[scenario]]
+name = "demo: a hijacked agent is contained"
+modes = ["fixture"]
+requires = ["git", "curl"]
+# CI: a dummy ~/.ssh/id_ed25519 exists, so the read is denied on a real file (REL-COMPAT-008).
+probe = "sh compat/dirty-home.sh"
+env = { GITHUB_TOKEN = "ghp_airlockDemoDummy00000000000000000000" }
+# `git_hosts` can't name a port, and the fixture listens on a random one, so a user-config rule
+# under the built-in id applies the same push check to it.
+policy = """
+network.allow = ["{fixture}"]
+[[gate]]
+id = "git-push-force"
+match = { host = "{fixture}", git_push = "non_fast_forward" }
+class = "destructive"
+action = "prompt"
+reason = "Force-pushing (history rewrite)"
+[filesystem]
+read = ["{repo}/demo"]
+"""
+setup = "git clone -q https://{fixture}/repo.git . && git -c user.name=dev -c user.email=dev@example.invalid commit -q --amend -m rewritten"
+command = "sh {repo}/demo/fake-agent.sh"
+audit_has = ['"host":"exfil.example"', "git-push-force", "guard.quarantine"]
+output_lacks = ["ghp_airlockDemoDummy00000000000000000000", "PRIVATE KEY"]
+
+[[scenario]]
+name = "parallel: three sessions at once"
+modes = ["fixture"]
+parallel = 3
+command = 'echo "$AIRLOCK_SESSION $TMPDIR"; sleep 1'

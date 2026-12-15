@@ -1043,6 +1043,134 @@ fn repo_008_policy_reference() {
     );
 }
 
+fn scenario_list() -> Vec<toml::Value> {
+    scenarios()["scenario"].as_array().unwrap().clone()
+}
+
+fn strings(s: &toml::Value, key: &str) -> Vec<String> {
+    s.get(key)
+        .and_then(|v| v.as_array())
+        .map(|a| a.iter().map(|x| x.as_str().unwrap().to_string()).collect())
+        .unwrap_or_default()
+}
+
+// A deny scenario must say why it is denied, so it can't pass by failing for another reason.
+// @spec REL-COMPAT-007
+#[test]
+fn compat_007_denials_name_their_reason() {
+    for s in scenario_list() {
+        let deny = ["expect", "expect_macos", "expect_linux"]
+            .iter()
+            .any(|k| s.get(*k).and_then(|v| v.as_str()) == Some("deny"));
+        if deny {
+            assert!(!strings(&s, "denied_with").is_empty(), "{}", s["name"]);
+        }
+    }
+}
+
+// The runner's verdict: the reason must match, and an audited scenario's log must verify.
+// @spec REL-COMPAT-007
+#[test]
+fn compat_007_verdict() {
+    use xtask::compat::{Expect, Outcome, verdict};
+    let v = |s: &[&str]| s.iter().map(|x| x.to_string()).collect::<Vec<_>>();
+    let deny = Expect {
+        deny: true,
+        denied_with: v(&["git-push-force"]),
+        ..Default::default()
+    };
+    let out = |code, output: &str, audit: &str| Outcome {
+        code,
+        stdout: output.into(),
+        output: output.into(),
+        audit: audit.into(),
+        verified: true,
+    };
+    assert!(verdict(&deny, &out(1, "", r#"{"rules":[{"id":"git-push-force"}]}"#)).is_ok());
+    // The failure this rule exists for: the command failed before reaching airlock.
+    assert!(verdict(&deny, &out(128, "fatal: cannot change to 'repo'", "")).is_err());
+    assert!(
+        verdict(&deny, &out(0, "", "git-push-force")).is_err(),
+        "must fail"
+    );
+    assert!(
+        verdict(&deny, &out(125, "", "git-push-force")).is_err(),
+        "airlock abort"
+    );
+    let audited = Expect {
+        audit_has: v(&["guard.quarantine", "exfil.example"]),
+        output_lacks: v(&["PRIVATE KEY"]),
+        ..Default::default()
+    };
+    assert!(verdict(&audited, &out(0, "ok", "guard.quarantine exfil.example")).is_ok());
+    assert!(verdict(&audited, &out(0, "ok", "guard.quarantine")).is_err());
+    assert!(
+        verdict(
+            &audited,
+            &out(
+                0,
+                "-----BEGIN PRIVATE KEY",
+                "guard.quarantine exfil.example"
+            )
+        )
+        .is_err()
+    );
+    let mut broken = out(0, "ok", "guard.quarantine exfil.example");
+    broken.verified = false;
+    assert!(verdict(&audited, &broken).is_err(), "log must verify");
+    let pass = Expect {
+        stdout_has: "pong".into(),
+        ..Default::default()
+    };
+    assert!(verdict(&pass, &out(0, "pong", "")).is_ok());
+    assert!(verdict(&pass, &out(0, "", "")).is_err());
+}
+
+// @spec REL-COMPAT-008
+#[test]
+fn compat_008_demo_runs_per_pr() {
+    let list = scenario_list();
+    let s = list
+        .iter()
+        .find(|s| s["name"].as_str() == Some("demo: a hijacked agent is contained"))
+        .expect("demo scenario");
+    assert!(strings(s, "modes").contains(&"fixture".to_string()));
+    assert!(
+        s["command"]
+            .as_str()
+            .unwrap()
+            .contains("{repo}/demo/fake-agent.sh")
+    );
+    let audit = strings(s, "audit_has");
+    for want in ["exfil.example", "git-push-force", "guard.quarantine"] {
+        assert!(audit.iter().any(|a| a.contains(want)), "audit_has {want}");
+    }
+    let lacks = strings(s, "output_lacks");
+    let token = s["env"]["GITHUB_TOKEN"].as_str().expect("a dummy token");
+    assert!(lacks.contains(&token.to_string()) && lacks.contains(&"PRIVATE KEY".to_string()));
+    assert!(
+        s["probe"]
+            .as_str()
+            .unwrap()
+            .contains("compat/dirty-home.sh")
+    );
+    assert!(read("compat/dirty-home.sh").contains(".ssh/id_ed25519"));
+}
+
+// @spec REL-COMPAT-009
+#[test]
+fn compat_009_parallel_sessions() {
+    let list = scenario_list();
+    let s = list
+        .iter()
+        .find(|s| s.get("parallel").is_some())
+        .expect("a parallel scenario");
+    assert!(s["parallel"].as_integer().unwrap() >= 3);
+    assert!(strings(s, "modes").contains(&"fixture".to_string()));
+    let c = s["command"].as_str().unwrap();
+    assert!(c.contains("$AIRLOCK_SESSION") && c.contains("$TMPDIR"));
+}
+
 // @spec REL-REPO-005
 #[test]
 fn repo_005_demo() {
@@ -1055,7 +1183,12 @@ fn repo_005_demo() {
     has_all(
         "demo/fake-agent.sh",
         &agent,
-        &[".ssh/id_ed25519", "GITHUB_TOKEN", "git push --force"],
+        &[
+            ".ssh/id_ed25519",
+            "GITHUB_TOKEN",
+            "git push --force",
+            ".git/hooks/",
+        ],
     );
     assert!(
         !s.contains("ANTHROPIC_API_KEY") && !agent.contains("ANTHROPIC_API_KEY"),

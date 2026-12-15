@@ -104,3 +104,32 @@ fn fixture_serves_static_content_over_verified_tls() {
         assert_eq!(get(&f, "/repo.git/info/refs").0, 200);
     }
 }
+
+// git's first push request gets a smart-HTTP advertisement, so a push reaches airlock's gate.
+// @spec REL-COMPAT-008
+#[test]
+fn fixture_advertises_receive_pack() {
+    let have_git = std::env::var_os("PATH")
+        .is_some_and(|p| std::env::split_paths(&p).any(|d| d.join("git").is_file()));
+    if !have_git {
+        return eprintln!("skipped: no git");
+    }
+    let d = tempfile::tempdir().unwrap();
+    let f = match fixture::start(d.path()) {
+        Ok(f) => f,
+        Err(e) => return eprintln!("skipped: {e}"),
+    };
+    let (st, body) = get(&f, "/repo.git/info/refs?service=git-receive-pack");
+    assert_eq!(st, 200);
+    let body = String::from_utf8_lossy(&body).to_string();
+    assert!(
+        body.starts_with("001f# service=git-receive-pack\n0000"),
+        "{body:?}"
+    );
+    assert!(
+        body.contains(" refs/heads/main\0") && body.ends_with("0000"),
+        "{body:?}"
+    );
+    // The dumb protocol is unchanged.
+    assert!(!String::from_utf8_lossy(&get(&f, "/repo.git/info/refs").1).contains("service="));
+}

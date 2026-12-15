@@ -80,6 +80,81 @@ struct Scenario {
     stdin: String,
     /// When set, airlock's stdout must contain it.
     stdout_has: String,
+    /// For a deny: at least one must appear in the output or the audit log (REL-COMPAT-007).
+    denied_with: Vec<String>,
+    /// Each must appear in the audit log, which must verify.
+    audit_has: Vec<String>,
+    /// None may appear in the output.
+    output_lacks: Vec<String>,
+    /// Variables for airlock's own environment.
+    env: Vec<(String, String)>,
+    /// Run in the project dir outside the sandbox before the session, like a repo the
+    /// developer already has.
+    setup: String,
+    /// Concurrent sessions of `command` (REL-COMPAT-009); 1 when unset.
+    parallel: usize,
+}
+
+/// What a scenario expects (REL-COMPAT-007).
+#[derive(Default)]
+pub struct Expect {
+    pub deny: bool,
+    pub denied_with: Vec<String>,
+    pub audit_has: Vec<String>,
+    pub output_lacks: Vec<String>,
+    pub stdout_has: String,
+}
+
+/// What a session did: `output` is stdout and stderr; `audit` is `airlock replay` of its log.
+pub struct Outcome {
+    pub code: i32,
+    pub stdout: String,
+    pub output: String,
+    pub audit: String,
+    pub verified: bool,
+}
+
+/// Whether a session met its scenario's expectations; `Err` says why not.
+// @spec REL-COMPAT-007
+pub fn verdict(e: &Expect, o: &Outcome) -> Result<(), String> {
+    if e.deny {
+        // A denial is the agent's command failing; airlock's own abort (125) or a panic (101)
+        // is never the intended outcome.
+        if o.code == 0 || o.code == 125 || o.code == 101 {
+            return Err(format!("expected a denial, got exit {}", o.code));
+        }
+        if !e
+            .denied_with
+            .iter()
+            .any(|d| o.output.contains(d.as_str()) || o.audit.contains(d.as_str()))
+        {
+            return Err(format!(
+                "exit {} without the expected reason (one of {:?})",
+                o.code, e.denied_with
+            ));
+        }
+    } else {
+        if o.code != 0 {
+            return Err(format!("exit {}", o.code));
+        }
+        if !e.stdout_has.is_empty() && !o.stdout.contains(&e.stdout_has) {
+            return Err(format!("stdout lacks {:?}", e.stdout_has));
+        }
+    }
+    if let Some(m) = e.audit_has.iter().find(|a| !o.audit.contains(a.as_str())) {
+        return Err(format!("audit log lacks {m:?}"));
+    }
+    if !e.audit_has.is_empty() && !o.verified {
+        return Err("audit log does not verify".into());
+    }
+    if let Some(m) = e
+        .output_lacks
+        .iter()
+        .find(|a| o.output.contains(a.as_str()))
+    {
+        return Err(format!("output contains {m:?}"));
+    }
+    Ok(())
 }
 
 /// A scenario still running after this is killed and fails.
@@ -127,6 +202,23 @@ fn scenarios(repo: &Path) -> Result<Vec<Scenario>, String> {
             command: get("command"),
             stdin: get("stdin"),
             stdout_has: get("stdout_has"),
+            setup: get("setup"),
+            denied_with: strs(s.get("denied_with")),
+            audit_has: strs(s.get("audit_has")),
+            output_lacks: strs(s.get("output_lacks")),
+            env: s
+                .get("env")
+                .and_then(|v| v.as_table())
+                .map(|t| {
+                    t.iter()
+                        .filter_map(|(k, v)| Some((k.clone(), v.as_str()?.to_string())))
+                        .collect()
+                })
+                .unwrap_or_default(),
+            parallel: s
+                .get("parallel")
+                .and_then(|v| v.as_integer())
+                .map_or(1, |n| n.max(1) as usize),
         });
     }
     Ok(out)
@@ -192,8 +284,11 @@ pub fn run_suite(repo: &Path, mode: &str, out: &Path) -> i32 {
         .unwrap_or(tmp)
         .join(format!("airlock-compat-{}", std::process::id()));
     // The local fixture server, started once if a selected scenario uses it.
-    let uses_fixture =
-        |s: &Scenario| s.policy.contains("{fixture}") || s.command.contains("{fixture}");
+    let uses_fixture = |s: &Scenario| {
+        [&s.policy, &s.command, &s.setup]
+            .iter()
+            .any(|t| t.contains("{fixture}"))
+    };
     let fixture = if list
         .iter()
         .any(|s| s.modes.iter().any(|m| m == mode) && uses_fixture(s))
@@ -221,9 +316,12 @@ pub fn run_suite(repo: &Path, mode: &str, out: &Path) -> i32 {
             results.push(serde_json::json!({"name": s.name, "result": "skip", "note": format!("no fixture server: {e}")}));
             continue;
         }
-        let sub = |t: &str| match &fixture {
-            Ok(f) => t.replace("{fixture}", &f.addr),
-            Err(_) => t.to_string(),
+        let sub = |t: &str| {
+            let t = t.replace("{repo}", &repo.to_string_lossy());
+            match &fixture {
+                Ok(f) => t.replace("{fixture}", &f.addr),
+                Err(_) => t,
+            }
         };
         let (policy, command) = (sub(&s.policy), sub(&s.command));
         if !s.probe.is_empty() {
@@ -259,65 +357,172 @@ pub fn run_suite(repo: &Path, mode: &str, out: &Path) -> i32 {
             eprintln!("{}: {e}", dir.display());
             return 1;
         }
-        let started = std::time::Instant::now();
-        let mut cmd = std::process::Command::new(&airlock);
-        cmd.args([
-            "run",
-            "--non-interactive",
-            "--quiet",
-            "--",
-            "/bin/sh",
-            "-c",
-            &command,
-        ]);
-        // The fixture CA, inherited: airlock trusts it upstream and adds it to the agent's
-        // bundle (EGR-TRUST-003).
-        if let Ok(f) = &fixture {
-            cmd.env("SSL_CERT_FILE", &f.ca_file);
+        if !s.setup.is_empty() {
+            let mut c = std::process::Command::new("sh");
+            c.args(["-c", &sub(&s.setup)])
+                .current_dir(&proj)
+                .stdin(std::process::Stdio::null())
+                .env("GIT_CONFIG_NOSYSTEM", "1");
+            if let Ok(f) = &fixture {
+                c.env("GIT_SSL_CAINFO", &f.ca_file);
+            }
+            match c.output() {
+                Ok(o) if o.status.success() => {}
+                Ok(o) => {
+                    eprintln!("FAIL {} (setup)", s.name);
+                    eprintln!("    {}", String::from_utf8_lossy(&o.stderr).trim());
+                    failed += 1;
+                    results.push(serde_json::json!({"name": s.name, "result": "fail", "note": "setup failed"}));
+                    continue;
+                }
+                Err(e) => {
+                    eprintln!("FAIL {} (setup): {e}", s.name);
+                    failed += 1;
+                    results.push(serde_json::json!({"name": s.name, "result": "fail", "note": "setup failed"}));
+                    continue;
+                }
+            }
         }
+        let started = std::time::Instant::now();
+        let xdg = |c: &mut std::process::Command| {
+            c.current_dir(&proj)
+                .env("XDG_CONFIG_HOME", dir.join("config"))
+                .env("XDG_STATE_HOME", dir.join("state"))
+                .env("XDG_CACHE_HOME", dir.join("cache"));
+            // The fixture CA, inherited: airlock trusts it upstream and adds it to the agent's
+            // bundle (EGR-TRUST-003).
+            if let Ok(f) = &fixture {
+                c.env("SSL_CERT_FILE", &f.ca_file);
+            }
+        };
         use std::process::Stdio;
-        let child = cmd
-            .current_dir(&proj)
-            .env("XDG_CONFIG_HOME", dir.join("config"))
-            .env("XDG_STATE_HOME", dir.join("state"))
-            .env("XDG_CACHE_HOME", dir.join("cache"))
-            .stdin(if s.stdin.is_empty() {
-                Stdio::null()
-            } else {
-                Stdio::piped()
+        let children: Vec<_> = (0..s.parallel)
+            .map(|_| {
+                let mut cmd = std::process::Command::new(&airlock);
+                cmd.args([
+                    "run",
+                    "--non-interactive",
+                    "--quiet",
+                    "--",
+                    "/bin/sh",
+                    "-c",
+                    &command,
+                ]);
+                xdg(&mut cmd);
+                cmd.envs(s.env.iter().map(|(k, v)| (k, v)));
+                cmd.stdin(if s.stdin.is_empty() {
+                    Stdio::null()
+                } else {
+                    Stdio::piped()
+                })
+                .stdout(Stdio::piped())
+                .stderr(Stdio::piped())
+                .spawn()
             })
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn();
-        let (code, stdout, stderr) = match child {
-            Ok(c) => run_child(c, s.stdin.as_bytes()),
-            Err(e) => (-1, String::new(), e.to_string()),
+            .collect();
+        let runs: Vec<(i32, String, String)> = children
+            .into_iter()
+            .map(|c| match c {
+                Ok(c) => run_child(c, s.stdin.as_bytes()),
+                Err(e) => (-1, String::new(), e.to_string()),
+            })
+            .collect();
+        // airlock's own view of the sessions: replay and verify, outside the sandbox.
+        let tool = |args: &[&str]| {
+            let mut c = std::process::Command::new(&airlock);
+            c.args(args);
+            xdg(&mut c);
+            c.stdin(Stdio::null())
+                .output()
+                .map(|o| {
+                    (
+                        o.status.success(),
+                        String::from_utf8_lossy(&o.stdout).into_owned(),
+                    )
+                })
+                .unwrap_or((false, String::new()))
         };
-        let (stdout, stderr) = (redact(&stdout, &secrets), redact(&stderr, &secrets));
-        // A denial is the agent's command failing; airlock's own abort (125) or a panic (101)
-        // is never the intended outcome.
-        let ok = if s.expect_deny {
-            code != 0 && code != 125 && code != 101
-        } else {
-            code == 0 && (s.stdout_has.is_empty() || stdout.contains(&s.stdout_has))
+        let mut secrets_here = secrets.clone();
+        secrets_here.extend(
+            s.env
+                .iter()
+                .filter(|(k, _)| SECRET_VARS.contains(&k.as_str()))
+                .map(|(_, v)| v.clone()),
+        );
+        let expect = Expect {
+            deny: s.expect_deny,
+            denied_with: s.denied_with.clone(),
+            audit_has: s.audit_has.clone(),
+            output_lacks: s.output_lacks.clone(),
+            stdout_has: s.stdout_has.clone(),
         };
+        let needs_audit = !s.denied_with.is_empty() || !s.audit_has.is_empty();
+        let mut res: Result<(), String> = Ok(());
+        let mut stderr_tail = String::new();
+        for (code, stdout, stderr) in &runs {
+            let (audit, verified) = if needs_audit && s.parallel == 1 {
+                (tool(&["replay", "last"]).1, tool(&["verify", "last"]).0)
+            } else {
+                (String::new(), true)
+            };
+            let o = Outcome {
+                code: *code,
+                stdout: stdout.clone(),
+                output: format!("{stdout}{stderr}"),
+                audit,
+                verified,
+            };
+            if let Err(e) = verdict(&expect, &o) {
+                res = Err(e);
+                let audit_tail: Vec<&str> = o.audit.lines().rev().take(8).collect();
+                let audit_tail: Vec<&str> = audit_tail.into_iter().rev().collect();
+                stderr_tail = redact(
+                    &format!(
+                        "{stdout}{stderr}\naudit log (end):\n{}",
+                        audit_tail.join("\n")
+                    ),
+                    &secrets_here,
+                );
+                break;
+            }
+        }
+        // Concurrent sessions: distinct outputs, each listed with a verified log.
+        if res.is_ok() && s.parallel > 1 {
+            let outs: std::collections::HashSet<&String> = runs.iter().map(|r| &r.1).collect();
+            let listed = tool(&["sessions"]).1;
+            let ids: Vec<&str> = listed
+                .lines()
+                .filter_map(|l| l.split_whitespace().next())
+                .collect();
+            if outs.len() != s.parallel || runs.iter().any(|r| r.1.trim().is_empty()) {
+                res = Err(format!(
+                    "{} sessions gave {} distinct outputs",
+                    s.parallel,
+                    outs.len()
+                ));
+            } else if ids.len() != s.parallel {
+                res = Err(format!(
+                    "airlock sessions lists {} of {}",
+                    ids.len(),
+                    s.parallel
+                ));
+            } else if let Some(id) = ids.iter().find(|id| !tool(&["verify", id]).0) {
+                res = Err(format!("session {id} does not verify"));
+            }
+        }
+        let ok = res.is_ok();
         if !ok {
             failed += 1;
         }
-        let note = stderr
-            .lines()
-            .rev()
-            .find(|l| !l.trim().is_empty())
-            .unwrap_or("")
-            .to_string();
         eprintln!(
             "{} {} ({} ms)",
             if ok { "pass" } else { "FAIL" },
             s.name,
             started.elapsed().as_millis()
         );
-        if !ok {
-            let lines: Vec<&str> = stderr.lines().collect();
+        if let Err(e) = &res {
+            eprintln!("    {e}");
+            let lines: Vec<&str> = stderr_tail.lines().collect();
             for l in &lines[lines.len().saturating_sub(15)..] {
                 eprintln!("    {l}");
             }
@@ -325,7 +530,7 @@ pub fn run_suite(repo: &Path, mode: &str, out: &Path) -> i32 {
         results.push(serde_json::json!({
             "name": s.name,
             "result": if ok { "pass" } else { "fail" },
-            "note": if ok { String::new() } else { format!("exit {code}: {note}") },
+            "note": res.err().unwrap_or_default(),
         }));
     }
     let _ = std::fs::remove_dir_all(&base);

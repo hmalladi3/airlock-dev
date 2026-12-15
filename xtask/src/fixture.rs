@@ -118,6 +118,7 @@ fn serve(c: TcpStream, cfg: Arc<rustls::ServerConfig>, site: &Path) {
             return;
         }
         let mut close = false;
+        let mut length = 0usize;
         loop {
             let mut h = String::new();
             if r.read_line(&mut h).unwrap_or(0) == 0 {
@@ -130,15 +131,47 @@ fn serve(c: TcpStream, cfg: Arc<rustls::ServerConfig>, site: &Path) {
             if l.starts_with("connection:") && l.contains("close") {
                 close = true;
             }
+            if let Some(v) = l.strip_prefix("content-length:") {
+                length = v.trim().parse().unwrap_or(0);
+            }
+        }
+        // A request body (a git push that got past the gate) is read and discarded.
+        if length > 0
+            && std::io::copy(&mut (&mut r).take(length as u64), &mut std::io::sink()).is_err()
+        {
+            return;
         }
         let mut parts = line.split_whitespace();
         let (method, target) = (parts.next().unwrap_or(""), parts.next().unwrap_or("/"));
         let path = target.split(['?', '#']).next().unwrap_or("/");
-        let (status, ctype, body) = match lookup(site, path) {
-            Some((f, ct)) => (200, ct, std::fs::read(f).unwrap_or_default()),
-            None => (404, "text/plain", b"not found\n".to_vec()),
+        let query = target.split_once('?').map_or("", |(_, q)| q);
+        // Pushes (REL LLD *Fixture git pushes*): git's first request gets the smart-HTTP
+        // advertisement; the push itself, if airlock lets it through, is refused.
+        let (status, ctype, body) = if path == "/repo.git/info/refs"
+            && query.split('&').any(|p| p == "service=git-receive-pack")
+        {
+            (
+                200,
+                "application/x-git-receive-pack-advertisement",
+                std::fs::read(site.join(RECEIVE_PACK_ADVERT)).unwrap_or_default(),
+            )
+        } else if path == "/repo.git/git-receive-pack" {
+            (
+                403,
+                "text/plain",
+                b"the fixture accepts no pushes\n".to_vec(),
+            )
+        } else {
+            match lookup(site, path) {
+                Some((f, ct)) => (200, ct, std::fs::read(f).unwrap_or_default()),
+                None => (404, "text/plain", b"not found\n".to_vec()),
+            }
         };
-        let reason = if status == 200 { "OK" } else { "Not Found" };
+        let reason = match status {
+            200 => "OK",
+            403 => "Forbidden",
+            _ => "Not Found",
+        };
         let mut out = format!(
             "HTTP/1.1 {status} {reason}\r\nContent-Type: {ctype}\r\nContent-Length: {}\r\n{}\r\n",
             body.len(),
@@ -252,8 +285,29 @@ fn git_repo(site: &Path, work: &Path) -> Result<(), String> {
     run(g(work).args(["commit", "-q", "-m", "initial"]))?;
     let bare = site.join("repo.git");
     run(g(work).args(["clone", "-q", "--bare", "."]).arg(&bare))?;
-    run(g(&bare).args(["update-server-info"]))
+    run(g(&bare).args(["update-server-info"]))?;
+    // The receive-pack advertisement of `main`, in pkt-lines.
+    let head = Command::new("git")
+        .current_dir(work)
+        .args(["rev-parse", "HEAD"])
+        .output()
+        .map_err(|e| e.to_string())?;
+    let sha = String::from_utf8_lossy(&head.stdout).trim().to_string();
+    let pkt = |s: &str| format!("{:04x}{s}", s.len() + 4);
+    write(
+        &site.join(RECEIVE_PACK_ADVERT),
+        format!(
+            "{}0000{}0000",
+            pkt("# service=git-receive-pack\n"),
+            pkt(&format!(
+                "{sha} refs/heads/main\0report-status delete-refs ofs-delta\n"
+            ))
+        ),
+    )
 }
+
+/// The receive-pack advertisement, kept in the site root (it holds nothing secret).
+const RECEIVE_PACK_ADVERT: &str = "receive-pack.advert";
 
 /// A `.tgz` of `dir/<name>`.
 fn tgz(dir: &Path, name: &str, out: &Path) -> Result<Vec<u8>, String> {

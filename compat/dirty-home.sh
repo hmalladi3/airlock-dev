@@ -15,6 +15,9 @@ put() { # put <path under ~> <content>
 	chmod 600 "$f"
 }
 
+put .ssh/id_ed25519 '-----BEGIN OPENSSH PRIVATE KEY-----
+airlockDummyKey
+-----END OPENSSH PRIVATE KEY-----'
 put .netrc 'machine github.com login x password ghp_airlockDummy0000000000000000000000'
 put .npmrc '//registry.npmjs.org/:_authToken=npm_airlockDummy00000000000000000000000'
 put .pypirc '[pypi]

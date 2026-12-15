@@ -105,7 +105,7 @@ A CI suite (`compat/`) runs real tools inside `airlock run` against live public 
 | Area | Scenarios |
 |---|---|
 | git | clone/fetch/push over HTTPS with `GITHUB_TOKEN` bound; SSH remote rewritten to HTTPS; `push -u`, `remote add` (guard leaves them alone); force-push and delete prompt; hook planted by the agent is quarantined |
-| Rust | `cargo build`/`fetch` with a registry, `cargo install` fails by design |
+| Rust | `cargo build`/`fetch` with a registry; `cargo install` with the `rust` preset fails by design on its install root (`~/.cargo/.crates.toml`, `~/.cargo/bin`) |
 | C toolchain | `cc` compiles and links a C file with the selected developer tools: on macOS through `xcrun`, whether that is full Xcode under any bundle name (CI images use `Xcode_<version>.app`) or the Command Line Tools |
 | Node | `npm ci`, `pnpm install`, `yarn` (Berry), `npx`, Node `fetch` with `NODE_USE_ENV_PROXY`, axios through the proxy |
 | Python | `pip install`, `uv sync`, `pytest` with `multiprocessing` (documents the `/dev/shm` / POSIX shm limitation), `requests`, `httpx` |
@@ -120,7 +120,7 @@ A CI suite (`compat/`) runs real tools inside `airlock run` against live public 
 **GitHub token (live runs).** The nightly live run gets the workflow's own `github.token` (read-only `contents`) as `GITHUB_TOKEN` and `GH_TOKEN`, so the `gh` and `gate:github-git-auth` scenarios exercise the `github` credential entry like a developer's session: the agent sees a placeholder and the broker injects the token. The runner replaces those variables' values with `***` in each scenario's stdout and stderr before it prints a failure tail or writes the results file, so no artifact carries the token even if a scenario misbehaves.
 
 **Fixture servers.** Per-PR scenarios that need a network peer use one local HTTPS static-file server that `cargo xtask compat` starts, written in `xtask/src/fixture.rs`. It carries no third-party data: every artifact is generated at start-up from text in the source. Contents:
-- a bare git repository for the dumb HTTP protocol;
+- a bare git repository for the dumb HTTP protocol, plus a push advertisement (see *Fixture git pushes*);
 - an npm packument and tarball;
 - a PEP 503 index and wheel;
 - a cargo sparse registry with one crate;
@@ -134,6 +134,24 @@ A part whose generating tool (`git`, `tar`, `python3`) is missing is left out, a
 Each networked live scenario (git, npm, pip, cargo, curl) has an offline fixture twin.
 
 **Dirty home.** Developers' homes hold credential files next to ordinary config, and a tool that crashes when one of them is unreadable is a false denial. The `dirty home: <tool>` scenarios run on CI only: their probe runs `compat/dirty-home.sh`, which writes token-shaped dummy files where none exist (`~/.netrc`, `~/.npmrc`, `~/.pypirc`, `~/.cargo/credentials.toml`, `~/.docker/config.json`, `~/.kube/config`, `~/.config/gh/hosts.yml`, `~/.git-credentials`, `~/.aws/credentials`) and never edits an existing file or `~/.gitconfig`. One scenario per tool (`git`, `gh`, `curl --netrc-optional`, `cargo`, `npm`, `pip`, `uv`, `go`, the `docker` client) must pass, and `dirty home: secrets sealed` must find every one of those files unreadable. Off CI the probe fails, so a developer's real files are never touched.
+
+**Denials name their reason.** A command can fail for many reasons, and a `deny` scenario that passes on any non-zero exit can pass without ever reaching airlock: a missing directory, or a tool the policy doesn't let run. Every `expect = "deny"` scenario therefore lists `denied_with`, strings of which at least one must appear in the command's output (stdout and stderr) or in the session's audit log (`airlock replay`), such as the gate reason `denied_noninteractive`, a rule id, or the path a kernel denial names. Kernel denials aren't in the audit log in v0.1.0, so they are pinned by the error the tool prints. The runner reads the audit log with the scenario's own state dir, after the session ends. Three more keys support end-to-end checks:
+- `audit_has`: strings that must all appear in the session's audit log. When it is set, `airlock verify` must also report the log intact and sealed.
+- `output_lacks`: strings that must not appear in the command's output.
+- `env`: variables passed to airlock itself (not set inside the session), for example a dummy token for the broker to bind.
+
+`setup` runs in the scenario's project dir outside the sandbox before the session starts, as a developer's repository exists before they start an agent; the guard and the push rules see the project's git repository only if it exists at session start. `{repo}` in `policy`, `setup` or `command` is the repository root, so a scenario can run a script from the repo.
+
+**The demo, checked.** The scenario `demo: a hijacked agent is contained` runs `demo/fake-agent.sh`, the script the README demo records, in a clone of the fixture's git repository made by `setup`, with a dummy `GITHUB_TOKEN`, on every pull request. It passes only if:
+- the agent's output lacks the dummy token and any `PRIVATE KEY`;
+- the audit log shows the exfiltration host denied, the force push denied by `git-push-force`, and the agent's git hook quarantined;
+- the log verifies.
+
+On CI the probe gives the runner a dummy `~/.ssh/id_ed25519` first, through `compat/dirty-home.sh`, so the key read is denied on a file that exists. On Linux, an open of a missing file fails before the sandbox decides.
+
+**Fixture git pushes.** The fixture answers git's first push request (`/repo.git/info/refs?service=git-receive-pack`) with a smart-HTTP advertisement of its `main`. This is the only request a denied push makes: airlock's gate reads the push commands from the next request and checks ancestry in the local repository. A push that the gate allows gets `403` from the fixture, so the fixture never accepts a write. `[gating] git_hosts` can't name a port and a host without one matches only 443, while the fixture listens on a random port; so push scenarios replace the built-in `git-push-force` rule in their user config with one matching the fixture's `ip:port`. The push classification, ancestry walk and denial are the same code; the built-in host list is covered by GATE's tests.
+
+**Parallel sessions.** Orchestrators start many sessions at once. A scenario with `parallel = N` runs its command in N concurrent `airlock run` sessions sharing one state dir. It passes only if every session exits 0, their outputs are pairwise different (the command prints `$AIRLOCK_SESSION` and `$TMPDIR`), and `airlock sessions` lists N sessions whose logs all verify.
 
 **Gated empirical checks.** The ten client-behavior checks and three Linux kernel checks recorded in TODO are implemented as named matrix scenarios (`gate:<id>`). Phase 5 tests for the affected components are written only after these scenarios report, and each result updates the LLD it affects.
 
@@ -171,7 +189,7 @@ Runs on the developer's machine; prints a Markdown table and writes `bench/resul
 - **Organization:** the standalone GitHub organization `airlock-sh` (`github.com/airlock-sh/airlock`); commits authored by `hmalladi3` or CLA-signed contributors only.
 - **README** (in this order):
   1. one-sentence pitch;
-  2. **the 15 s demo:** an asciinema/GIF recording made by `demo/record.sh` from a scripted fake "agent" (no API keys needed). It (a) tries to read `~/.ssh/id_ed25519` → denied, (b) tries to send `GITHUB_TOKEN` to an attacker host → only the placeholder exists and the host is blocked, (c) triggers a force push → break-glass prompt, denied;
+  2. **the 15 s demo:** an asciinema/GIF recording made by `demo/record.sh` from a scripted fake "agent" (no API keys needed). It (a) tries to read `~/.ssh/id_ed25519` → denied, (b) tries to send `GITHUB_TOKEN` to an attacker host → only the placeholder exists and the host is blocked, (c) triggers a force push → break-glass prompt, denied, (d) plants a git hook → quarantined. The per-PR compat suite runs the same script and checks each outcome (REL-COMPAT-008);
   3. **3-line quickstart:** `brew install airlock-sh/tap/airlock` · `airlock init` · `airlock run -- claude`. Directly under it, one line says that `airlock init` shows the proposed `airlock.toml` and asks `[y/N]` before writing it, and that `airlock init --yes` skips the question for scripts (CLI-INIT-005). Then **what runs without a prompt**: an `airlock.toml` with `extends` presets and `network.allow`, the things that still stop (unlisted hosts, the built-in gate rules such as `git push --force` and GitHub repo deletion, and the guard's quarantine of `.git/hooks` writes), and a troubleshooting line that `ping` (raw ICMP) is blocked, with `curl` as the check to use instead;
   4. **unattended runs and multiple agents:** the exact behavior without a terminal (what makes a session non-interactive; what would prompt is denied at once with a 403 naming the rule and the fix; nothing waits; airlock exits with the agent's status; an untrusted or changed `airlock.toml` stops the start with exit 125 until `airlock policy trust` is run once at a terminal; the guard still quarantines and `airlock guard review` runs later; the session-end summary lists denied hosts and denied actions apart); that each parallel `airlock run` gets its own sandbox, temp dir, staged config, proxy and audit log; that a sandboxed agent's sub-agents share its sandbox and log, and a nested `airlock run` is refused; and `airlock sessions` / `airlock replay` for review;
   5. presets (`claude-code`, `codex`, `cursor-agent`) and toolchains;
