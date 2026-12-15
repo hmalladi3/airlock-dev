@@ -32,6 +32,7 @@ Terms used throughout:
 - [x] **CLI-RUN-005**: Before any variable is stripped or zeroed, the system shall copy the inherited environment once into supervisor memory, and components shall read inherited values (EGR-UP-001, EGR-TRUST-003, EGR-ENV-005, CRED-SRC-001) only from that copy.
 - [x] **CLI-RUN-006**: The system shall write `session.start` when the audit writer starts, containing the detected kernel features and, when resolution succeeded, `policy_hash`. If start-up aborts earlier, it shall write `session.start` with the fields known at that point, followed by `session.abort`.
 - [x] **CLI-RUN-007**: While waiting for developer input before the agent is spawned, the system shall wait on terminal input and on the blocked signals together, and shall treat a Ctrl-C byte, `SIGINT`, `SIGTERM` or `SIGHUP` as cancellation with reason `user_cancelled`.
+- [x] **CLI-RUN-008**: If the OS random source fails while generating the session sigil or the install nonce, then the system shall abort session start before spawning the agent with an error naming the failure, and shall not fall back to a fixed or partial value.
 
 ## Preset Hint
 

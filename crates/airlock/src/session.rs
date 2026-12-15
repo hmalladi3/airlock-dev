@@ -45,14 +45,6 @@ use crate::{exit, hint, interactive, nest, seed, settings};
 
 const VERSION: &str = env!("CARGO_PKG_VERSION");
 
-/// 4 random characters from an unambiguous alphabet (GATE-UI-002).
-fn new_sigil() -> String {
-    const A: &[u8] = b"ABCDEFGHJKMNPQRSTVWXYZ23456789";
-    let mut b = [0u8; 4];
-    let _ = getrandom::fill(&mut b);
-    b.iter().map(|x| A[*x as usize % A.len()] as char).collect()
-}
-
 fn mkdir_private(p: &Path) -> std::io::Result<()> {
     use std::os::unix::fs::DirBuilderExt;
     std::fs::DirBuilder::new()
@@ -652,19 +644,17 @@ fn cstr(b: &[u8]) -> CString {
     CString::new(b.iter().copied().filter(|c| *c != 0).collect::<Vec<u8>>()).unwrap_or_default()
 }
 
-fn install_nonce(state_dir: &Path) -> String {
+fn install_nonce(state_dir: &Path) -> Result<String, String> {
     let p = state_dir.join("install-nonce");
     if let Ok(s) = std::fs::read_to_string(&p) {
         let s = s.trim().to_string();
         if !s.is_empty() {
-            return s;
+            return Ok(s);
         }
     }
-    let mut b = [0u8; 16];
-    let _ = getrandom::fill(&mut b);
-    let n = hex(&b);
+    let n = crate::random::nonce_from(crate::random::os_random)?;
     let _ = egress::trust::write_atomic(state_dir, "install-nonce", n.as_bytes());
-    n
+    Ok(n)
 }
 
 fn user_and_host() -> (String, String) {
@@ -769,7 +759,13 @@ pub fn run(args: RunArgs, env: SessionEnv) -> i32 {
     }
     let interactive = interactive::interactive(terminal.as_ref(), args.non_interactive);
     let session_id = ulid::Ulid::new().to_string();
-    let sigil = new_sigil();
+    let sigil = match crate::random::sigil_from(crate::random::os_random) {
+        Ok(s) => s,
+        Err(e) => {
+            eprint(&format!("airlock: the system random source failed: {e}\n"));
+            return exit::PRESPAWN;
+        }
+    };
 
     // Detection, locations and integrity.
     let det = detect(args.unsafe_no_kernel_sandbox);
@@ -879,7 +875,16 @@ pub fn run(args: RunArgs, env: SessionEnv) -> i32 {
     // The per-session temp dir and, on macOS, the slot.
     #[cfg(target_os = "macos")]
     let claim = {
-        let nonce = install_nonce(&loc.state_dir);
+        let nonce = match install_nonce(&loc.state_dir) {
+            Ok(n) => n,
+            Err(e) => {
+                return abort(
+                    &start,
+                    AbortReason::IntegrityCheckFailed,
+                    format!("the system random source failed: {e}"),
+                );
+            }
+        };
         let can_bind = |port: u16| std::net::TcpListener::bind(("127.0.0.1", port)).is_ok();
         // SAFETY: getuid has no failure mode.
         match sandbox_macos::slots::claim(

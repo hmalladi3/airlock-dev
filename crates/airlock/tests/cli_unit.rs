@@ -1161,6 +1161,31 @@ fn base_003_uv_tool_dirs() {
     }
 }
 
+// @spec CLI-RUN-008
+#[test]
+fn run_008_random_source_fails_loudly() {
+    use airlock_cli::random::{nonce_from, sigil_from};
+    let broken = |_: &mut [u8]| Err("no entropy".to_string());
+    assert!(sigil_from(broken).unwrap_err().contains("no entropy"));
+    assert!(nonce_from(broken).unwrap_err().contains("no entropy"));
+    let s = sigil_from(|b: &mut [u8]| {
+        b.fill(7);
+        Ok(())
+    })
+    .unwrap();
+    assert_eq!(s.len(), 4);
+    assert!(
+        s.chars()
+            .all(|c| "ABCDEFGHJKMNPQRSTVWXYZ23456789".contains(c))
+    );
+    let n = nonce_from(|b: &mut [u8]| {
+        b.fill(0xab);
+        Ok(())
+    })
+    .unwrap();
+    assert_eq!(n, "ab".repeat(16));
+}
+
 // @spec CLI-SEED-001
 #[test]
 fn seed_001_create() {
