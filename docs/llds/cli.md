@@ -45,7 +45,7 @@ airlock version
 - **`<id>`** is any unique prefix of a session ULID, or `last` (AUD).
 - **`run` argument handling.** Everything after `--`, or after the first non-option argument, is the command and its arguments, passed through byte for byte. airlock never interprets them.
 - **Unknown options and subcommands** are errors (exit 2, usage). No abbreviation matching.
-- `--help` and `-h` work on every command. `version` prints the version, the target triple, the git commit and whether the binary is a signed release build.
+- `--help` and `-h` work on every command. `version` prints the version, the target triple, the git commit and whether the binary is a signed release build. The commit comes from `AIRLOCK_BUILD_COMMIT` at build time when set (a Nix flake build has no `.git`), otherwise from `.git`, otherwise `unknown`.
 
 ## Interactive (D8)
 
