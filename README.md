@@ -1,6 +1,12 @@
 # airlock
 
-Sandbox any AI agent on your laptop with one command: `airlock run -- <any-command>` wraps Claude Code, Codex, Cursor Agent, OpenClaw, MCP servers and your own Python or Node agents, with no SDK and no code changes.
+Sandbox autonomous AI agents, and every worker they spawn, with one command: `airlock run -- <any-command>` wraps Claude Code, Codex, Cursor Agent, OpenClaw, MCP servers and your own Python or Node agents, with no SDK and no code changes.
+
+airlock is built for agents that run without you watching every line: a long autonomous run, or
+an orchestrator starting worker agents in parallel. Routine work (model APIs, package registries,
+git) runs with no prompts. Unlisted hosts and high-risk actions are stopped. With no one at the
+terminal they are denied at once, with a reason the agent can read, and you review what happened
+afterwards.
 
 airlock wraps the process, not an API. It puts the agent in an OS-native sandbox in about a
 millisecond: no Docker, no VM, no root, no daemon. It is a single static binary for macOS and
@@ -62,6 +68,70 @@ airlock. JSON-RPC passes through airlock's stdin and stdout unchanged:
 proposes and asks `[y/N]` before writing it; `airlock init --yes` accepts every detected default
 without asking, for scripts and dotfiles. When nobody is at the terminal (`--non-interactive`),
 anything that would prompt is denied.
+
+### What runs without a prompt
+
+Presets and the allowlist decide what goes through silently. A project's `airlock.toml`:
+
+```toml
+version = 1
+extends = ["claude-code", "rust"]      # also "python", "node", "go"
+[network]
+allow = ["api.example.com"]            # extra hosts your agent and build need
+```
+
+With that, the model API, crates.io, GitHub reads, pushes to feature branches, and
+`api.example.com` all work with no prompts. What still stops:
+
+- a host that isn't allowed by a preset, the credential catalog or `network.allow`;
+- built-in gate rules for high-risk actions: `git push --force`, deleting a branch by push, pushing
+  to `main`, `master` or `release/**` (add more with `[gating] protected_refs`), and on GitHub:
+  deletes through the API, GraphQL mutations (most `gh` writes, such as `gh pr create`), creating
+  repos, changing repo settings, Actions secrets, access and gists;
+- writes to `.git/hooks` and code-running git config keys, which the guard quarantines or reverts
+  (see *How it works*).
+
+Add `[[gate]]` rules in your user config to gate more, or set a built-in rule's action to `allow`
+for work you want unattended agents to do, such as opening pull requests.
+
+**Troubleshooting:** `ping` doesn't work inside a session: raw ICMP is blocked, like any traffic
+that bypasses the proxy. Check connectivity with `curl -sSI https://host/` instead.
+
+## Unattended runs and multiple agents
+
+A session is **non-interactive** when stdin or stdout isn't a terminal, when airlock is in the
+background, or with `--non-interactive`. The startup line says so. Then:
+
+- Anything that would prompt (an unlisted host, a gated action) is denied at once. Nothing waits
+  for input. The agent gets an HTTP 403 whose body names the host or the rule and the change that
+  would allow it, so it can report the problem or try another way.
+- airlock exits with the agent's exit status. A denial doesn't end the session.
+- A new or changed `airlock.toml` must be approved once at a terminal with `airlock policy trust`.
+  Until then a non-interactive start stops with exit 125 and a message naming that command, rather
+  than loading policy nobody reviewed.
+- The guard still quarantines hook and git-config writes. Review them later with
+  `airlock guard review <session>`; until then they stay blocked.
+- The session-end summary on stderr lists denied hosts (with the `network.allow` fix) apart from
+  denied actions (whose host is already allowed).
+
+Each `airlock run` is its own session: its own sandbox, private temp dir, proxy, placeholder
+credentials and sealed audit log. Config that tools would otherwise share is staged per session:
+`TMPDIR`, a copy of `gh`'s `config.yml` in a private `GH_CONFIG_DIR` (never `hosts.yml`),
+`UV_TOOL_DIR`, and `CLAUDE_CODE_TMPDIR`. So an orchestrator can start many workers at once:
+
+```sh
+for task in tasks/*.md; do
+  airlock run --non-interactive -- claude -p "$(cat "$task")" > "logs/$(basename "$task").log" &
+done
+wait
+airlock sessions                  # one line per session: id, start, seal, exit, dir, command
+airlock replay <id> --denied      # what one worker was refused, and why
+```
+
+Sub-agents that a sandboxed agent starts (Claude Code's subagents, worker scripts, MCP servers)
+are its child processes: they run inside its sandbox, under its policy, and in its audit log. A
+nested `airlock run` from inside a session is refused, so workers that need their own policy or
+log are started by an orchestrator outside the sandbox, as above.
 
 ## Presets
 
@@ -135,8 +205,10 @@ to reverse-engineer it with `hyperfine`.
   the OS secret store (`airlock secret set`). The agent gets a placeholder; the proxy terminates
   TLS for bound hosts, swaps the placeholder for the real value only on requests to the bound
   destination, and scrubs it from responses.
-- **Break-glass.** Gated actions (an unlisted host, `git push --force`, writes outside the grant)
-  pause the agent and show a prompt over the terminal: allow once, allow for the session, or deny.
+- **Break-glass.** In an interactive session, gated actions (an unlisted host, `git push --force`,
+  a push to `main`, a GitHub repo deletion) pause the agent and show a prompt over the terminal: allow once, allow
+  for the session, allow always, or deny. Without a terminal they are denied. Filesystem access
+  outside the grant isn't a prompt: the kernel denies it.
 - **Guard.** Git hooks and config keys the agent writes that would run code outside the sandbox are
   quarantined or reverted; `airlock guard review` lets you inspect and restore them.
 - **Audit.** Every decision is a hash-chained record per session. `airlock verify` checks the chain,
@@ -157,7 +229,7 @@ against processes outside the session. See [SECURITY.md](SECURITY.md).
   user.** Seatbelt doesn't mediate `KERN_PROCARGS2`. airlock zeroes the secrets in its own initial
   environment, and credentials reach requests through the proxy, never the agent's environment;
   other programs you run may still keep secrets in theirs.
-- **An agent can still use a credential within its scope on its bound hosts.** It never sees the real token, but actions the built-in rules don't gate, such as pushing a branch or posting an issue comment, go through. Use a fine-grained token limited to the repos the agent needs, or add `[[gate]]` rules for the actions you want to approve.
+- **An agent can still use a credential within its scope on its bound hosts.** It never sees the real token, but actions the built-in rules don't gate, such as pushing a feature branch or posting an issue comment through the REST API, go through. Use a fine-grained token limited to the repos the agent needs, or add `[[gate]]` rules for the actions you want to approve.
 - **Blocked file access isn't in the audit log yet.** The kernel enforces filesystem denials, but `airlock replay --denied` lists only network, proxy and gate denials in v0.1.0.
 - **Linux: sandboxed processes can see other processes' command lines.** `/proc` is readable, as
   for any user running `ps`, so a secret passed as a command-line argument to another program is
@@ -224,6 +296,18 @@ and packages are the signed ones.
 airlock reads policy and writes audit through two traits in `sandbox-core`: `PolicyProvider`
 (where policy comes from) and `AuditSink` (where audit events go). v1 ships local-file
 implementations. The trait API is unstable before 1.0; see [CONTRIBUTING.md](CONTRIBUTING.md).
+
+## Open source and enterprise
+
+This repository is the whole open-source CLI. It contains one developer's machine: kernel
+containment, placeholder credentials, local policy files, and local review of every session,
+including parallel workers, with `airlock sessions`, `airlock replay` and `airlock verify`.
+
+The Enterprise Control Plane is a separate product on the roadmap, not in this repository and not
+available yet. It is planned to cover org-wide, live views of which agent started which sub-agent
+and what each sent outside, across a fleet; central enforcement of policy; and asynchronous team
+approvals of gated actions. It will build on the `PolicyProvider` and `AuditSink` seams above,
+without changing this CLI.
 
 ## License
 

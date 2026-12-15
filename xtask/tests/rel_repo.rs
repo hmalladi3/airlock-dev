@@ -897,12 +897,16 @@ fn repo_004_readme_order() {
         "airlock run -- claude",
         "airlock init",
         "--yes",
+        "network.allow",
+        "ping",
+        "## Unattended runs and multiple agents",
         "## Presets",
         "## Benchmarks",
         "## How it works",
         "## Threat model",
         "## Install",
         "## Extending",
+        "## Open source and enterprise",
         "## License",
     ];
     let mut at = 0;
@@ -961,6 +965,51 @@ fn repo_004_readme_order() {
     ] {
         assert!(r.contains(gap), "documented gap {gap}");
     }
+}
+
+fn section<'a>(r: &'a str, head: &str) -> &'a str {
+    let s = &r[r.find(head).unwrap_or_else(|| panic!("README {head}"))..];
+    &s[..s[head.len()..]
+        .find("\n## ")
+        .map_or(s.len(), |i| i + head.len())]
+}
+
+// The headless behavior the README states, each verified by a test elsewhere.
+// @spec REL-REPO-006
+#[test]
+fn repo_006_unattended_section() {
+    let r = read("README.md");
+    has_all(
+        "README unattended section",
+        section(&r, "## Unattended runs and multiple agents"),
+        &[
+            "--non-interactive",
+            "403",
+            "exit 125",
+            "airlock policy trust",
+            "airlock guard review",
+            "own sandbox",
+            "nested",
+            "airlock sessions",
+            "agent's exit status",
+        ],
+    );
+}
+
+// @spec REL-REPO-007
+#[test]
+fn repo_007_open_source_and_enterprise() {
+    let r = read("README.md");
+    let s = section(&r, "## Open source and enterprise");
+    has_all(
+        "README open source and enterprise",
+        s,
+        &[
+            "Enterprise Control Plane",
+            "roadmap",
+            "not in this repository",
+        ],
+    );
 }
 
 // @spec REL-REPO-005

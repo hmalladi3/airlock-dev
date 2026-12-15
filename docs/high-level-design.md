@@ -17,11 +17,14 @@ A single self-contained static binary wraps any agent with a one-word prefix (`a
 2. **Out-of-process credentials.** The agent only ever sees placeholder secrets. airlock swaps in the real credential at the network boundary, and only when the request goes to that credential's bound destination.
 3. **Action-level guardrails with break-glass.** Destructive or unapproved actions are paused, not crashed. The developer gets an instant terminal prompt: approve once, allowlist, or deny.
 4. **Tamper-evident audit.** Every policy decision is recorded per session, can be replayed offline, and can be exported with secrets redacted.
+**Primary use: unattended runs and many agents.** airlock is built first for agents that run without a person watching each step: an autonomous run, or an orchestrator launching workers and sub-agents in parallel. It is not a shell wrapper that asks about every command. Each `airlock run` is its own session with kernel containment, per-session staged config, placeholder credentials and a sealed audit log. Presets and the policy's allowlist let routine work (model APIs, package registries, git) run with no prompts. Prompts are the exception, for unlisted hosts and high-risk actions. A session without a terminal fails closed: what would prompt is denied at once with a reason the agent can read, nothing waits for input, and the developer reviews afterwards with `airlock sessions`, `airlock replay` and `airlock guard review`.
+
 5. **Extension seams for an enterprise layer.** Two traits in `sandbox-core` — `PolicyProvider` (where policy comes from) and `AuditSink` (where audit events go) — with default local-file implementations in v1. A future closed-source control plane supplies its own implementations without touching core CLI code.
 
 ## Target Users
 
 - **Individual engineers at large companies and frontier AI labs** who want to run coding agents safely on a work laptop today, without filing a procurement or InfoSec ticket. They need install-to-protected in under 60 seconds, no daemon, no root, and no broken `git`/`cargo`/`npm`/`pip`.
+- **Developers running agents unattended or in parallel** (background runs, orchestrators that spawn worker agents and sub-agents), who need each run contained and auditable without anyone answering prompts.
 - **Security-minded OSS developers and skeptical reviewers** (the Hacker News audience) who will read the code, run `make bench`, and try to break the sandbox. They need verifiable claims, a fail-closed posture, and a credible `SECURITY.md`.
 - **(Indirect) Platform/security teams**, who are not served by v1 but must find a clean seam to manage airlock centrally later.
 
@@ -60,6 +63,7 @@ A single self-contained static binary wraps any agent with a one-word prefix (`a
 - Org-wide audit aggregation and SIEM streaming (Splunk, Datadog, CrowdStrike, S3) and compliance retention
 - Org-wide threat intel and a global kill-switch
 - SSO / SCIM / RBAC and identity-bound approvals
+- Live, org-wide views of agent lineage (which agent started which sub-agent) and of external communication across a fleet; asynchronous team approvals of gated actions
 
 **Deferred to v0.2+:**
 - Windows support

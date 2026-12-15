@@ -140,7 +140,8 @@ Components never write to the terminal after start-up begins. They emit **notice
 Printed after PROC restores the terminal (PROC-STOP-011), before exiting:
 - session id, duration, the agent's exit status;
 - counts: requests (allowed, denied), prompts (by outcome), credential injections;
-- the top denied hosts (up to 5) with the `network.allow` fix;
+- the top denied hosts (up to 5) with the `network.allow` fix: hosts refused at admission only (not in the allowlist, a denied prompt, a private address);
+- denied actions (up to 5), listed apart from hosts, each as method, host and path with its rule ids, for example `DELETE api.github.com/repos/acme/app (github-rest-delete)`. Their host is already allowed, so the `network.allow` fix doesn't apply;
 - foreign-credential hints (CRED-CHK-005);
 - guard items and `airlock guard review` (GATE-GRD-015);
 - notices deferred during the interactive session;

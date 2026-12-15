@@ -57,7 +57,7 @@ Terms used throughout:
 
 ## Session-End Summary
 
-- [x] **CLI-SUM-001**: After the terminal is restored (PROC-STOP-011), the system shall print a summary to stderr with: session id; duration; the agent's exit status; counts of allowed and denied requests, prompts by outcome, and credential injections; up to 5 most-denied hosts with the `network.allow` fix; foreign-credential hints (CRED-CHK-005); guard items with the `airlock guard review` command; held notices; the seal status; and the replay command.
+- [x] **CLI-SUM-001**: After the terminal is restored (PROC-STOP-011), the system shall print a summary to stderr with: session id; duration; the agent's exit status; counts of allowed and denied requests, prompts by outcome, and credential injections; up to 5 most-denied hosts with the `network.allow` fix, counting only requests refused for their host; up to 5 denied gated actions, listed separately as method, host, path and rule ids; foreign-credential hints (CRED-CHK-005); guard items with the `airlock guard review` command; held notices; the seal status; and the replay command.
 
 ## Exit Codes
 

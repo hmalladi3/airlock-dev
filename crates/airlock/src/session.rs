@@ -178,6 +178,15 @@ struct Counts {
     injections: AtomicU64,
     prompts: Mutex<HashMap<String, u64>>,
     denied_hosts: Mutex<HashMap<String, u64>>,
+    /// Denied gated actions (`METHOD host/path (rule ids)`), in first-seen order.
+    denied_actions: Mutex<Vec<(String, u64)>>,
+    /// Requests whose gate denial was counted as an action; their `net.request` deny that
+    /// follows isn't a host denial.
+    action_requests: Mutex<HashMap<(String, String, String), u64>>,
+}
+
+fn field<'a>(d: &'a serde_json::Map<String, serde_json::Value>, k: &str) -> &'a str {
+    d.get(k).and_then(|v| v.as_str()).unwrap_or("")
 }
 
 impl Counts {
@@ -191,6 +200,23 @@ impl Counts {
                 }
                 Some("deny") => {
                     self.denied.fetch_add(1, Ordering::Relaxed);
+                    let key = (
+                        field(d, "method").to_string(),
+                        field(d, "host").to_string(),
+                        field(d, "path").to_string(),
+                    );
+                    let mut pending = self
+                        .action_requests
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner());
+                    if let Some(n) = pending.get_mut(&key) {
+                        *n -= 1;
+                        if *n == 0 {
+                            pending.remove(&key);
+                        }
+                        return;
+                    }
+                    drop(pending);
                     let host = d
                         .get("host")
                         .or_else(|| d.get("dest"))
@@ -212,6 +238,38 @@ impl Counts {
                 self.injections.fetch_add(1, Ordering::Relaxed);
             }
             EventType::GateDecision => {
+                if field(d, "kind") == "request" && decision == Some("deny") {
+                    let (m, h, path) = (field(d, "method"), field(d, "host"), field(d, "path"));
+                    let ids: Vec<&str> = d
+                        .get("rules")
+                        .and_then(|v| v.as_array())
+                        .map(|a| {
+                            a.iter()
+                                .filter_map(|r| r.get("id").and_then(|v| v.as_str()))
+                                .collect()
+                        })
+                        .unwrap_or_default();
+                    let label = if ids.is_empty() {
+                        format!("{m} {h}{path}")
+                    } else {
+                        format!("{m} {h}{path} ({})", ids.join(", "))
+                    };
+                    let mut a = self
+                        .denied_actions
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner());
+                    match a.iter_mut().find(|(l, _)| *l == label) {
+                        Some((_, n)) => *n += 1,
+                        None => a.push((label, 1)),
+                    }
+                    drop(a);
+                    *self
+                        .action_requests
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .entry((m.to_string(), h.to_string(), path.to_string()))
+                        .or_default() += 1;
+                }
                 // Decided without a prompt: no rule matched, a rule's own allow or deny, or a
                 // denial that never reached the developer.
                 const UNPROMPTED: [&str; 5] = [
@@ -1816,6 +1874,11 @@ pub fn run(args: RunArgs, env: SessionEnv) -> i32 {
         prompts,
         injections: counts.injections.load(Ordering::Relaxed),
         denied_hosts,
+        denied_actions: counts
+            .denied_actions
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone(),
         foreign_hints: broker
             .foreign_summary()
             .into_iter()
@@ -1877,6 +1940,67 @@ mod tests {
             ty: EventType::GateDecision,
             data,
         }
+    }
+
+    // A gated action's host is already allowed: it is listed as an action, not as a host to
+    // add to network.allow.
+    // @spec CLI-SUM-001
+    #[test]
+    fn sum_001_actions_apart_from_hosts() {
+        let c = Counts::default();
+        let ev = |ty, pairs: &[(&str, serde_json::Value)]| Event {
+            ev_ns: 0,
+            ty,
+            data: pairs
+                .iter()
+                .map(|(k, v)| (k.to_string(), v.clone()))
+                .collect(),
+        };
+        c.observe(&ev(
+            EventType::GateDecision,
+            &[
+                ("kind", "request".into()),
+                ("decision", "deny".into()),
+                ("outcome", "denied_noninteractive".into()),
+                ("host", "api.github.com".into()),
+                ("method", "DELETE".into()),
+                ("path", "/repos/a/b".into()),
+                (
+                    "rules",
+                    serde_json::json!([{"id": "github-rest-delete", "action": "prompt"}]),
+                ),
+            ],
+        ));
+        c.observe(&ev(
+            EventType::NetRequest,
+            &[
+                ("decision", "deny".into()),
+                ("host", "api.github.com".into()),
+                ("method", "DELETE".into()),
+                ("path", "/repos/a/b".into()),
+                ("mode", "intercept".into()),
+            ],
+        ));
+        c.observe(&ev(
+            EventType::NetRequest,
+            &[
+                ("decision", "deny".into()),
+                ("host", "example.org".into()),
+                ("method", "CONNECT".into()),
+                ("path", "/".into()),
+                ("mode", "tunnel".into()),
+            ],
+        ));
+        let hosts: Vec<_> = c.denied_hosts.lock().unwrap().keys().cloned().collect();
+        assert_eq!(hosts, vec!["example.org".to_string()]);
+        assert_eq!(
+            c.denied_actions.lock().unwrap().clone(),
+            vec![(
+                "DELETE api.github.com/repos/a/b (github-rest-delete)".to_string(),
+                1
+            )]
+        );
+        assert_eq!(c.denied.load(Ordering::Relaxed), 2);
     }
 
     // The summary counts prompts the developer saw, by outcome; decisions made without a prompt
