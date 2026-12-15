@@ -157,6 +157,9 @@ against processes outside the session. See [SECURITY.md](SECURITY.md).
   user.** Seatbelt doesn't mediate `KERN_PROCARGS2`. airlock zeroes the secrets in its own initial
   environment, and credentials reach requests through the proxy, never the agent's environment;
   other programs you run may still keep secrets in theirs.
+- **Linux: sandboxed processes can see other processes' command lines.** `/proc` is readable, as
+  for any user running `ps`, so a secret passed as a command-line argument to another program is
+  visible. Other processes' environment, memory and memory maps stay unreadable.
 - **The guard acts after the write.** Between the agent writing a hook or config key and the guard
   quarantining it there is a short window; airlock's own git operations are unaffected, but a
   program outside the session could run the file in that window.

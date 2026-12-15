@@ -864,7 +864,7 @@ fn repo_004_readme_order() {
     ] {
         assert!(compat.contains(s), "compat scenario {s:?} backs the README");
     }
-    for gap in ["LAN", "KERN_PROCARGS2", "guard", "Keychain"] {
+    for gap in ["LAN", "KERN_PROCARGS2", "command lines", "guard", "Keychain"] {
         assert!(r.contains(gap), "documented gap {gap}");
     }
 }
