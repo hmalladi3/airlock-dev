@@ -109,6 +109,7 @@ Terms used throughout:
 ## Built-in Base Layer and Presets
 
 - [x] **CLI-BASE-001**: The built-in base layer shall grant `filesystem.write` to `{project}` and `{tmp}`, `filesystem.read` to `~/.gitconfig`, `~/.config/git/config`, `~/.config/git/ignore`, `~/.config/git/attributes` and `~/.local/bin`, allow no network hosts, and set `network.unknown = "prompt"`.
+- [x] **CLI-BASE-002**: The system shall set `GH_CONFIG_DIR` in the agent's environment to `{tmp}/gh`, a directory it creates before the agent starts, containing a copy of `config.yml` from the inherited `GH_CONFIG_DIR` or else `~/.config/gh` when that file exists as a regular file of at most 1 MiB, read without following symlinks, and never a copy of `hosts.yml`.
 - [x] **CLI-PRE-001**: The system shall compile in the agent presets `claude-code`, `codex` and `cursor-agent`, and the toolchain presets `rust`, `node`, `python` and `go`, with the filesystem and network grants listed in the CLI LLD's preset tables.
 - [x] **CLI-PRE-007**: The `claude-code` and `codex` presets shall grant read, and not write, on exactly the Node install trees listed in the CLI LLD (*Node install trees*), and on no broader ancestor of them.
 - [x] **CLI-PRE-002**: No preset shall grant write access to a persistence path or include credentials or telemetry-only hosts.

@@ -159,6 +159,24 @@ requires = ["gh"]
 policy = 'network.allow = ["api.github.com"]'
 command = "gh api /zen"
 
+# gh refuses to start when ~/.config/gh/hosts.yml exists but can't be read, so each session
+# gets a private GH_CONFIG_DIR with a copy of config.yml only (CLI-BASE-002). The probe uses
+# the developer's own hosts.yml, or writes a token-free one on CI runners.
+[[scenario]]
+name = "gh starts with an existing hosts.yml"
+modes = ["fixture", "live"]
+requires = ["gh"]
+probe = 'test -f "$HOME/.config/gh/hosts.yml" || { test -n "$CI" && mkdir -p "$HOME/.config/gh" && printf "github.com:\n    user: ci\n" > "$HOME/.config/gh/hosts.yml"; }'
+command = 'test -n "$GH_CONFIG_DIR" && ! test -e "$GH_CONFIG_DIR/hosts.yml" && gh config get git_protocol && ! cat "$HOME/.config/gh/hosts.yml"'
+
+[[scenario]]
+name = "gh api with an existing hosts.yml"
+modes = ["live"]
+requires = ["gh"]
+probe = 'test -f "$HOME/.config/gh/hosts.yml" || { test -n "$CI" && mkdir -p "$HOME/.config/gh" && printf "github.com:\n    user: ci\n" > "$HOME/.config/gh/hosts.yml"; }'
+policy = 'network.allow = ["api.github.com"]'
+command = "gh api rate_limit --jq .resources.core.limit"
+
 [[scenario]]
 name = "curl intercepted and tunneled"
 modes = ["live"]

@@ -183,6 +183,41 @@ fn nest_001_session_var_and_exit() -> Result<(), Failed> {
     )
 }
 
+// The agent gets a private gh config dir, and the real one stays unreadable.
+// @spec CLI-BASE-002
+fn base_002_gh_config_dir_in_session() -> Result<(), Failed> {
+    let w = world();
+    let gh = w.home.join(".config/gh");
+    std::fs::create_dir_all(&gh).unwrap();
+    std::fs::write(gh.join("config.yml"), "git_protocol: https\n").unwrap();
+    std::fs::write(
+        gh.join("hosts.yml"),
+        "github.com:\n    oauth_token: gho_REAL\n",
+    )
+    .unwrap();
+    let r = session(
+        &w,
+        &[],
+        &["--non-interactive"],
+        &format!(
+            "env GH_CONFIG_DIR ; read {}",
+            gh.join("config.yml").display()
+        ),
+    );
+    check(r.code == 0, r.stderr.clone())?;
+    let lines = probe_lines(&w);
+    check(
+        lines
+            .first()
+            .is_some_and(|l| l.starts_with("ok /") && l.ends_with("/gh")),
+        format!("GH_CONFIG_DIR: {lines:?}"),
+    )?;
+    check(
+        lines.get(1).is_some_and(|l| l.starts_with("errno")),
+        format!("~/.config/gh stays protected: {lines:?}"),
+    )
+}
+
 // @spec CLI-RUN-006
 fn run_006_start_and_end() -> Result<(), Failed> {
     let w = world();
@@ -394,6 +429,10 @@ fn main() {
             nest_001_session_var_and_exit,
         ),
         t("run_006_start_and_end", run_006_start_and_end),
+        t(
+            "base_002_gh_config_dir_in_session",
+            base_002_gh_config_dir_in_session,
+        ),
         t("run_004_006_abort", run_004_006_abort),
         t(
             "run_004_untrusted_noninteractive",

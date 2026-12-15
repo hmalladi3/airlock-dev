@@ -85,6 +85,8 @@ pub fn uninstall(ca_der: &[u8], kc: &dyn Keychain) -> Result<String, String> {
 }
 
 /// Whether `ca_der` is in the login keychain.
+/// Whether this CA is in the login keychain (CLI-DOC-001 status, EGR-CA-003 rotation).
+// @spec CLI-DOC-001, EGR-CA-003
 pub fn installed(ca_der: &[u8], kc: &dyn Keychain) -> bool {
     if !cfg!(target_os = "macos") {
         return false;
@@ -102,7 +104,9 @@ pub fn installed(ca_der: &[u8], kc: &dyn Keychain) -> bool {
             &kcpath,
         ],
     ) {
-        Ok((0, out)) => !out.contains("SHA-1 hash:") || out.to_ascii_uppercase().contains(&sha1),
+        // `find-certificate -a` exits 0 with empty output when nothing matches: only a listed
+        // SHA-1 equal to this CA's counts.
+        Ok((0, out)) => out.to_ascii_uppercase().contains(&sha1),
         _ => false,
     }
 }

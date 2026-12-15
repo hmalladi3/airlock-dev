@@ -97,6 +97,50 @@ pub fn claude_config(home: &Path, env: &EnvSnapshot) -> ClaudeConfig {
     }
 }
 
+/// The largest `config.yml` copied into the session's gh config dir.
+const GH_CONFIG_MAX: u64 = 1 << 20;
+
+/// Create `{tmp}/gh` (0700) with a copy of the developer's gh `config.yml`, never `hosts.yml`,
+/// and return the `GH_CONFIG_DIR` assignment for the agent. `~/.config/gh` stays protected:
+/// gh refuses to start when `hosts.yml` exists but is unreadable, while a missing one is fine.
+/// The copy is best effort; a session never fails over it.
+// @spec CLI-BASE-002
+pub fn gh_config(home: &Path, env: &EnvSnapshot, tmp: &Path) -> (String, String) {
+    use std::io::{Read, Write};
+    use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
+    let dir = tmp.join("gh");
+    let made = std::fs::DirBuilder::new().mode(0o700).create(&dir).is_ok();
+    let src = match env.get("GH_CONFIG_DIR") {
+        Some(d) if Path::new(d).is_absolute() => PathBuf::from(d),
+        _ => home.join(".config/gh"),
+    }
+    .join("config.yml");
+    let content = std::fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+        .open(&src)
+        .ok()
+        .filter(|f| {
+            f.metadata()
+                .is_ok_and(|m| m.is_file() && m.len() <= GH_CONFIG_MAX)
+        })
+        .and_then(|f| {
+            let mut buf = vec![];
+            f.take(GH_CONFIG_MAX + 1).read_to_end(&mut buf).ok()?;
+            (buf.len() as u64 <= GH_CONFIG_MAX).then_some(buf)
+        });
+    if made && let Some(c) = content {
+        let _ = std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .custom_flags(libc::O_NOFOLLOW)
+            .open(dir.join("config.yml"))
+            .and_then(|mut f| f.write_all(&c));
+    }
+    ("GH_CONFIG_DIR".into(), dir.to_string_lossy().into_owned())
+}
+
 fn rel_components(path: &str) -> Result<Vec<String>, String> {
     let rest = path
         .strip_prefix("~/")

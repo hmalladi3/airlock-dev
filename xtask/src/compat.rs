@@ -185,7 +185,12 @@ pub fn run_suite(repo: &Path, mode: &str, out: &Path) -> i32 {
         .collect();
     let mut results = vec![];
     let mut failed = 0;
-    let base = std::env::temp_dir().join(format!("airlock-compat-{}", std::process::id()));
+    // Resolved: on macOS the temp dir is under the `/var` symlink, and a state dir spelled
+    // through a symlink leaves the session's TMPDIR unwritable (TODO: state dir canonicalization).
+    let tmp = std::env::temp_dir();
+    let base = std::fs::canonicalize(&tmp)
+        .unwrap_or(tmp)
+        .join(format!("airlock-compat-{}", std::process::id()));
     // The local fixture server, started once if a selected scenario uses it.
     let uses_fixture =
         |s: &Scenario| s.policy.contains("{fixture}") || s.command.contains("{fixture}");

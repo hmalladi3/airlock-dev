@@ -1064,6 +1064,75 @@ fn pre_005_claude_config_dir() {
     );
 }
 
+// @spec CLI-BASE-002
+#[test]
+fn base_002_gh_config_dir() {
+    use std::os::unix::fs::PermissionsExt;
+    let d = tempfile::tempdir().unwrap();
+    let home = d.path().join("home");
+    let gh = home.join(".config/gh");
+    std::fs::create_dir_all(&gh).unwrap();
+    std::fs::write(gh.join("config.yml"), b"git_protocol: ssh\n").unwrap();
+    std::fs::write(
+        gh.join("hosts.yml"),
+        b"github.com:\n    oauth_token: gho_REAL\n",
+    )
+    .unwrap();
+
+    // Default source: ~/.config/gh. Only config.yml is copied.
+    let tmp = d.path().join("tmp1");
+    std::fs::create_dir_all(&tmp).unwrap();
+    let (k, v) = seed::gh_config(&home, &env(&[]), &tmp);
+    assert_eq!(k, "GH_CONFIG_DIR");
+    assert_eq!(Path::new(&v), tmp.join("gh"));
+    assert_eq!(
+        std::fs::read(tmp.join("gh/config.yml")).unwrap(),
+        b"git_protocol: ssh\n"
+    );
+    assert!(
+        !tmp.join("gh/hosts.yml").exists(),
+        "hosts.yml is never copied"
+    );
+    assert_eq!(
+        std::fs::metadata(tmp.join("gh"))
+            .unwrap()
+            .permissions()
+            .mode()
+            & 0o777,
+        0o700
+    );
+
+    // An inherited GH_CONFIG_DIR is the source instead.
+    let other = d.path().join("other");
+    std::fs::create_dir_all(&other).unwrap();
+    std::fs::write(other.join("config.yml"), b"editor: vim\n").unwrap();
+    let tmp = d.path().join("tmp2");
+    std::fs::create_dir_all(&tmp).unwrap();
+    let e = env(&[("GH_CONFIG_DIR", other.to_str().unwrap())]);
+    seed::gh_config(&home, &e, &tmp);
+    assert_eq!(
+        std::fs::read(tmp.join("gh/config.yml")).unwrap(),
+        b"editor: vim\n"
+    );
+
+    // A symlinked or oversized config.yml isn't copied; the directory still exists.
+    let link = d.path().join("link");
+    std::fs::create_dir_all(&link).unwrap();
+    std::os::unix::fs::symlink(gh.join("hosts.yml"), link.join("config.yml")).unwrap();
+    let big = d.path().join("big");
+    std::fs::create_dir_all(&big).unwrap();
+    std::fs::write(big.join("config.yml"), vec![b'a'; (1 << 20) + 1]).unwrap();
+    let none = d.path().join("none");
+    for (i, src) in [&link, &big, &none].into_iter().enumerate() {
+        let tmp = d.path().join(format!("tmp-x{i}"));
+        std::fs::create_dir_all(&tmp).unwrap();
+        let e = env(&[("GH_CONFIG_DIR", src.to_str().unwrap())]);
+        seed::gh_config(&home, &e, &tmp);
+        assert!(tmp.join("gh").is_dir(), "{src:?}");
+        assert!(!tmp.join("gh/config.yml").exists(), "{src:?}");
+    }
+}
+
 // @spec CLI-SEED-001
 #[test]
 fn seed_001_create() {

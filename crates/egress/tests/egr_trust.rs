@@ -417,21 +417,40 @@ fn trust_007_refresh_rebuilds() {
 struct Kc {
     gui: bool,
     runs: Mutex<Vec<Vec<String>>>,
-    present: Mutex<bool>,
+    /// SHA-1 (upper hex) of the CA in the keychain, set by `add-trusted-cert`.
+    present: Mutex<Option<String>>,
+}
+
+/// SHA-1 of the first certificate in a PEM file, as `security -Z` prints it.
+fn pem_sha1(path: &str) -> String {
+    use base64::Engine;
+    use sha1::Digest;
+    let pem = fs::read_to_string(path).unwrap();
+    let b64: String = pem.lines().filter(|l| !l.starts_with("-----")).collect();
+    let der = base64::engine::general_purpose::STANDARD
+        .decode(b64)
+        .unwrap();
+    hex::encode_upper(sha1::Sha1::digest(der))
 }
 
 impl Keychain for Kc {
     fn run(&self, argv: &[String]) -> std::io::Result<(i32, String)> {
         self.runs.lock().unwrap().push(argv.to_vec());
-        let present = *self.present.lock().unwrap();
+        let present = self.present.lock().unwrap().clone();
         Ok(match argv.get(1).map(String::as_str) {
-            Some("find-certificate") => (if present { 0 } else { 44 }, String::new()),
+            // Like the real tool with `-a`: exit 0 and empty output when nothing matches.
+            Some("find-certificate") => (
+                0,
+                present.map_or(String::new(), |h| {
+                    format!("SHA-1 hash: {h}\nkeychain: \"login\"\n")
+                }),
+            ),
             Some("add-trusted-cert") => {
-                *self.present.lock().unwrap() = true;
+                *self.present.lock().unwrap() = Some(pem_sha1(argv.last().unwrap()));
                 (0, String::new())
             }
             Some("delete-certificate") => {
-                *self.present.lock().unwrap() = false;
+                *self.present.lock().unwrap() = None;
                 (0, String::new())
             }
             _ => (0, String::new()),
@@ -442,7 +461,7 @@ impl Keychain for Kc {
     }
 }
 
-// @spec EGR-CMD-001, EGR-CMD-002, EGR-CMD-003, EGR-CMD-004
+// @spec EGR-CMD-001, EGR-CMD-002, EGR-CMD-003, EGR-CMD-004, CLI-DOC-001
 #[test]
 fn cmd_001_004_install_uninstall() {
     let d = tempfile::tempdir().unwrap();
@@ -473,6 +492,16 @@ fn cmd_001_004_install_uninstall() {
         assert!(trust_cmd::installed(&c.cert_der(), &kc));
 
         trust_cmd::uninstall(&c.cert_der(), &kc).unwrap();
+        assert!(
+            !trust_cmd::installed(&c.cert_der(), &kc),
+            "empty listing: not installed"
+        );
+        *kc.present.lock().unwrap() = Some("0".repeat(40));
+        assert!(
+            !trust_cmd::installed(&c.cert_der(), &kc),
+            "another certificate: not installed"
+        );
+        *kc.present.lock().unwrap() = None;
         let runs = kc.runs.lock().unwrap().clone();
         let del = runs
             .iter()
@@ -515,7 +544,11 @@ fn ca_003_rotate() {
         gui: true,
         ..Kc::default()
     };
-    *kc.present.lock().unwrap() = true;
+    // The old CA is the one in the keychain.
+    *kc.present.lock().unwrap() = Some({
+        use sha1::Digest;
+        hex::encode_upper(sha1::Sha1::digest(old.cert_der()))
+    });
     trust_cmd::rotate(&state, &t, "dev", "box", &kc).unwrap();
     let new = Ca::load_or_create(&state, "dev", "box").unwrap();
     assert_ne!(old.fingerprint(), new.fingerprint());
