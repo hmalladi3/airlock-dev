@@ -115,6 +115,17 @@ protected_refs = ["refs/heads/prod"]  # union; any layer may add
 review_paths = ["scripts/git-hooks/**"]
 ```
 
+### Schema stability
+
+`airlock.toml` is meant to be committed to many repositories, so its schema is a compatibility contract, independent of the binary's version:
+
+- A `version = 1` file (or one with no `version`) parses with the same meaning in every 0.x and 1.x release.
+- Keys are only added. None is renamed, removed or repurposed, and no default is loosened.
+- Unknown keys are rejected (`deny_unknown_fields`). Typos fail loudly, and a file using a newer key fails closed on an older binary instead of running without the rule. This is also why no namespace needs reserving: adding a section later breaks no v1 file.
+- A breaking change requires `version = 2`, which a file opts into; until then any other value is an error.
+
+The user-facing reference is `docs/airlock-toml.md`.
+
 ### Top-level keys
 
 | Key | Type | Rule |

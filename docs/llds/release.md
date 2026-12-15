@@ -166,6 +166,7 @@ Runs on the developer's machine; prints a Markdown table and writes `bench/resul
   - the release signing public key and how to verify releases.
 - **CLA:** CLA Assistant (GitHub App) with an Apache-style Individual CLA and a Corporate CLA, required on every PR before merge. Configured before the first external PR.
 - **`CONTRIBUTING.md`:** the LID workflow (HLD → LLD → EARS → tests → code), `@spec` annotations, how to run tests, bench and the compat suite.
+- **`docs/airlock-toml.md`:** the user reference for policy files: the stability contract, the layers, every top-level key in POL's table with the files that may set it, and the design guarantees and refusals (protected and persistence paths, project-layer limits, no denies inside the project, no allowlist-only environment, sub-agents inheriting their parent's limits). Each TOML example names its file on its first line and parses as that layer.
 - **`CODE_OF_CONDUCT.md`:** Contributor Covenant 2.1.
 - **Organization:** the standalone GitHub organization `airlock-sh` (`github.com/airlock-sh/airlock`); commits authored by `hmalladi3` or CLA-signed contributors only.
 - **README** (in this order):
@@ -176,7 +177,7 @@ Runs on the developer's machine; prints a Markdown table and writes `bench/resul
   5. presets (`claude-code`, `codex`, `cursor-agent`) and toolchains;
   6. the benchmark table from `make bench` with the reference hardware;
   7. how it works (one diagram), the threat model and its limits (the documented gaps: macOS LAN exposure, `KERN_PROCARGS2`, guard window, Keychain-only clients);
-  8. install alternatives and verification; enterprise extension seams; **open source and enterprise**: what this CLI does (one developer's machine, local policy, local `airlock sessions` / `airlock replay`) and what the separate Enterprise Control Plane on the roadmap covers (org-wide live lineage and external communication across fleets, central policy enforcement, asynchronous team approvals); license.
+  8. install alternatives and verification; the `airlock.toml` stability contract (POL *Schema stability*) with a link to `docs/airlock-toml.md`, the key reference; enterprise extension seams; **open source and enterprise**: what this CLI does (one developer's machine, local policy, local `airlock sessions` / `airlock replay`) and what the separate Enterprise Control Plane on the roadmap covers (org-wide live lineage and external communication across fleets, central policy enforcement, asynchronous team approvals); license.
 - **README positioning:**
   - Performance claims quote measured numbers only: pre-spawn setup against its < 1.5 ms bar, the end-to-end delta to the agent's `exec`, per-request latency, idle rss, and the macOS Seatbelt costs measured in development (profile compile 3.7–5.6 ms on a cache miss, cached apply 14–23 µs).
   - Stack auto-detection belongs to `airlock init` alone; `airlock run` detects only the agent command (POL-PROV-005).

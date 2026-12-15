@@ -1193,3 +1193,25 @@ fn inline_network_table_is_equivalent() {
     assert_eq!(l.network.loopback_ports[0].value, 3000);
     rejects(User, "network = { allw = [] }\n", "POL-FILE-001");
 }
+
+// Every example in the user reference parses as the file it names on its first line.
+// @spec REL-REPO-008
+#[test]
+fn reference_examples_parse() {
+    let doc = std::fs::read_to_string(
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../docs/airlock-toml.md"),
+    )
+    .unwrap();
+    let mut n = 0;
+    for block in doc.split("```toml\n").skip(1) {
+        let body = &block[..block.find("```").unwrap()];
+        let kind = match body.lines().next().unwrap() {
+            "# file: airlock.toml" => Project,
+            "# file: ~/.config/airlock/config.toml" => User,
+            other => panic!("example without a file line: {other}"),
+        };
+        accepts(kind, body);
+        n += 1;
+    }
+    assert!(n >= 8, "{n} examples");
+}

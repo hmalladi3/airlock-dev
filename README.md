@@ -171,6 +171,17 @@ A project's `airlock.toml` can add grants too, limited to paths inside the proje
 
 `airlock policy explain` prints the resolved policy with each rule's source.
 
+### `airlock.toml` is stable
+
+[docs/airlock-toml.md](docs/airlock-toml.md) lists every key, which file may set it, and what
+airlock refuses on purpose. The schema is a compatibility contract you can commit to a repo:
+
+- a `version = 1` file keeps parsing, with the same meaning, in every 0.x and 1.x release;
+- keys are only ever added, never renamed, removed or repurposed;
+- unknown keys are errors, so a typo fails loudly and a newer file fails closed on an older
+  airlock instead of running without the rule it asked for;
+- a breaking change would need `version = 2`, which a file opts into.
+
 ## Benchmarks
 
 `make bench` reproduces these numbers on your machine; [docs/bench.md](docs/bench.md) describes

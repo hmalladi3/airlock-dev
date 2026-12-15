@@ -1012,6 +1012,37 @@ fn repo_007_open_source_and_enterprise() {
     );
 }
 
+// @spec REL-REPO-008
+#[test]
+fn repo_008_policy_reference() {
+    let doc = read("docs/airlock-toml.md");
+    has_all(
+        "docs/airlock-toml.md",
+        &doc,
+        &[
+            "## Stability",
+            "version = 2",
+            "Unknown keys are errors",
+            "## Design guarantees and explicit refusals",
+            "**/.env*",
+        ],
+    );
+    // Every top-level key in the policy design's table.
+    let lld = read("docs/llds/policy-model.md");
+    let table =
+        &lld[lld.find("### Top-level keys").unwrap()..lld.find("### Access modes").unwrap()];
+    for row in table.lines().filter(|l| l.starts_with("| `")) {
+        let key = row.split('`').nth(1).unwrap();
+        assert!(doc.contains(&format!("`{key}`")), "reference lacks {key}");
+    }
+    let r = read("README.md");
+    has_all(
+        "README",
+        &r,
+        &["docs/airlock-toml.md", "version = 1", "only ever added"],
+    );
+}
+
 // @spec REL-REPO-005
 #[test]
 fn repo_005_demo() {

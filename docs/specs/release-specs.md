@@ -93,6 +93,7 @@ Terms used throughout:
 - [x] **REL-REPO-005**: `demo/record.sh` shall reproduce the README demo with a scripted fake agent and no API keys, showing a denied read of `~/.ssh/id_ed25519`, a blocked exfiltration of `GITHUB_TOKEN` in which only the placeholder exists, and a denied force-push prompt.
 - [x] **REL-REPO-006**: The README's unattended section shall state: that a session is non-interactive without a terminal on stdin and stdout, in the background, or with `--non-interactive`; that what would prompt is denied at once with a 403 naming the rule; that airlock exits with the agent's status; that an untrusted `airlock.toml` stops the start with exit 125 until `airlock policy trust`; that the guard's review runs later with `airlock guard review`; that parallel sessions are separate; that sub-agents share their parent's sandbox and a nested `airlock run` is refused; and `airlock sessions` for review.
 - [x] **REL-REPO-007**: The README's open source and enterprise section shall describe the Enterprise Control Plane only as a separate product on the roadmap, not in this repository.
+- [x] **REL-REPO-008**: `docs/airlock-toml.md` shall state the schema stability contract and document every top-level policy key; each TOML example in it shall parse as the layer its first line names; the README shall state the contract and link to it.
 
 ## Versioning
 
