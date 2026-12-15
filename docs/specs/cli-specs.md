@@ -108,17 +108,17 @@ Terms used throughout:
 
 ## Built-in Base Layer and Presets
 
-- [x] **CLI-BASE-001**: The built-in base layer shall grant `filesystem.write` to `{project}` and `{tmp}`, `filesystem.read` to `~/.gitconfig`, `~/.config/git/config`, `~/.config/git/ignore` and `~/.config/git/attributes`, allow no network hosts, and set `network.unknown = "prompt"`.
+- [x] **CLI-BASE-001**: The built-in base layer shall grant `filesystem.write` to `{project}` and `{tmp}`, `filesystem.read` to `~/.gitconfig`, `~/.config/git/config`, `~/.config/git/ignore`, `~/.config/git/attributes` and `~/.local/bin`, allow no network hosts, and set `network.unknown = "prompt"`.
 - [x] **CLI-PRE-001**: The system shall compile in the agent presets `claude-code`, `codex` and `cursor-agent`, and the toolchain presets `rust`, `node`, `python` and `go`, with the filesystem and network grants listed in the CLI LLD's preset tables.
 - [x] **CLI-PRE-007**: The `claude-code` and `codex` presets shall grant read, and not write, on exactly the Node install trees listed in the CLI LLD (*Node install trees*), and on no broader ancestor of them.
 - [x] **CLI-PRE-002**: No preset shall grant write access to a persistence path or include credentials or telemetry-only hosts.
-- [x] **CLI-PRE-003**: The presets shall declare these seeds: `claude-code` — dir `~/.claude`, file `~/.claude/.claude.json` as a copy of `~/.claude.json`, or `{}` if that doesn't exist; `codex` — `~/.codex`; `cursor-agent` — `~/.cursor`; `rust` — `~/.cargo/registry`, `~/.cargo/git`; `node` — `~/.npm`; `python` — `~/.cache/pip`, `~/.cache/uv`; `go` — `~/go/pkg/mod` and the Go build cache.
+- [x] **CLI-PRE-003**: The presets shall declare these seeds: `claude-code` — dir `~/.claude`, file `~/.claude/.claude.json` as a copy of `~/.claude.json`, or `{}` if that doesn't exist; `codex` — `~/.codex`; `cursor-agent` — `~/.cursor`; `rust` — `~/.cargo/registry`, `~/.cargo/git`; `node` — `~/.npm`, `~/.yarn/berry`; `python` — `{cache_home}/pip`, `{cache_home}/uv`; `go` — `~/go/pkg/mod`, `~/go/pkg/sumdb` and the Go build cache.
 - [x] **CLI-PRE-004**: No preset shall set `[ipc] posix_shm`.
 - [x] **CLI-PRE-005**: Where `CLAUDE_CONFIG_DIR` is not set in the inherited environment, the `claude-code` preset shall set it to `~/.claude` in the agent's environment. Where it is set, the preset shall grant write on that directory instead of `~/.claude` and declare no seeds.
 - [x] **CLI-INIT-015**: When the selected preset is `claude-code`, `init` shall state that sessions inside airlock keep Claude Code's state in `~/.claude/.claude.json`, seeded once from `~/.claude.json`, and that the two no longer sync afterwards.
 - [x] **CLI-PRE-006**: The `claude-code` preset shall not grant write on `~/.claude.json`.
 - [x] **CLI-SEED-001**: After the trust gate and before path canonicalization, `run` and `init` shall create each seed directory declared by an applied preset that doesn't exist, with mode `0700` and missing parents under home created the same way, and then each seed file that doesn't exist, with its declared content (or a copy of its declared source file, read without following symlinks, or the declared fallback content if the source doesn't exist) and mode `0600`. Every creation shall be exclusive, relative to a directory handle, and shall not follow symlinks. Existing files and directories shall never be modified.
-- [x] **CLI-SEED-002**: The system shall accept seed files and dirs only from compiled-in presets, and only at paths under home that are outside protected and persistence paths.
+- [x] **CLI-SEED-002**: The system shall accept seed files and dirs only from compiled-in presets, and only at paths under home, `{cache_home}` or `{data_home}` that are outside protected and persistence paths.
 - [x] **CLI-SEED-003**: The system shall create seed files and dirs only for presets applied by the preset hint, the built-in, managed or user layers, or a project file that has passed the trust gate.
 
 ## User Settings

@@ -783,6 +783,7 @@ fn base_001_layer() {
         "~/.config/git/config",
         "~/.config/git/ignore",
         "~/.config/git/attributes",
+        "~/.local/bin",
     ] {
         assert!(reads.contains(&p), "{p}: {reads:?}");
     }
@@ -860,7 +861,7 @@ fn pre_001_presets() {
     let go_cache = if cfg!(target_os = "macos") {
         "~/Library/Caches/go-build"
     } else {
-        "~/.cache/go-build"
+        "{cache_home}/go-build"
     };
     // cursor-agent waits for its gated check (TODO: cursor-agent files and hosts, REL-COMPAT-004).
     // The Node install trees of claude-code and codex are checked in pre_007.
@@ -901,25 +902,30 @@ fn pre_001_presets() {
         ),
         (
             "node",
-            &["~/.nvm", "~/.volta", "~/.fnm"],
+            &["~/.nvm", "~/.volta", "~/.fnm", "~/.yarn"],
             &[
                 "~/.npm",
-                "~/.cache/yarn",
+                "{cache_home}/yarn",
                 "~/.yarn/berry",
-                "~/.local/share/pnpm",
+                "{data_home}/pnpm",
             ],
             &["registry.npmjs.org", "registry.yarnpkg.com"],
         ),
         (
             "python",
-            &["~/.pyenv", "~/.local/share/uv/python"],
-            &["~/.cache/pip", "~/.cache/uv"],
+            &[
+                "~/.pyenv",
+                "{data_home}/uv/python",
+                "{data_home}/uv/tools",
+                "{data_home}/pipx",
+            ],
+            &["{cache_home}/pip", "{cache_home}/uv"],
             &["pypi.org", "files.pythonhosted.org"],
         ),
         (
             "go",
             &[],
-            &["~/go/pkg/mod", go_cache],
+            &["~/go/pkg/mod", "~/go/pkg/sumdb", go_cache],
             &["proxy.golang.org", "sum.golang.org"],
         ),
     ];
@@ -1011,19 +1017,22 @@ fn pre_003_seeds() {
         seed::seeds_for("rust", p, &e).dirs,
         ["~/.cargo/registry", "~/.cargo/git"]
     );
-    assert_eq!(seed::seeds_for("node", p, &e).dirs, ["~/.npm"]);
+    assert_eq!(
+        seed::seeds_for("node", p, &e).dirs,
+        ["~/.npm", "~/.yarn/berry"]
+    );
     assert_eq!(
         seed::seeds_for("python", p, &e).dirs,
-        ["~/.cache/pip", "~/.cache/uv"]
+        ["{cache_home}/pip", "{cache_home}/uv"]
     );
     let go_cache = if cfg!(target_os = "macos") {
         "~/Library/Caches/go-build"
     } else {
-        "~/.cache/go-build"
+        "{cache_home}/go-build"
     };
     assert_eq!(
         seed::seeds_for("go", p, &e).dirs,
-        ["~/go/pkg/mod", go_cache]
+        ["~/go/pkg/mod", "~/go/pkg/sumdb", go_cache]
     );
     for n in builtin::PRESET_NAMES
         .iter()
@@ -1062,7 +1071,7 @@ fn seed_001_create() {
     let home = d.path();
     std::fs::write(home.join(".claude.json"), b"{\"a\":1}").unwrap();
     let seeds = seed::seeds_for("claude-code", Platform::host(), &env(&[]));
-    let made = seed::create(home, &seeds, Platform::host()).unwrap();
+    let made = seed::create(&locs(home), &seeds, Platform::host()).unwrap();
     assert_eq!(
         made,
         [home.join(".claude"), home.join(".claude/.claude.json")]
@@ -1089,7 +1098,7 @@ fn seed_001_create() {
     std::fs::write(&f, b"changed").unwrap();
     let ino = std::fs::metadata(&f).unwrap().ino();
     assert!(
-        seed::create(home, &seeds, Platform::host())
+        seed::create(&locs(home), &seeds, Platform::host())
             .unwrap()
             .is_empty()
     );
@@ -1099,13 +1108,13 @@ fn seed_001_create() {
     // Fallback content; missing parents under home; no symlink following.
     let d = tempfile::tempdir().unwrap();
     let home = d.path();
-    seed::create(home, &seeds, Platform::host()).unwrap();
+    seed::create(&locs(home), &seeds, Platform::host()).unwrap();
     assert_eq!(
         std::fs::read(home.join(".claude/.claude.json")).unwrap(),
         b"{}"
     );
     let made = seed::create(
-        home,
+        &locs(home),
         &seed::seeds_for("python", Platform::host(), &env(&[])),
         Platform::host(),
     )
@@ -1128,7 +1137,7 @@ fn seed_001_create() {
     let elsewhere = tempfile::tempdir().unwrap();
     std::os::unix::fs::symlink(elsewhere.path(), home.join(".npm")).unwrap();
     let _ = seed::create(
-        home,
+        &locs(home),
         &seed::seeds_for("node", Platform::host(), &env(&[])),
         Platform::host(),
     );
@@ -1143,7 +1152,7 @@ fn seed_001_create() {
     let secret = elsewhere.path().join("secret");
     std::fs::write(&secret, b"TOKEN").unwrap();
     std::os::unix::fs::symlink(&secret, home.join(".claude.json")).unwrap();
-    let _ = seed::create(home, &seeds, Platform::host());
+    let _ = seed::create(&locs(home), &seeds, Platform::host());
     let copied = std::fs::read(home.join(".claude/.claude.json")).unwrap_or_default();
     assert_ne!(copied, b"TOKEN");
 }
@@ -1154,7 +1163,7 @@ fn seed_002_validate() {
     let home = Path::new("/home/dev");
     let p = Platform::host();
     assert_eq!(
-        seed::validate("~/.codex", home, p).unwrap(),
+        seed::validate("~/.codex", &locs(home), p).unwrap(),
         home.join(".codex")
     );
     for bad in [
@@ -1165,9 +1174,64 @@ fn seed_002_validate() {
         "~/.bashrc",
         "~/.config/airlock/x",
         "relative",
+        "{cache_home}",
+        "{cache_home}/airlock/x",
+        "{bogus}/x",
     ] {
-        assert!(seed::validate(bad, home, p).is_err(), "{bad}");
+        assert!(seed::validate(bad, &locs(home), p).is_err(), "{bad}");
     }
+    // The XDG cache and data homes, wherever they are.
+    let l = Locations::resolve(
+        home,
+        &env(&[
+            ("XDG_CACHE_HOME", "/xdg/cache"),
+            ("XDG_DATA_HOME", "/xdg/data"),
+        ]),
+    );
+    assert_eq!(
+        seed::validate("{cache_home}/uv", &l, p).unwrap(),
+        Path::new("/xdg/cache/uv")
+    );
+    assert_eq!(
+        seed::validate("{data_home}/pnpm", &l, p).unwrap(),
+        Path::new("/xdg/data/pnpm")
+    );
+    assert!(seed::validate("{cache_home}/airlock", &l, p).is_err());
+}
+
+// Seeds under an XDG cache home outside home: created inside it when it exists, skipped when
+// it doesn't (a grant on a missing path is inert anyway).
+// @spec CLI-SEED-001, CLI-SEED-002
+#[test]
+fn seed_001_002_xdg_cache_home_outside_home() {
+    let h = tempfile::tempdir().unwrap();
+    let c = tempfile::tempdir().unwrap();
+    let l = Locations::resolve(
+        h.path(),
+        &env(&[("XDG_CACHE_HOME", c.path().to_str().unwrap())]),
+    );
+    let seeds = seed::seeds_for("python", Platform::host(), &env(&[]));
+    let made = seed::create(&l, &seeds, Platform::host()).unwrap();
+    assert_eq!(made, [c.path().join("pip"), c.path().join("uv")]);
+    assert_eq!(
+        std::fs::metadata(c.path().join("uv"))
+            .unwrap()
+            .permissions()
+            .mode()
+            & 0o777,
+        0o700
+    );
+    assert!(!h.path().join(".cache").exists());
+    let l = Locations::resolve(
+        h.path(),
+        &env(&[("XDG_CACHE_HOME", c.path().join("missing").to_str().unwrap())]),
+    );
+    assert!(
+        seed::create(&l, &seeds, Platform::host())
+            .unwrap()
+            .is_empty()
+    );
+    assert!(!c.path().join("missing").exists());
 }
 
 // @spec CLI-SEED-003

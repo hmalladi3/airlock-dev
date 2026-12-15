@@ -81,8 +81,7 @@ The supervisor reports the exact lost list to the CLI banner and to `session.sta
 | `/etc` entries: `ld.so.cache`, `ld.so.conf`, `ld.so.conf.d`, `localtime`, `passwd`, `group`, `nsswitch.conf`, `hosts`, `resolv.conf`, `host.conf`, `gai.conf`, `ssl`, `ca-certificates`, `pki`, `alternatives`, `os-release`, `lsb-release`, `debian_version`, `redhat-release`, `system-release`, `alpine-release`, `mime.types`, `gitconfig` | read | Dynamic linking, user lookup, TLS roots, OS identification (pip's `distro` opens the release files it finds and fails on a denial), git's system config (git aborts when it exists but can't be read) |
 | `/dev/null`, `/dev/zero`, `/dev/full`, `/dev/random`, `/dev/urandom`, `/dev/tty`, `/dev/ptmx` | write | Standard devices |
 | The session's pty slave (`/dev/pts/<N>`), interactive sessions only | write | The agent's terminal. **Not** the whole `/dev/pts`: other entries are the developer's other terminals, including the one airlock runs on. |
-| `/proc`: `cpuinfo`, `meminfo`, `stat`, `loadavg`, `uptime`, `version`, `filesystems`, `mounts`, `sys/kernel`, `sys/vm/overcommit_memory` | read | System introspection |
-| `/proc/self` as resolved in the pre-`exec` child, i.e. the **agent's own** `/proc/<pid>` | read | Own-process introspection (see `/proc` exposure) |
+| `/proc` (the whole mount) | read | System and own-process introspection for the agent **and every descendant** (see `/proc` exposure) |
 | `/sys/fs/cgroup`, `/sys/devices/system/cpu` | read | CPU-count detection (Go, Rust, Node) |
 | `{tmp}` | write | Per-session temp dir. `TMPDIR` points here. |
 
@@ -96,16 +95,12 @@ The supervisor reports the exact lost list to the CLI banner and to `session.sta
 
 `/proc/<pid>/environ` of any same-uid process is readable by any other. Yama restricts attach, not read. That includes the developer's shell, which may hold exported tokens.
 
-Landlock grants by directory hierarchy, so "every process's own `/proc/<pid>`" cannot be granted. The design is:
+Landlock grants by directory hierarchy, so "every process's own `/proc/<pid>`" can't be granted on its own: a grant on the agent's `/proc/<pid>` covers the agent but not its children, and every process a session starts is a child of the agent. Denying children their own `/proc/self` broke real tools (verified 2026-12-14): libuv reads `/proc/self/stat` for `process.memoryUsage()`, so Yarn 2+ (and any Node tool that reports memory) fails with `EACCES … uv_resident_set_memory` when the agent runs it. The design is:
 
-- **Grant only** the system-wide entries above, plus the agent's **own** `/proc/<pid>` directory, resolved by opening `/proc/self` in the child just before `exec`.
-- Descendants of the agent do **not** get their own `/proc/<pid>`. Most tools handle the resulting `EACCES`:
-  - Python falls back from `/proc/self/fd` to `close_range`.
-  - Rust `current_exe` uses `readlink`, which isn't mediated.
-  - glibc `pthread_getattr_np` and Go's cgroup-based GOMAXPROCS degrade quietly.
-
-  The REL compatibility matrix verifies this.
-- The supervisor makes itself **non-dumpable** (`PR_SET_DUMPABLE 0`) at startup, before reading any secret. Its `/proc/<pid>/{environ,mem,fd}` are then inaccessible to same-uid processes. `cmdline` stays readable, so **secrets never go in airlock's argv**.
+- **Grant `/proc` read as a whole**, and rely on Landlock's **ptrace scoping** for other processes' sensitive files. Since the first Landlock ABI (5.13), a process in a Landlock domain fails `ptrace_may_access` against any process outside that domain or its nested domains, in every access mode. The `/proc/<pid>` files that carry secrets are gated on that check: `environ`, `mem`, `maps`, `smaps`, `pagemap`, `auxv`, `stack`, `syscall`, `io`, the `fd/<n>` and `map_files` links, `cwd`, `root` and `exe`. So the developer's shell, the supervisor and any other session stay closed (verified on 6.8 and 5.15: `environ`, `mem` and `maps` of an outside same-uid process fail with `EACCES`).
+- **What a sandboxed process can see of processes outside the session:** what `ps` shows any user on a default Linux system: `cmdline`, `comm`, `stat`, `status`, the list of open fd numbers (not their targets), and `cgroup`. A secret passed on another process's command line is visible, as it already is to every user of the machine. The supervisor never puts secrets in its own argv.
+- Within the session, processes see each other's `/proc` entries fully. They are all the agent.
+- The supervisor also makes itself **non-dumpable** (`PR_SET_DUMPABLE 0`) at startup, before reading any secret: its `/proc/<pid>/{environ,mem,fd}` are then inaccessible even to same-uid processes outside any sandbox. `cmdline` stays readable, so **secrets never go in airlock's argv**.
 
 ## Syscalls: seccomp-bpf
 
@@ -248,7 +243,7 @@ It allows the signal only if every target process is a **session descendant**, i
 | Behavior | Linux | macOS | Why it differs |
 |---|---|---|---|
 | Wildcard bind and `listen` | Rewritten to loopback: no LAN exposure | Allowed. Seatbelt's `localhost` filter matches `0.0.0.0`, and inbound LAN connections were accepted in testing (2026-12-10). | Seatbelt can't express this. Documented gap. |
-| Reading other processes' environment | Blocked (curated `/proc`) | **Not blockable.** `KERN_PROCARGS2` works from inside Seatbelt. | Documented gap. Mitigations live in CRED and PROC. |
+| Reading other processes' environment | Blocked (Landlock ptrace scoping on `/proc/<pid>/environ`) | **Not blockable.** `KERN_PROCARGS2` works from inside Seatbelt. | Documented gap. Mitigations live in CRED and PROC. |
 
 ## Decisions & Alternatives
 
@@ -257,7 +252,7 @@ It allows the signal only if every target process is a **session descendant**, i
 | Connect, bind and listen enforcement | User notification + `pidfd_getfd` emulation; the supervisor performs the call | Landlock ABI 4 port rules; `FLAG_CONTINUE`; `NOTIF_ADDFD` | Port rules don't see addresses. `CONTINUE` is TOCTOU. `ADDFD` loses the agent's socket state. |
 | Wildcard binds | Rewrite to loopback (user decision D3) | Deny; allow | Denying breaks dev servers that default to `0.0.0.0`/`::`. Allowing exposes them on the LAN. |
 | Abstract unix sockets | Denied (bind and connect) | Session prefix | No macOS meaning. Host services listen there. Few tools need them. |
-| `/proc` | Curated system entries plus the agent's own pid dir (user decision D4) | Full tree | The full tree leaks every same-uid process's environment. |
+| `/proc` | Full tree, read-only, with Landlock's ptrace scoping keeping other processes' `environ`, `mem`, `maps` and fd targets closed (revises D4, 2026-12-14) | Curated system entries plus the agent's own pid dir (D4, 2026-12-10) | D4 assumed the full tree leaks every same-uid process's environment; Landlock's ptrace scoping blocks that (verified on 6.8 and 5.15). The curated set denied every descendant its own `/proc/self`, which broke Yarn 2+ and any Node tool reporting memory. The cost is `ps`-level visibility (`cmdline`, `status`) of other processes. |
 | `/dev/pts` and `/dev/shm` | Session slave only; no shm by default | Whole tree | Other terminals (keystroke theft, prompt spoofing); other apps' shared memory. |
 | Signal isolation below 6.12 | Trap `kill` family and allow only descendants | Deny only supervisor pids | The agent could otherwise signal any same-uid host process. Trapping restores parity with macOS's same-sandbox rule. |
 | Landlock ABI 1 | Supported, `EXDEV` documented (user decision D5) | Raise floor to 5.19 | Keeps stock Ubuntu 22.04. |

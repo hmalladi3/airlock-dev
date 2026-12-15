@@ -217,6 +217,8 @@ impl P<'_> {
             home: "/home".into(),
             project: "/project".into(),
             tmp: "/tmp".into(),
+            cache_home: "/cache".into(),
+            data_home: "/data".into(),
         };
         expand(&r.value, &t).map(|_| ()).map_err(|e| PolicyError {
             file: Some(PathBuf::from(&self.source.location)),

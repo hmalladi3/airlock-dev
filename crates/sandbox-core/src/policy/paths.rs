@@ -14,6 +14,8 @@ pub struct Tokens {
     pub home: PathBuf,
     pub project: PathBuf,
     pub tmp: PathBuf,
+    pub cache_home: PathBuf,
+    pub data_home: PathBuf,
 }
 
 fn bad(raw: &str, why: &str) -> PolicyError {
@@ -26,7 +28,7 @@ fn bad(raw: &str, why: &str) -> PolicyError {
     }
 }
 
-/// Expand `~`, `{home}`, `{project}` and `{tmp}`, then check the result is absolute with no
+/// Expand `~`, `{home}`, `{project}`, `{tmp}`, `{cache_home}` and `{data_home}`, then check the result is absolute with no
 /// empty or `..` components (POL-PATH-001, POL-PATH-002). Never expands environment variables.
 // @spec POL-PATH-001, POL-PATH-002
 pub fn expand(raw: &str, tokens: &Tokens) -> Result<PathBuf, PolicyError> {
@@ -40,13 +42,15 @@ pub fn expand(raw: &str, tokens: &Tokens) -> Result<PathBuf, PolicyError> {
             ("{home}", &tokens.home),
             ("{project}", &tokens.project),
             ("{tmp}", &tokens.tmp),
+            ("{cache_home}", &tokens.cache_home),
+            ("{data_home}", &tokens.data_home),
         ];
         match known.iter().find(|(t, _)| raw.starts_with(t)) {
             Some((t, v)) => format!("{}{}", v.to_string_lossy(), &raw[t.len()..]),
             None => {
                 return Err(bad(
                     raw,
-                    "unknown token; only {home}, {project} and {tmp} exist",
+                    "unknown token; only {home}, {project}, {tmp}, {cache_home} and {data_home} exist",
                 ));
             }
         }

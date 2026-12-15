@@ -27,8 +27,9 @@ Terms used throughout:
   - **read:** `/usr`, `/bin`, `/sbin`, `/lib`, `/lib64`, `/opt`; the `/etc` entries `ld.so.cache`, `ld.so.conf`, `ld.so.conf.d`, `localtime`, `passwd`, `group`, `nsswitch.conf`, `hosts`, `resolv.conf`, `host.conf`, `gai.conf`, `ssl`, `ca-certificates`, `pki`, `alternatives`, `os-release`, `lsb-release`, `debian_version`, `redhat-release`, `system-release`, `alpine-release`, `mime.types`, `gitconfig`; `/sys/fs/cgroup`, `/sys/devices/system/cpu`;
   - **write:** `/dev/null`, `/dev/zero`, `/dev/full`, `/dev/random`, `/dev/urandom`, `/dev/tty`, `/dev/ptmx`, and `{tmp}`.
 - [x] **LNX-FS-005**: While the session is interactive, the system shall grant write access to the session's own pty slave device and to no other entry under `/dev/pts`.
-- [x] **LNX-FS-006**: The system shall grant read access to these `/proc` entries only: `cpuinfo`, `meminfo`, `stat`, `loadavg`, `uptime`, `version`, `filesystems`, `mounts`, `sys/kernel`, `sys/vm/overcommit_memory`, and the agent's own `/proc/<pid>` directory, resolved by opening `/proc/self` in the pre-exec child.
-- [x] **LNX-FS-007**: The base layer shall not grant `/proc` as a tree, `/tmp`, or `/dev/shm`.
+- [x] **LNX-FS-006**: The system shall grant read access to `/proc` as a tree, so that the agent and every descendant can read its own `/proc/self`.
+- [x] **LNX-FS-007**: The base layer shall not grant `/tmp` or `/dev/shm`, nor write access to `/proc`.
+- [x] **LNX-FS-011**: A sandboxed process shall be unable to read `/proc/<pid>/environ`, `/proc/<pid>/mem` or `/proc/<pid>/maps` of a same-uid process outside the session.
 - [x] **LNX-FS-008**: The system shall set `TMPDIR` in the agent's environment to `{tmp}`.
 - [x] **LNX-FS-010**: Where the resolved policy sets `[terminal] new_ptys = true`, the system shall grant `/dev/pts` with every handled right.
 - [x] **LNX-FS-009**: Where the resolved policy sets `[ipc] posix_shm = true`, the system shall grant `/dev/shm` with every handled right.

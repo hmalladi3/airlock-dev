@@ -209,6 +209,7 @@ The content below is policy data compiled into POL's `BuiltinProvider`. Its exac
 
 - `filesystem.write`: `{project}`, `{tmp}`.
 - `filesystem.read`: git's global config, `~/.gitconfig`, `~/.config/git/config`, `~/.config/git/ignore` and `~/.config/git/attributes`, so `git` works in the project. They stay persistence paths (no write), and `~/.git-credentials` and `~/.config/git/credentials` stay unreadable.
+- `filesystem.read`: `~/.local/bin`, the XDG user bin dir where pipx, uv's installer, Claude Code's installer and airlock's own `install.sh` put executables. Without it a tool installed there can't be executed. It stays a persistence path (no write). Entries that are symlinks also need their target readable; the toolchain presets grant the usual targets (pipx venvs, uv tools).
 - Protected and persistence paths (POL-PROT), `<cache dir>/trust` read (POL-PROT-004).
 - The credential catalog entries whose source variable is present (CRED-CAT-001, POL-PROV-007).
 - `network.allow`: empty. `network.unknown`: `"prompt"`.
@@ -231,7 +232,7 @@ They are install trees, not config or state: no credentials live there. Wider gr
 
 Agent presets never include credentials (POL-FILE-007), and never include telemetry endpoints that aren't needed to work (e.g. error-reporting hosts). An agent that fails without its telemetry host gets it added after REL verification, with a note.
 
-**State files that may not exist yet.** A grant on a missing path is inert for the session (POL-PATH-007), so `~/.claude.json` would be unwritable on Claude Code's first run. Compiled-in presets may declare **`seed_files`** and **`seed_dirs`**. After the trust gate and before canonicalization, `run` and `init` create each declared directory if missing (mode `0700`, with missing parents under home created the same way, each with `mkdirat` relative to the previous directory handle, never following symlinks), and each declared file if missing, with the preset's declared initial content (e.g. `{}` for JSON), mode `0600`, using `O_CREAT|O_EXCL|O_NOFOLLOW` relative to a home directory handle. Only compiled-in presets can declare them (they aren't a policy-file key), and only under home, outside protected and persistence paths. Existing files and directories are never touched.
+**State files that may not exist yet.** A grant on a missing path is inert for the session (POL-PATH-007), so `~/.claude.json` would be unwritable on Claude Code's first run. Compiled-in presets may declare **`seed_files`** and **`seed_dirs`**. After the trust gate and before canonicalization, `run` and `init` create each declared directory if missing (mode `0700`, with missing parents under home created the same way, each with `mkdirat` relative to the previous directory handle, never following symlinks), and each declared file if missing, with the preset's declared initial content (e.g. `{}` for JSON), mode `0600`, using `O_CREAT|O_EXCL|O_NOFOLLOW` relative to a home directory handle. Only compiled-in presets can declare them (they aren't a policy-file key), and only under home or under `{cache_home}` or `{data_home}` (POL-PATH-008, so an `XDG_CACHE_HOME` outside home still gets its cache dirs), always outside protected and persistence paths. Existing files and directories are never touched.
 
 | Preset | `seed_dirs` | `seed_files` |
 |---|---|---|
@@ -239,9 +240,9 @@ Agent presets never include credentials (POL-FILE-007), and never include teleme
 | `codex` | `~/.codex` | — |
 | `cursor-agent` | `~/.cursor` | — |
 | `rust` | `~/.cargo/registry`, `~/.cargo/git` | — |
-| `node` | `~/.npm` | — |
-| `python` | `~/.cache/pip`, `~/.cache/uv` | — |
-| `go` | `~/go/pkg/mod`, the Go build cache | — |
+| `node` | `~/.npm`, `~/.yarn/berry` (Yarn 2+'s global folder; Yarn creates `~/.yarn` itself otherwise, which a grant can't allow) | — |
+| `python` | `{cache_home}/pip`, `{cache_home}/uv` | — |
+| `go` | `~/go/pkg/mod`, `~/go/pkg/sumdb`, the Go build cache | — |
 
 **Claude Code's config location (F1).** Claude Code saves `~/.claude.json` with a lock file and a temp file in home, then a rename. Allowing that on Linux would mean granting create and delete on all of `~`, including `~/.bashrc`. Instead, the `claude-code` preset sets `CLAUDE_CONFIG_DIR=~/.claude` in the agent's environment when the developer hasn't set it (if they have, the preset grants write on that directory instead and seeds nothing). Claude Code then keeps `.claude.json`, its lock and temp files inside `~/.claude`.
 - **Seed by copy.** On first use, `~/.claude/.claude.json` is created as a copy of `~/.claude.json` (MCP servers, project trust, onboarding state), or `{}` if that doesn't exist. The copy is read through a handle opened without following symlinks, and written with the same exclusive-create rules as other seed files.
@@ -252,9 +253,11 @@ Agent presets never include credentials (POL-FILE-007), and never include teleme
 | Preset | Filesystem | Network |
 |---|---|---|
 | `rust` | read `~/.rustup`, `~/.cargo/bin` (rustup's proxies; still never writable); write `~/.cargo/registry`, `~/.cargo/git` | `crates.io`, `index.crates.io`, `static.crates.io`, `static.rust-lang.org` |
-| `node` | read `~/.nvm`, `~/.volta`, `~/.fnm`; write `~/.npm`, `~/.cache/yarn`, `~/.yarn/berry`, `~/.local/share/pnpm` | `registry.npmjs.org`, `registry.yarnpkg.com` |
-| `python` | read `~/.pyenv`, `~/.local/share/uv/python`; write `~/.cache/pip`, `~/.cache/uv` | `pypi.org`, `files.pythonhosted.org` |
-| `go` | write `~/go/pkg/mod`, the Go build cache (`~/.cache/go-build` on Linux, `~/Library/Caches/go-build` on macOS) | `proxy.golang.org`, `sum.golang.org` |
+| `node` | read `~/.nvm`, `~/.volta`, `~/.fnm`, `~/.yarn` (Yarn's installer puts `~/.yarn/bin/yarn` there); write `~/.npm`, `{cache_home}/yarn`, `~/.yarn/berry`, `{data_home}/pnpm` | `registry.npmjs.org`, `registry.yarnpkg.com` |
+| `python` | read `~/.pyenv`, `{data_home}/uv/python`, `{data_home}/uv/tools`, `{data_home}/pipx` (the targets of pipx's and `uv tool`'s links in `~/.local/bin`); write `{cache_home}/pip`, `{cache_home}/uv` | `pypi.org`, `files.pythonhosted.org` |
+| `go` | write `~/go/pkg/mod`, `~/go/pkg/sumdb` (the checksum database cache `go get` writes beside the module cache), the Go build cache (`{cache_home}/go-build` on Linux, `~/Library/Caches/go-build` on macOS, where Go ignores `XDG_CACHE_HOME`) | `proxy.golang.org`, `sum.golang.org` |
+
+Cache and data paths use `{cache_home}` and `{data_home}` (POL-PATH-008) wherever the tool itself follows `XDG_CACHE_HOME`/`XDG_DATA_HOME`: uv on both platforms, pip, Yarn 1, pnpm and Go on Linux. A literal `~/.cache/uv` grant would miss the real cache for any developer who sets those variables.
 
 Toolchain presets never grant writes to persistence paths (`~/.cargo/bin`, `~/go/bin`), so `cargo install`/`go install` still fail inside a session by design (POL).
 

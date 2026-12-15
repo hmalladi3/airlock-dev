@@ -120,6 +120,8 @@ fn tokens(w: &World) -> Tokens {
         home: w.home.clone(),
         project: w.project.clone(),
         tmp: w.tmp.clone(),
+        cache_home: w.home.join(".cache"),
+        data_home: PathBuf::from("/xdg/data"),
     }
 }
 
@@ -136,6 +138,14 @@ fn token_expansion() {
         w.project.join("target")
     );
     assert_eq!(expand("{tmp}", &t).unwrap(), w.tmp);
+    assert_eq!(
+        expand("{cache_home}/uv", &t).unwrap(),
+        w.home.join(".cache/uv")
+    );
+    assert_eq!(
+        expand("{data_home}/pnpm", &t).unwrap(),
+        PathBuf::from("/xdg/data/pnpm")
+    );
     assert_eq!(expand("/opt/x", &t).unwrap(), PathBuf::from("/opt/x"));
 }
 

@@ -49,13 +49,14 @@ Terms used throughout:
 
 ## Path Grammar
 
-- [x] **POL-PATH-001**: In policy paths, the system shall expand `~` and `{home}` to the resolved home directory, `{project}` to the project root, and `{tmp}` to the per-session temp directory. It shall not expand environment variables.
+- [x] **POL-PATH-001**: In policy paths, the system shall expand `~` and `{home}` to the resolved home directory, `{project}` to the project root, `{tmp}` to the per-session temp directory, and `{cache_home}` and `{data_home}` per POL-PATH-008. It shall not expand environment variables.
 - [x] **POL-PATH-002**: The system shall reject a policy path that, after token expansion, is relative or contains an empty or `..` component.
 - [x] **POL-PATH-003**: The system shall canonicalize each policy path by resolving symlinks in its longest existing prefix and appending the non-existent remainder literally.
 - [x] **POL-PATH-004**: The system shall compare policy paths component by component, never by string prefix. On volumes that report case-insensitivity, it shall compare components case-insensitively after Unicode normalization.
 - [x] **POL-PATH-005**: The system shall treat both the literal expanded form and the canonical form of each protected and persistence path as covered by that category.
 - [x] **POL-PATH-006**: The system shall interpret filesystem access modes as follows: `read` grants read and execute; `write` grants read, write, create, delete and rename; `deny` removes all access; `deny_write` removes write access only.
 - [x] **POL-PATH-007**: On both macOS and Linux, a `read` or `write` grant whose path does not exist at session start shall confer no access at any point during that session, and the system shall list it as skipped in `sandbox.applied`.
+- [x] **POL-PATH-008**: The system shall resolve `{cache_home}` to `$XDG_CACHE_HOME` and `{data_home}` to `$XDG_DATA_HOME` from the inherited environment when the variable is set to an absolute path, and otherwise to `<home>/.cache` and `<home>/.local/share`, on both macOS and Linux.
 
 ## Domain and Socket Grammar
 

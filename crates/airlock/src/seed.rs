@@ -7,7 +7,7 @@ use std::os::unix::ffi::OsStrExt;
 use std::path::{Component, Path, PathBuf};
 
 use sandbox_core::policy::resolve::ResolveHooks;
-use sandbox_core::policy::{EnvSnapshot, Platform};
+use sandbox_core::policy::{EnvSnapshot, Locations, Platform};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum SeedContent {
@@ -22,23 +22,23 @@ pub enum SeedContent {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SeedFile {
-    /// `~/`-relative.
+    /// Under `~/`, `{cache_home}/` or `{data_home}/`.
     pub path: String,
     pub content: SeedContent,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct Seeds {
-    /// `~/`-relative, created in order.
+    /// Under `~/`, `{cache_home}/` or `{data_home}/`, created in order.
     pub dirs: Vec<String>,
     pub files: Vec<SeedFile>,
 }
 
-/// The Go build cache, `~/`-relative.
+/// The Go build cache: Go follows `XDG_CACHE_HOME` on Linux but not on macOS.
 pub fn go_build_cache(platform: Platform) -> &'static str {
     match platform {
         Platform::MacOs => "~/Library/Caches/go-build",
-        Platform::Linux => "~/.cache/go-build",
+        Platform::Linux => "{cache_home}/go-build",
     }
 }
 
@@ -64,9 +64,9 @@ pub fn seeds_for(preset: &str, platform: Platform, env: &EnvSnapshot) -> Seeds {
         "codex" => dirs(&["~/.codex"]),
         "cursor-agent" => dirs(&["~/.cursor"]),
         "rust" => dirs(&["~/.cargo/registry", "~/.cargo/git"]),
-        "node" => dirs(&["~/.npm"]),
-        "python" => dirs(&["~/.cache/pip", "~/.cache/uv"]),
-        "go" => dirs(&["~/go/pkg/mod", go_build_cache(platform)]),
+        "node" => dirs(&["~/.npm", "~/.yarn/berry"]),
+        "python" => dirs(&["{cache_home}/pip", "{cache_home}/uv"]),
+        "go" => dirs(&["~/go/pkg/mod", "~/go/pkg/sumdb", go_build_cache(platform)]),
         _ => Seeds::default(),
     }
 }
@@ -101,34 +101,87 @@ fn rel_components(path: &str) -> Result<Vec<String>, String> {
     let rest = path
         .strip_prefix("~/")
         .ok_or_else(|| format!("seed path {path:?} is not under ~/"))?;
+    plain_components(path, rest)
+}
+
+fn plain_components(path: &str, rest: &str) -> Result<Vec<String>, String> {
     let mut out = vec![];
     for c in Path::new(rest).components() {
         match c {
             Component::Normal(n) => out.push(n.to_string_lossy().into_owned()),
-            _ => return Err(format!("seed path {path:?} must be a plain path under ~/")),
+            _ => {
+                return Err(format!(
+                    "seed path {path:?} must be a plain path below its root"
+                ));
+            }
         }
     }
     if out.is_empty() {
-        return Err(format!("seed path {path:?} names home itself"));
+        return Err(format!("seed path {path:?} names its root itself"));
     }
     Ok(out)
 }
 
-/// Check a declared seed path: under home, outside protected and persistence paths.
+/// Where a seed path is created: the directory walked from, and the components below it.
+/// `{cache_home}` and `{data_home}` under home are walked from home, so their missing parents
+/// are created like any other; outside home they are walked from the XDG dir itself.
+struct Placement {
+    root: PathBuf,
+    comps: Vec<String>,
+}
+
+fn place(path: &str, locs: &Locations) -> Result<Placement, String> {
+    let xdg = [
+        ("{cache_home}/", &locs.cache_home),
+        ("{data_home}/", &locs.data_home),
+    ];
+    let Some((token, base)) = xdg.iter().find(|(t, _)| path.starts_with(t)) else {
+        return Ok(Placement {
+            root: locs.home.clone(),
+            comps: rel_components(path)?,
+        });
+    };
+    let below = plain_components(path, &path[token.len()..])?;
+    match base.strip_prefix(&locs.home) {
+        Ok(rel) => {
+            // `Locations::resolve` normalizes, so `rel` holds only normal components.
+            let mut comps: Vec<String> = rel
+                .components()
+                .map(|c| c.as_os_str().to_string_lossy().into_owned())
+                .collect();
+            comps.extend(below);
+            Ok(Placement {
+                root: locs.home.clone(),
+                comps,
+            })
+        }
+        Err(_) => Ok(Placement {
+            root: (*base).clone(),
+            comps: below,
+        }),
+    }
+}
+
+/// Check a declared seed path: under home, `{cache_home}` or `{data_home}`, outside protected
+/// and persistence paths and airlock's own dirs.
 // @spec CLI-SEED-002
-pub fn validate(path: &str, home: &Path, platform: Platform) -> Result<PathBuf, String> {
-    let comps = rel_components(path)?;
-    let full = comps.iter().fold(home.to_path_buf(), |p, c| p.join(c));
-    let locs = sandbox_core::policy::Locations::resolve(
-        home,
-        &EnvSnapshot::from_pairs(Vec::<(String, String)>::new()),
-    );
+pub fn validate(path: &str, locs: &Locations, platform: Platform) -> Result<PathBuf, String> {
+    let pl = place(path, locs)?;
+    let full = pl.comps.iter().fold(pl.root.clone(), |p, c| p.join(c));
+    let home = &locs.home;
     let mut fenced: Vec<PathBuf> = sandbox_core::policy::builtin::protected_paths(platform)
         .into_iter()
         .chain(sandbox_core::policy::builtin::persistence_paths(platform))
-        .filter_map(|p| p.strip_prefix("~/").map(|r| home.join(r)))
+        .map(|p| match p.strip_prefix("~/") {
+            Some(r) => home.join(r),
+            None => PathBuf::from(p),
+        })
         .collect();
-    fenced.extend([locs.config_dir, locs.state_dir, locs.cache_dir]);
+    fenced.extend([
+        locs.config_dir.clone(),
+        locs.state_dir.clone(),
+        locs.cache_dir.clone(),
+    ]);
     for f in &fenced {
         if full.starts_with(f) || f.starts_with(&full) {
             return Err(format!(
@@ -251,17 +304,26 @@ fn read_source(home: &Path, source: &str) -> Result<Option<Vec<u8>>, String> {
 /// Create missing seed dirs (0700) and files (0600), exclusively, relative to directory handles,
 /// never following symlinks and never modifying what exists. Returns what was created.
 // @spec CLI-SEED-001
-pub fn create(home: &Path, seeds: &Seeds, platform: Platform) -> Result<Vec<PathBuf>, String> {
+pub fn create(locs: &Locations, seeds: &Seeds, platform: Platform) -> Result<Vec<PathBuf>, String> {
+    let home = locs.home.as_path();
     let mut created = vec![];
     for d in &seeds.dirs {
-        validate(d, home, platform)?;
-        ensure_dirs(home, &rel_components(d)?, &mut created)?;
+        validate(d, locs, platform)?;
+        let pl = place(d, locs)?;
+        // An XDG dir outside home that doesn't exist is left alone: grants on it are inert.
+        if pl.root != locs.home && !pl.root.is_dir() {
+            continue;
+        }
+        ensure_dirs(&pl.root, &pl.comps, &mut created)?;
     }
     for f in &seeds.files {
-        let full = validate(&f.path, home, platform)?;
-        let comps = rel_components(&f.path)?;
-        let (name, parents) = comps.split_last().ok_or("empty seed path")?;
-        let dir = ensure_dirs(home, parents, &mut created)?;
+        let full = validate(&f.path, locs, platform)?;
+        let pl = place(&f.path, locs)?;
+        if pl.root != locs.home && !pl.root.is_dir() {
+            continue;
+        }
+        let (name, parents) = pl.comps.split_last().ok_or("empty seed path")?;
+        let dir = ensure_dirs(&pl.root, parents, &mut created)?;
         let cname = cstr(name)?;
         // Skip without reading the source when the file exists.
         let mut st: libc::stat = unsafe { std::mem::zeroed() };
@@ -323,7 +385,8 @@ impl ResolveHooks for Seeder {
     fn seed(&mut self, applied_presets: &[String]) {
         for p in applied_presets {
             let seeds = seeds_for(p, self.platform, &self.env);
-            match create(&self.home, &seeds, self.platform) {
+            let locs = Locations::resolve(&self.home, &self.env);
+            match create(&locs, &seeds, self.platform) {
                 Ok(c) => self.created.extend(c),
                 Err(e) => self.errors.push(e),
             }
