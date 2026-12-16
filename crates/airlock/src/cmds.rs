@@ -29,6 +29,7 @@ fn fail(output: String) -> Outcome {
 }
 
 /// What the read-only commands see.
+#[derive(Clone)]
 pub struct Ctx {
     pub cwd: PathBuf,
     pub locations: Locations,
@@ -1061,6 +1062,7 @@ pub fn doctor(ctx: &Ctx, store: &dyn crate::secret::SecretStore) -> Outcome {
             agents.join(", ")
         }
     ));
+    let mut not_a_project = false;
     match project(ctx) {
         Ok((root, state)) => {
             o.push_str(&format!("Project: {}\n", root.display()));
@@ -1111,19 +1113,27 @@ pub fn doctor(ctx: &Ctx, store: &dyn crate::secret::SecretStore) -> Outcome {
                 }
             }
         }
+        Err(e) if e.spec == "POL-ROOT-003" => {
+            not_a_project = true;
+            o.push_str("Project: none here (this is your home folder or above it)\n");
+        }
         Err(e) => {
             can_start = false;
             o.push_str(&format!("Project: {e}\n"));
         }
     }
+    // @spec CLI-DOC-005
     o.push_str(&format!(
         "\n{}\n",
-        if can_start {
+        if can_start && not_a_project {
+            "airlock is set up. cd into a project folder to start a session there."
+        } else if can_start {
             "A session can start here."
         } else {
             "A session can't start here; fix the items above."
         }
     ));
+    let can_start = can_start && !not_a_project;
     Outcome {
         code: if can_start { 0 } else { 1 },
         output: o,

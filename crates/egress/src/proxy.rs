@@ -154,6 +154,9 @@ struct Refusal {
     body: String,
 }
 
+/// How much of a refused push's pack is read and discarded before answering (EGR-GIT-004).
+const GIT_DRAIN_LIMIT: usize = 512 << 20;
+
 fn refusal(status: u16, reason: &str, body: String) -> Refusal {
     Refusal {
         status,
@@ -2045,6 +2048,40 @@ fn exchange(
         Verdict::Allow(_) => sh.record(&rec, "allow", None),
         Verdict::Deny { reason, body: text } => {
             sh.record(&rec, "deny", Some(&reason));
+            // A refused git push answers in git's protocol, so git shows why (EGR-GIT-004).
+            if let Some(result) = req.body_prefix.as_ref().and_then(|p| {
+                crate::git::push_rejection(&req.method, &req.target, &p.bytes, &text, &reason)
+            }) {
+                // Read the rest of the pack first, so git isn't cut off mid-upload.
+                let mut drained = 0usize;
+                let finished = loop {
+                    match body.next(c, cbuf) {
+                        Ok(None) => break true,
+                        Ok(Some(d)) => {
+                            drained += d.len();
+                            if drained > GIT_DRAIN_LIMIT {
+                                break false;
+                            }
+                        }
+                        Err(_) => break false,
+                    }
+                };
+                let close = !finished || client_close;
+                let mut extra = vec![
+                    ("X-Airlock-Denied", reason.as_str()),
+                    ("Cache-Control", "no-cache"),
+                ];
+                if close {
+                    extra.push(("Connection", "close"));
+                }
+                let _ = c.write_all(&http1::response_bytes(
+                    200,
+                    "application/x-git-receive-pack-result",
+                    &extra,
+                    &result,
+                ));
+                return if close { Next::Close } else { Next::Continue };
+            }
             let done =
                 matches!(body.kind, BodyKind::None) || matches!(body.next(c, cbuf), Ok(None));
             let _ = c.write_all(&error_response(

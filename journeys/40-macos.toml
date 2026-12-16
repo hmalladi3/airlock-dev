@@ -1,0 +1,64 @@
+# macOS: Keychain-only clients (gh) and the Keychain's per-build access.
+
+[[journey]]
+name = "macOS: the first run offers the certificate; yes runs trust install, and a refusal doesn't break the run"
+# Headless, macOS refuses the trust change without its password dialog, so this checks that
+# airlock asks, tries, reports the outcome and carries on. The dialog itself is a manual check.
+platforms = ["macos"]
+ca_question = true
+env = { ANTHROPIC_API_KEY = "sk-ant-api03-JourneyFakeApiKey0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUV-0123456789AA", GITHUB_TOKEN = "ghp_Journey000000000000000000000000000000" }
+steps = [
+  { run = "mkdir -p ~/p && cd ~/p && airlock run -- claude -p gh-read", timeout = 60 },
+  { expect = "Install airlock's certificate so gh and go work through airlock? macOS will ask for your password. [Y/n]" },
+  { send = "\r" },
+  { expect = "airlock: ", timeout = 60 },
+  { expect = "claude: task gh-read exited", timeout = 60 },
+  { exit = 0, timeout = 60 },
+  { lacks = "panicked" },
+  { sh = "cd ~/p && airlock doctor", has = "airlock CA in the login Keychain:" },
+]
+
+[[journey]]
+name = "macOS: declining the certificate is remembered; gh then fails with a certificate error"
+platforms = ["macos"]
+ca_question = true
+env = { ANTHROPIC_API_KEY = "sk-ant-api03-JourneyFakeApiKey0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUV-0123456789AA", GITHUB_TOKEN = "ghp_Journey000000000000000000000000000000" }
+steps = [
+  { run = "mkdir -p ~/p && cd ~/p && airlock run -- claude -p gh-read", timeout = 60 },
+  { expect = "Install airlock's certificate" },
+  { send = "n\r" },
+  { expect = "run airlock setup when you want it" },
+  { expect = "certificate", timeout = 60 },
+  { exit = 0, timeout = 60 },
+  { run = "cd ~/p && airlock run -- claude -p ''" },
+  { exit = 0 },
+  { lacks = "Install airlock's certificate" },
+  { sh = "cd ~/p && airlock doctor", has = "not installed" },
+]
+
+[[journey]]
+name = "macOS: reinstalling a different airlock build: doctor names the secret to re-store, and re-storing fixes it"
+platforms = ["macos"]
+env = { ANTHROPIC_API_KEY = "sk-ant-api03-JourneyFakeApiKey0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUV-0123456789AA" }
+setup = [
+  "git -c http.extraHeader='Authorization: Bearer ghp_Journey000000000000000000000000000000' clone -q https://github.com/journey/demo.git ~/my-project",
+  "printf 'ghp_Journey000000000000000000000000000000\\n' | airlock secret set github --stdin",
+]
+steps = [
+  { sh = "cd ~/my-project && airlock doctor", has = "github (os-store:airlock/github)\n", lacks = "can't read" },
+  { root = "install -m 0755 /usr/local/libexec/airlock-rebuilt /usr/local/bin/airlock" },
+  { sh = "cd ~/my-project && airlock doctor", has = "stored, but this airlock build can't read it: run airlock secret set github" },
+  { run = "cd ~/my-project && airlock run --non-interactive -- claude -p 'branch fix-typo commit push-branch'", timeout = 90 },
+  { expect = "run airlock doctor at a terminal to see why", timeout = 60 },
+  { exit = 0, timeout = 90 },
+  { run = "airlock secret set github" },
+  { expect = "Value for github:" },
+  { send = "ghp_Journey000000000000000000000000000000\r" },
+  { expect = "Stored github" },
+  { exit = 0 },
+  { sh = "cd ~/my-project && airlock doctor", lacks = "can't read" },
+  { run = "cd ~/my-project && airlock run --non-interactive -- claude -p 'push-branch'", timeout = 90 },
+  { expect = "claude: task push-branch exited 0", timeout = 60 },
+  { exit = 0, timeout = 90 },
+]
+

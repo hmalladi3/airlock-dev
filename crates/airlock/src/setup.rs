@@ -32,6 +32,8 @@ pub struct Facts {
     /// An `anthropic`, `anthropic-auth` or `claude-oauth` credential would be active.
     pub has_anthropic: bool,
     pub claude_declined: bool,
+    /// The OS secret store can keep a token (no Secret Service on a headless Linux box).
+    pub store_ok: bool,
     pub macos: bool,
     pub gh_or_go: bool,
     pub ca_installed: bool,
@@ -61,7 +63,7 @@ pub trait SetupIo {
 /// What a run asks for, from the facts (CLI-SETUP-001, -003, -004).
 // @spec CLI-SETUP-001, CLI-SETUP-003, CLI-SETUP-004
 pub fn plan(f: &Facts) -> Plan {
-    let claude_needed = f.claude_hint && !f.has_anthropic && !f.claude_declined;
+    let claude_needed = f.claude_hint && !f.has_anthropic && !f.claude_declined && f.store_ok;
     Plan {
         ask_claude: f.interactive && claude_needed,
         ask_ca: f.interactive && f.macos && f.gh_or_go && !f.ca_installed && !f.ca_declined,
@@ -126,6 +128,12 @@ pub fn setup_command(f: &Facts, io: &mut dyn SetupIo, env: &SecretEnv) -> Outcom
         o.push_str("Claude Code: not on PATH, nothing to do\n");
     } else if f.has_anthropic {
         o.push_str("Claude Code: signed in\n");
+    } else if !f.store_ok {
+        o.push_str(
+            "Claude Code: this machine has no secret store for airlock to keep a token in \
+             (no Secret Service), so sign in inside Claude with /login as usual. \
+             Claude then keeps its login in ~/.claude/.credentials.json, which the agent can read.\n",
+        );
     } else if io.ask(CLAUDE_QUESTION) {
         if claude_signin(io, env) {
             let _ = std::fs::remove_file(env.state_dir.join(CLAUDE_DECLINED));
@@ -465,6 +473,7 @@ pub fn gather(
     env: &sandbox_core::policy::EnvSnapshot,
     path_dirs: &[PathBuf],
     run: bool,
+    store: &dyn crate::secret::SecretStore,
 ) -> Facts {
     let platform = sandbox_core::policy::Platform::host();
     let has_anthropic = crate::init::active_credentials(loc, platform, env)
@@ -476,6 +485,10 @@ pub fn gather(
             )
         });
     let macos = cfg!(target_os = "macos");
+    let claude_declined = claude_declined(&loc.state_dir);
+    // Only ask the store when the answer matters.
+    let store_ok =
+        claude_hint && !has_anthropic && (!claude_declined || !run) && store.available().is_ok();
     let gh_or_go = crate::init::on_path(path_dirs, "gh") || crate::init::on_path(path_dirs, "go");
     let ca_declined = ca_declined(&loc.state_dir);
     // Only spawn the keychain check when the answer could lead to a question.
@@ -488,7 +501,8 @@ pub fn gather(
         interactive,
         claude_hint,
         has_anthropic,
-        claude_declined: claude_declined(&loc.state_dir),
+        claude_declined,
+        store_ok,
         macos,
         gh_or_go,
         ca_installed,

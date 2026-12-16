@@ -162,6 +162,7 @@ Terms used throughout:
 - [x] **EGR-GIT-001**: For each exact hostname in `network.allow`, the system shall add `GIT_CONFIG` entries mapping `git@<host>:` and `ssh://git@<host>/` to `https://<host>/` through both `url.<base>.insteadOf` and `url.<base>.pushInsteadOf`.
 - [x] **EGR-GIT-002**: When git is first needed and its version is below 2.31, the system shall emit one warning notice to the CLI that SSH remotes won't be rewritten.
 - [x] **EGR-GIT-003**: After spawning the agent, the system shall parse the user's global git config and the project's git config without executing anything, and emit one warning notice to the CLI per `insteadOf` or `pushInsteadOf` rule that rewrites an allowed host's HTTPS URL into an SSH form, naming the file and key.
+- [x] **EGR-GIT-004**: When the system denies a git smart-HTTP push request (`POST` to a path ending `/git-receive-pack` whose body starts with push commands), it shall respond `200` with `Content-Type: application/x-git-receive-pack-result` and a report-status of `unpack ok` and `ng <ref> airlock: denied (<reason>)` for each pushed ref; when the request's capabilities include `side-band-64k` or `side-band`, the report shall be sent on band 1, preceded by each line of the denial text on band 2; over HTTP/1.1 the rest of the request body shall be read and discarded first.
 
 ## Performance
 

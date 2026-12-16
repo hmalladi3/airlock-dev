@@ -138,6 +138,7 @@ Goal: `cd project && airlock run -- claude` works on the first try, and every ru
   ```
 
   Yes runs `airlock trust install` (EGR-CMD-001). No records the decline in the state dir (`setup-declined-ca`) and the question isn't asked again; `airlock setup` still offers it.
+- **No secret store** (a Linux machine without a Secret Service, such as a server or container): airlock can't keep a token, so it asks nothing and Claude signs in with its own `/login`, keeping its login in `~/.claude/.credentials.json` (CRED-WARN-003). `airlock setup` says so.
 - **Unattended runs** can't ask. When a non-interactive `run` wraps `claude` with no Anthropic credential, airlock prints one line before the startup line and continues: `airlock: Claude Code isn't signed in for airlock: run airlock setup once at a terminal`.
 - **`airlock setup`** does both steps on demand, interactive only (non-interactive: exit 1). It offers each step that is still needed, says which are already done, and exits 0. It is the one command a script, a CI image or a README can name.
 
@@ -214,7 +215,7 @@ Goal: a working, reviewed `airlock.toml` in under 30 s, with no network access.
 1. **Find the project root** (POL-ROOT). If `airlock.toml` exists, stop with a pointer to `policy explain`. `--force` rewrites it after showing a diff, but only when the existing file matches its trust entry (POL-PERSIST-001). An untrusted or changed file must first be reviewed with `airlock policy trust` or deleted.
 2. **Detect the agent**: `--preset`, else agents on `PATH` (`claude`, `codex`, `cursor-agent`). More than one: ask (interactive) or require `--preset` (non-interactive).
 3. **Detect toolchains** by marker files in the project root: `Cargo.toml`, `package.json` (+ lockfile flavor), `pyproject.toml`/`requirements*.txt`/`uv.lock`, `go.mod`. Each adds a toolchain preset to `extends`.
-4. **Show** the proposed file and its effective grants (same rendering as POL review), printed in full **before** the question `Write airlock.toml? [y/N]`, asked once. Interactive: confirm (`--yes` skips). Non-interactive without `--yes`: print and exit 1.
+4. **Show** the proposed file and its effective grants (same rendering as POL review, but read grants of paths missing on this machine, such as the install locations of Node managers the developer doesn't use, are left out and counted), printed in full **before** the question `Write airlock.toml? [y/N]`, asked once. Interactive: confirm (`--yes` skips). Non-interactive without `--yes`: print and exit 1.
 5. **Write** it with POL's persist procedure, which also records the trust entry (POL-PERSIST-005). The developer reviewed what they wrote, so the next `run` doesn't prompt.
 6. **Credential walkthrough** (interactive; printed only in non-interactive):
    - list catalog credentials that will be active (names and hosts, from the current environment);

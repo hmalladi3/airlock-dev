@@ -806,7 +806,8 @@ fn first_run(
         .get("PATH")
         .map(|p| std::env::split_paths(p).collect())
         .unwrap_or_default();
-    let facts = crate::setup::gather(interactive, claude, &loc, snapshot, &dirs, true);
+    let store = crate::ostore::System::new(snapshot);
+    let facts = crate::setup::gather(interactive, claude, &loc, snapshot, &dirs, true, &store);
     let plan = crate::setup::plan(&facts);
     if plan.notice_claude {
         eprint(crate::setup::NOT_SIGNED_IN);
@@ -814,7 +815,6 @@ fn first_run(
     if !(plan.ask_claude || plan.ask_ca) {
         return;
     }
-    let store = crate::ostore::System::new(snapshot);
     let senv = crate::secret::SecretEnv {
         config_dir: loc.config_dir.clone(),
         state_dir: loc.state_dir.clone(),

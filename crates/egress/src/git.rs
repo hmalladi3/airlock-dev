@@ -124,3 +124,81 @@ pub fn conflicts(file: &Path, text: &str, allowed_hosts: &[String]) -> Vec<Strin
     }
     out
 }
+
+fn pkt(data: &[u8]) -> Vec<u8> {
+    let mut v = format!("{:04x}", data.len() + 4).into_bytes();
+    v.extend_from_slice(data);
+    v
+}
+
+/// A denied git push, answered as git's own protocol (EGR-GIT-004): git prints neither a `403`
+/// nor its body, so the agent and the developer would never learn why. Returns the
+/// `application/x-git-receive-pack-result` body, or `None` when the request isn't a push.
+// @spec EGR-GIT-004
+pub fn push_rejection(
+    method: &str,
+    target: &str,
+    body_prefix: &[u8],
+    text: &str,
+    reason: &str,
+) -> Option<Vec<u8>> {
+    let path = target.split('?').next().unwrap_or(target);
+    if method != "POST" || !path.ends_with("/git-receive-pack") {
+        return None;
+    }
+    // Push commands: `<old> <new> <ref>[\0<caps>]\n` pkt-lines up to a flush.
+    let mut refs = vec![];
+    let mut caps = String::new();
+    let mut b = body_prefix;
+    loop {
+        let n = usize::from_str_radix(std::str::from_utf8(b.get(..4)?).ok()?, 16).ok()?;
+        if n == 0 {
+            break;
+        }
+        let line = b.get(4..n)?;
+        let (cmd, c) = match line.iter().position(|&x| x == 0) {
+            Some(i) => (&line[..i], &line[i + 1..]),
+            None => (line, &[][..]),
+        };
+        if refs.is_empty() {
+            caps = String::from_utf8_lossy(c).trim_end().to_string();
+        }
+        let cmd = std::str::from_utf8(cmd).ok()?.trim_end();
+        let mut parts = cmd.split(' ');
+        let (old, new, r) = (parts.next()?, parts.next()?, parts.next()?);
+        if old.len() < 40 || new.len() < 40 || !r.starts_with("refs/") {
+            return None;
+        }
+        refs.push(r.to_string());
+        b = &b[n..];
+    }
+    if refs.is_empty() {
+        return None;
+    }
+    let mut report = pkt(b"unpack ok\n");
+    for r in &refs {
+        report.extend(pkt(
+            format!("ng {r} airlock: denied ({reason})\n").as_bytes()
+        ));
+    }
+    report.extend_from_slice(b"0000");
+    let sideband = caps
+        .split(' ')
+        .any(|c| c == "side-band-64k" || c == "side-band");
+    if !sideband {
+        return Some(report);
+    }
+    let mut out = vec![];
+    for l in text.lines().filter(|l| !l.trim().is_empty()) {
+        let mut d = vec![2u8];
+        d.extend_from_slice(l.as_bytes());
+        d.push(b'\n');
+        out.extend(pkt(&d));
+    }
+    // side-band (not -64k) caps a packet at 1000 bytes; the report is far smaller.
+    let mut d = vec![1u8];
+    d.extend_from_slice(&report);
+    out.extend(pkt(&d));
+    out.extend_from_slice(b"0000");
+    Some(out)
+}

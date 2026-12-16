@@ -636,6 +636,22 @@ pub fn reason_phrase(status: u16) -> &'static str {
 }
 
 /// A complete proxy-generated response.
+/// A response with any content type and body.
+pub fn response_bytes(status: u16, ctype: &str, extra: &[(&str, &str)], body: &[u8]) -> Vec<u8> {
+    let mut s = format!(
+        "HTTP/1.1 {status} {}\r\nContent-Type: {ctype}\r\nContent-Length: {}\r\n",
+        reason_phrase(status),
+        body.len()
+    );
+    for (k, v) in extra {
+        s.push_str(&format!("{k}: {v}\r\n"));
+    }
+    s.push_str("\r\n");
+    let mut v = s.into_bytes();
+    v.extend_from_slice(body);
+    v
+}
+
 pub fn response(status: u16, extra: &[(&str, &str)], body: &str) -> Vec<u8> {
     let mut s = format!(
         "HTTP/1.1 {status} {}\r\nContent-Type: text/plain; charset=utf-8\r\nContent-Length: {}\r\n",

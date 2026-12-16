@@ -33,7 +33,7 @@ pub struct Fixture {
 }
 
 /// The machine's primary private IPv4 address: the source address of the default route.
-fn private_ip() -> Result<IpAddr, String> {
+pub fn private_ip() -> Result<IpAddr, String> {
     let s = UdpSocket::bind("0.0.0.0:0").map_err(|e| e.to_string())?;
     // No packet is sent: connecting a UDP socket only selects the route.
     s.connect("192.0.2.1:9")

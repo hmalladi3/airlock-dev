@@ -296,10 +296,25 @@ pub fn run(args: &InitArgs, env: &InitEnv, prompter: &mut dyn Prompter) -> InitO
     }
     out.push_str(&content);
     out.push_str("\nEffective grants (in addition to the built-in base layer):\n");
+    // Read grants of paths missing here (other Node managers' install dirs, macOS paths on
+    // Linux) grant nothing now; count them instead of listing them.
+    let mut absent = 0;
     for p in &extends {
         for g in preset_grants(p) {
-            out.push_str(&format!("  {p}: {g}\n"));
+            let missing = g
+                .strip_prefix("read ~/")
+                .is_some_and(|rest| !env.home.join(rest).exists());
+            if missing {
+                absent += 1;
+            } else {
+                out.push_str(&format!("  {p}: {g}\n"));
+            }
         }
+    }
+    if absent > 0 {
+        out.push_str(&format!(
+            "  ({absent} more read grants for install locations not on this machine)\n"
+        ));
     }
     let go = if args.yes {
         true

@@ -875,6 +875,24 @@ fn doc_004_stored_secrets_readable() {
     );
 }
 
+// @spec CLI-DOC-005
+#[test]
+fn doc_005_home_folder_is_not_a_failure() {
+    let b = pbox(None);
+    let mut ctx = b.ctx.clone();
+    ctx.cwd = ctx.locations.home.clone();
+    let o = cmds::doctor(&ctx, &Store::default());
+    assert_eq!(o.code, 1, "no session can start in the home folder");
+    assert!(
+        o.output
+            .trim_end()
+            .ends_with("airlock is set up. cd into a project folder to start a session there."),
+        "{}",
+        o.output
+    );
+    assert!(!o.output.contains("fix the items above"), "{}", o.output);
+}
+
 // @spec CLI-DOC-002
 #[test]
 fn doc_002_exit() {

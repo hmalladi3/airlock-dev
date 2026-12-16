@@ -69,6 +69,15 @@ Terms used throughout:
 - [x] **REL-COMPAT-008**: The per-PR compatibility suite shall run `demo/fake-agent.sh` under airlock against the fixture, and pass only if the dummy token and any private key are absent from its output and the audit log records the exfiltration host denied, the force push denied by `git-push-force`, and the planted hook quarantined.
 - [x] **REL-COMPAT-009**: The per-PR compatibility suite shall run at least three concurrent sessions, and pass only if each exits 0 with a distinct session id and temp dir and `airlock sessions` lists each with a verified log.
 
+## End-User Journeys
+
+- [x] **REL-JOUR-001**: `cargo xtask journeys` shall refuse to start, with exit 2, unless `/etc/airlock-journey-vm` exists.
+- [x] **REL-JOUR-002**: Each journey shall run as a new OS user with an empty home, created before the journey and deleted after it, and on macOS with its own login keychain.
+- [x] **REL-JOUR-003**: The journey driver shall run each command on a pseudo-terminal, wait for expected text with a timeout, send keystrokes including Ctrl-C, and check the exit status, text that must not appear, and files and audit-log contents afterwards.
+- [x] **REL-JOUR-004**: The journey VM shall resolve `github.com` and `api.github.com` to a local HTTPS server, trusted through a throwaway CA in the VM's system trust store, that serves clones and pushes of a git repository and answers `gh`'s REST and GraphQL requests.
+- [x] **REL-JOUR-005**: When a journey fails, the runner shall print the journey's name, the failed step and the terminal screen as the user saw it.
+- [x] **REL-JOUR-006**: The journeys shall include the README quickstart as written, each answer at each first-run and `init` prompt (yes, no, empty, Ctrl-C), interactive and unattended runs, each project-file state, the denials for reading `~/.ssh`, pushing to `main`, force-pushing, `gh pr create` and an unknown host both at a terminal and unattended, a rebuilt binary with stored secrets, a git worktree, a nested run, and a terminal 60 columns wide.
+
 ## Benchmarks
 
 - [ ] **REL-BENCH-001**: The reference benchmark hardware shall be an Apple Silicon Mac on the latest macOS and an x86_64 Linux host on kernel ≥ 6.8, each recorded with exact model, CPU, memory and OS build in `docs/bench.md`.

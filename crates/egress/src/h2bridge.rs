@@ -463,6 +463,25 @@ async fn stream(
         Verdict::Allow(_) => rec(&target, "allow", None),
         Verdict::Deny { reason, body: text } => {
             rec(&target, "deny", Some(&reason));
+            // A refused git push answers in git's protocol, so git shows why (EGR-GIT-004).
+            let method = req.method.clone();
+            if let Some(result) = req.body_prefix.as_ref().and_then(|p| {
+                crate::git::push_rejection(&method, &req.target, &p.bytes, &text, &reason)
+            }) {
+                let r = http::Response::builder()
+                    .status(200)
+                    .header("x-airlock-denied", reason.as_str())
+                    .header("content-type", "application/x-git-receive-pack-result")
+                    .header("cache-control", "no-cache")
+                    .header("content-length", result.len().to_string())
+                    .body(());
+                if let Ok(r) = r
+                    && let Ok(mut s) = respond.send_response(r, false)
+                {
+                    let _ = s.send_data(Bytes::from(result), true);
+                }
+                return;
+            }
             refuse(&mut respond, 403, &reason, &text);
             return;
         }

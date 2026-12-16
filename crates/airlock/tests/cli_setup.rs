@@ -196,6 +196,7 @@ fn facts() -> Facts {
         claude_hint: true,
         has_anthropic: false,
         claude_declined: false,
+        store_ok: true,
         macos: true,
         gh_or_go: true,
         ca_installed: false,
@@ -233,6 +234,18 @@ fn setup_001_003_004_plan() {
     assert!(!setup::plan(&f).ask_claude);
     let f = Facts {
         claude_declined: true,
+        interactive: false,
+        ..facts()
+    };
+    assert!(!setup::plan(&f).notice_claude);
+    // No secret store (a headless Linux box): nothing to ask, nothing to announce.
+    let f = Facts {
+        store_ok: false,
+        ..facts()
+    };
+    assert!(!setup::plan(&f).ask_claude);
+    let f = Facts {
+        store_ok: false,
         interactive: false,
         ..facts()
     };
@@ -352,6 +365,17 @@ fn setup_005_command() {
     assert!(o.output.contains("certificate: installed"), "{}", o.output);
     assert_eq!((io.ran_setup_token, io.installed_ca), (0, 0));
 
+    // No secret store: says why and how Claude signs in instead.
+    let f = Facts {
+        store_ok: false,
+        macos: false,
+        ..facts()
+    };
+    let mut io = Io::default();
+    let o = setup::setup_command(&f, &mut io, &senv(&b, &store));
+    assert_eq!(o.code, 0);
+    assert!(o.output.contains("/login"), "{}", o.output);
+    assert_eq!(io.ran_setup_token, 0);
     // No terminal: exit 1.
     let f = Facts {
         interactive: false,

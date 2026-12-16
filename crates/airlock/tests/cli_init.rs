@@ -200,6 +200,35 @@ fn init_004_toolchains() {
 
 // @spec CLI-INIT-005
 #[test]
+fn init_005_leaves_out_missing_install_paths() {
+    let b = setup();
+    let o = init::run(
+        &args(Some("claude-code"), true, false),
+        &ienv(&b, &[], false),
+        &mut P::default(),
+    );
+    assert!(
+        !o.output.contains("read ~/.nvm/versions/node"),
+        "missing here: {}",
+        o.output
+    );
+    assert!(!o.output.contains("Application Support"), "{}", o.output);
+    assert!(o.output.contains("write ~/.claude"), "{}", o.output);
+    assert!(
+        o.output.contains("network api.anthropic.com"),
+        "{}",
+        o.output
+    );
+    assert!(
+        o.output
+            .contains("more read grants for install locations not on this machine"),
+        "{}",
+        o.output
+    );
+}
+
+// @spec CLI-INIT-005
+#[test]
 fn init_005_shows_before_asking_once() {
     let b = setup();
     let mut p = P {

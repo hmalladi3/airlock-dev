@@ -332,6 +332,16 @@ EGR contributes these variables (PROC-SPAWN-009). Inherited values of the same v
 
 Clients that ignore all of these (e.g. Node < 22.21 code using raw `http` without an agent, or JVM tools without `-Dhttps.proxyHost`) can't reach the network. Their direct connections are denied by the kernel. This is documented in the compatibility matrix (REL).
 
+## Refused Git Pushes
+
+git prints nothing of a `403` body: a push airlock refuses shows only `error: RPC failed; HTTP 403 curl 22`, and neither the agent nor the developer learns why. So when a request that is denied is a git smart-HTTP push (`POST …/git-receive-pack` whose body starts with push commands), EGR answers the way a git host rejects a push, not with `403`:
+
+- `200` with `Content-Type: application/x-git-receive-pack-result` and git's report-status: `unpack ok`, then `ng <ref> airlock: denied (<reason>)` for every ref in the push. git prints `! [remote rejected] HEAD -> main (airlock: denied (denied_noninteractive))` and exits non-zero, as for any rejected push.
+- When the client asked for a sideband (`side-band-64k` or `side-band`, which every current git does), each line of the denial text goes first on band 2. git prints each as `remote: airlock: …`, so the rule and the fix appear in the agent's output and in the developer's terminal.
+- The rest of the request body is read and discarded before answering (HTTP/1.1), so git doesn't fail with a broken pipe while still sending its pack.
+
+The decision, its audit record (`net.request` deny, `gate.decision`) and the `X-Airlock-Denied` header are unchanged. Only the response's shape follows git's protocol. Any other denied request, including git's first push request (`info/refs?service=git-receive-pack`), still gets the `403`.
+
 ## Git over SSH
 
 For every **exact** hostname in `network.allow` (wildcards excluded), EGR appends `GIT_CONFIG_*` entries:

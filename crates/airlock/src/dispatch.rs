@@ -431,6 +431,7 @@ pub fn main_entry(argv: Vec<OsString>, env: Vec<(OsString, OsString)>) -> i32 {
                 &snapshot,
                 &dirs,
                 false,
+                &store,
             );
             let mut io = crate::setup::TermIo {
                 state_dir: loc.state_dir.clone(),

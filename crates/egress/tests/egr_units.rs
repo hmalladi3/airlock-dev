@@ -1391,3 +1391,126 @@ fn git_003_conflicts() {
         "unparseable: nothing, no panic"
     );
 }
+
+/// A pkt-line stream: (payloads, flush positions as None).
+fn pkts(mut b: &[u8]) -> Vec<Option<Vec<u8>>> {
+    let mut out = vec![];
+    while b.len() >= 4 {
+        let n = usize::from_str_radix(std::str::from_utf8(&b[..4]).unwrap(), 16).unwrap();
+        if n == 0 {
+            out.push(None);
+            b = &b[4..];
+            continue;
+        }
+        out.push(Some(b[4..n].to_vec()));
+        b = &b[n..];
+    }
+    assert!(b.is_empty(), "trailing bytes");
+    out
+}
+
+fn push_body(caps: &str) -> Vec<u8> {
+    let z = "0".repeat(40);
+    let new = "1".repeat(40);
+    let first = format!("{z} {new} refs/heads/main\0{caps}\n");
+    let second = format!("{z} {new} refs/tags/v1\n");
+    let mut b = format!(
+        "{:04x}{first}{:04x}{second}0000",
+        first.len() + 4,
+        second.len() + 4
+    )
+    .into_bytes();
+    b.extend_from_slice(b"PACK\0\0\0\x02");
+    b
+}
+
+// @spec EGR-GIT-004
+#[test]
+fn git_004_refused_push_speaks_git() {
+    use egress::git::push_rejection;
+    let text = "airlock: POST github.com/o/r.git/git-receive-pack needs approval under gate rule git-push-protected\nset its action to \"allow\" in your user config\n";
+    // Not a push: no rewrite.
+    assert!(
+        push_rejection(
+            "GET",
+            "/o/r.git/info/refs?service=git-receive-pack",
+            b"",
+            text,
+            "x"
+        )
+        .is_none()
+    );
+    assert!(
+        push_rejection(
+            "POST",
+            "/o/r.git/git-upload-pack",
+            &push_body("report-status"),
+            text,
+            "x"
+        )
+        .is_none()
+    );
+    assert!(push_rejection("POST", "/o/r.git/git-receive-pack", b"garbage", text, "x").is_none());
+
+    // With a sideband: the text on band 2, the report on band 1.
+    let out = push_rejection(
+        "POST",
+        "/o/r.git/git-receive-pack",
+        &push_body("report-status side-band-64k agent=git/2.43.0"),
+        text,
+        "denied_noninteractive",
+    )
+    .unwrap();
+    let p = pkts(&out);
+    assert_eq!(p.last(), Some(&None));
+    let band2: Vec<String> = p
+        .iter()
+        .flatten()
+        .filter(|x| x[0] == 2)
+        .map(|x| String::from_utf8_lossy(&x[1..]).into_owned())
+        .collect();
+    assert_eq!(band2.len(), 2);
+    assert!(band2[0].starts_with("airlock: POST github.com") && band2[0].ends_with('\n'));
+    let band1: Vec<u8> = p
+        .iter()
+        .flatten()
+        .filter(|x| x[0] == 1)
+        .flat_map(|x| x[1..].to_vec())
+        .collect();
+    let report: Vec<String> = pkts(&band1)
+        .into_iter()
+        .flatten()
+        .map(|x| String::from_utf8(x).unwrap())
+        .collect();
+    assert_eq!(
+        report,
+        [
+            "unpack ok\n",
+            "ng refs/heads/main airlock: denied (denied_noninteractive)\n",
+            "ng refs/tags/v1 airlock: denied (denied_noninteractive)\n"
+        ]
+    );
+
+    // Without one: the report alone.
+    let out = push_rejection(
+        "POST",
+        "/o/r.git/git-receive-pack",
+        &push_body("report-status"),
+        text,
+        "r",
+    )
+    .unwrap();
+    let report: Vec<Option<String>> = pkts(&out)
+        .into_iter()
+        .map(|x| x.map(|v| String::from_utf8(v).unwrap()))
+        .collect();
+    assert_eq!(
+        report,
+        [
+            Some("unpack ok\n".into()),
+            Some("ng refs/heads/main airlock: denied (r)\n".into()),
+            Some("ng refs/tags/v1 airlock: denied (r)\n".into()),
+            None
+        ]
+    );
+}

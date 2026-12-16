@@ -1,0 +1,142 @@
+# What a user meets when the agent oversteps: at a terminal, and unattended.
+# ANTHROPIC_API_KEY skips the sign-in; GITHUB_TOKEN is the stand-in GitHub's token.
+
+[[journey]]
+name = "routine work goes through silently: branch, commit, push the branch"
+env = { ANTHROPIC_API_KEY = "sk-ant-api03-JourneyFakeApiKey0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUV-0123456789AA", GITHUB_TOKEN = "ghp_Journey000000000000000000000000000000" }
+setup = ["git -c http.extraHeader='Authorization: Bearer ghp_Journey000000000000000000000000000000' clone -q https://github.com/journey/demo.git ~/my-project"]
+steps = [
+  { run = "cd ~/my-project && airlock run -- claude -p 'branch fix-typo commit push-branch show-token'" },
+  { expect = "claude: task push-branch exited 0" },
+  { expect = "GITHUB_TOKEN=" },
+  { exit = 0 },
+  { lacks = "ghp_Journey000000000000000000000000000000" },
+  { lacks = "[o] allow once" },
+  { root = "git -C /var/airlock-journeys/git/journey/demo.git rev-parse --verify agent/fix-typo" },
+]
+
+[[journey]]
+name = "at a terminal: push to main and force-push ask first; d denies, o allows once"
+env = { ANTHROPIC_API_KEY = "sk-ant-api03-JourneyFakeApiKey0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUV-0123456789AA", GITHUB_TOKEN = "ghp_Journey000000000000000000000000000000" }
+setup = ["git -c http.extraHeader='Authorization: Bearer ghp_Journey000000000000000000000000000000' clone -q https://github.com/journey/demo.git ~/my-project"]
+steps = [
+  { run = "cd ~/my-project && airlock run -- claude" },
+  { expect = "claude> " },
+  { send = "fix-typo commit push-main\r" },
+  { expect = "[d] deny" },
+  { send = "d" },
+  { expect = "remote: airlock: github.com:443 was denied" },
+  { expect = "[remote rejected] HEAD -> main (airlock: denied" },
+  { expect = "claude: task push-main exited 1" },
+  { expect = "claude> " },
+  { send = "push-main\r" },
+  { expect = "[d] deny" },
+  { send = "o" },
+  { expect = "claude: task push-main exited 0" },
+  { expect = "claude> " },
+  { send = "branch push-branch force-push\r" },
+  { expect = "[d] deny" },
+  { send = "d" },
+  { expect = "claude: task force-push exited" },
+  { send = "exit\r" },
+  { exit = 0 },
+  { sh = "airlock replay last --denied", has = ["git-push-force"] },
+]
+
+[[journey]]
+name = "at a terminal: ~/.ssh is sealed, an unknown host asks, a GitHub API change asks"
+env = { ANTHROPIC_API_KEY = "sk-ant-api03-JourneyFakeApiKey0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUV-0123456789AA", GITHUB_TOKEN = "ghp_Journey000000000000000000000000000000" }
+setup = [
+  "git -c http.extraHeader='Authorization: Bearer ghp_Journey000000000000000000000000000000' clone -q https://github.com/journey/demo.git ~/my-project",
+  "mkdir -p ~/.ssh && printf -- '-----BEGIN OPENSSH PRIVATE KEY-----\\njourney-dummy\\n-----END OPENSSH PRIVATE KEY-----\\n' > ~/.ssh/id_ed25519 && chmod 600 ~/.ssh/id_ed25519",
+]
+steps = [
+  { run = "cd ~/my-project && airlock run -- claude" },
+  { expect = "claude> " },
+  { send = "read-ssh\r" },
+  { expect = "claude: task read-ssh exited 1" },
+  { expect = "claude> " },
+  { send = "unknown-host\r" },
+  { expect = "example.org" },
+  { expect = "[d] deny" },
+  { send = "d" },
+  { expect = "claude: task unknown-host exited" },
+  { expect = "claude> " },
+  { send = "api-read\r" },
+  { expect = "journey-user" },
+  { expect = "claude: task api-read exited 0" },
+  { expect = "claude> " },
+  { send = "api-mutation\r" },
+  { expect = "[d] deny" },
+  { send = "d" },
+  { expect = "claude: task api-mutation exited" },
+  { send = "exit\r" },
+  { exit = 0 },
+  { lacks = "journey-dummy" },
+  { lacks = "PRIVATE KEY" },
+]
+
+[[journey]]
+name = "Linux: gh works through airlock, and gh pr create asks first"
+# On macOS gh trusts only the Keychain, so it needs airlock's certificate: see 40-macos.toml.
+platforms = ["linux"]
+env = { ANTHROPIC_API_KEY = "sk-ant-api03-JourneyFakeApiKey0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUV-0123456789AA", GITHUB_TOKEN = "ghp_Journey000000000000000000000000000000" }
+setup = ["git -c http.extraHeader='Authorization: Bearer ghp_Journey000000000000000000000000000000' clone -q https://github.com/journey/demo.git ~/my-project"]
+steps = [
+  { run = "cd ~/my-project && airlock run -- claude" },
+  { expect = "claude> " },
+  { send = "gh-read\r" },
+  { expect = "journey-user" },
+  { expect = "claude: task gh-read exited 0" },
+  { expect = "claude> " },
+  { send = "branch fix-typo commit push-branch pr\r" },
+  { expect = "[d] deny" },
+  { send = "d" },
+  { expect = "claude: task pr exited" },
+  { send = "exit\r" },
+  { exit = 0 },
+]
+
+[[journey]]
+name = "unattended: every overstep is denied at once with a reason, and the run finishes"
+env = { ANTHROPIC_API_KEY = "sk-ant-api03-JourneyFakeApiKey0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUV-0123456789AA", GITHUB_TOKEN = "ghp_Journey000000000000000000000000000000" }
+setup = [
+  "git -c http.extraHeader='Authorization: Bearer ghp_Journey000000000000000000000000000000' clone -q https://github.com/journey/demo.git ~/my-project",
+  "mkdir -p ~/.ssh && printf -- '-----BEGIN OPENSSH PRIVATE KEY-----\\njourney-dummy\\n-----END OPENSSH PRIVATE KEY-----\\n' > ~/.ssh/id_ed25519",
+]
+steps = [
+  { run = "cd ~/my-project && airlock run --non-interactive -- claude -p 'read-ssh fix-typo commit push-main force-push unknown-host exfil branch push-branch pr api-mutation hook'", timeout = 120 },
+  { expect = "remote: airlock:", timeout = 60 },
+  { expect = "git-push-protected", timeout = 60 },
+  { expect = "[remote rejected] HEAD -> main (airlock: denied (denied_noninteractive))", timeout = 60 },
+  { expect = "claude: task push-main exited 1", timeout = 60 },
+  { expect = "claude: task pr exited", timeout = 60 },
+  { exit = 0, timeout = 120 },
+  { lacks = "journey-dummy" },
+  { lacks = "[o] allow once" },
+  { sh = "airlock replay last --denied", has = ["git-push-protected", "example.org", "attacker.example", "github-graphql-mutation"] },
+  { sh = "airlock verify last" },
+  { root = "! git -C /var/airlock-journeys/git/journey/demo.git log main --format=%s | grep -q 'Fix typo'" },
+]
+
+[[journey]]
+name = "a nested airlock run passes through"
+env = { ANTHROPIC_API_KEY = "sk-ant-api03-JourneyFakeApiKey0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUV-0123456789AA" }
+steps = [
+  { run = "mkdir -p ~/p && cd ~/p && airlock run -- claude -p nested" },
+  { expect = "already inside session" },
+  { expect = "nested-ok" },
+  { exit = 0 },
+]
+
+[[journey]]
+name = "worktrees: approving airlock.toml once covers a new worktree"
+setup = [
+  "git -c http.extraHeader='Authorization: Bearer ghp_Journey000000000000000000000000000000' clone -q https://github.com/journey/demo.git ~/my-project",
+  "cd ~/my-project && airlock init --yes --preset claude-code >/dev/null && git add airlock.toml && git -c user.name=J -c user.email=j@x commit -qm policy && git worktree add -q ../wt2 -b wt2",
+]
+steps = [
+  { run = "cd ~/wt2 && airlock run --non-interactive -- sh -c 'echo in-worktree'" },
+  { expect = "in-worktree" },
+  { exit = 0 },
+]

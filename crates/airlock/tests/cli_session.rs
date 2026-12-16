@@ -408,9 +408,16 @@ fn setup_004_unattended_claude_notice() -> Result<(), Failed> {
         .arg("0");
     let o = c.output().unwrap();
     let err = String::from_utf8_lossy(&o.stderr);
+    // Only where airlock can keep a token: the login keychain on macOS; on Linux a Secret
+    // Service, which test machines don't run, so there the notice must not appear.
+    use airlock_cli::secret::SecretStore;
+    let store_ok = airlock_cli::ostore::System::new(&EnvSnapshot::from_pairs(std::env::vars()))
+        .available()
+        .is_ok();
     check(
-        err.contains("airlock: Claude Code isn't signed in for airlock: run airlock setup once at a terminal"),
-        err.to_string(),
+        err.contains("airlock: Claude Code isn't signed in for airlock: run airlock setup once at a terminal")
+            == store_ok,
+        format!("store available: {store_ok}\n{err}"),
     )?;
     check(
         o.status.code() == Some(0),
