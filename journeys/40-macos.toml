@@ -19,7 +19,9 @@ steps = [
 ]
 
 [[journey]]
-name = "macOS: declining the certificate is remembered; gh then fails with a certificate error"
+name = "macOS: declining the certificate is remembered, and the run goes on"
+# Whether gh then works depends on the gh build: some trust only the Keychain (a certificate
+# error), others also read SSL_CERT_FILE, which airlock points at its bundle (works).
 platforms = ["macos"]
 ca_question = true
 env = { ANTHROPIC_API_KEY = "sk-ant-api03-JourneyFakeApiKey0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUV-0123456789AA", GITHUB_TOKEN = "ghp_Journey000000000000000000000000000000" }
@@ -28,8 +30,9 @@ steps = [
   { expect = "Install airlock's certificate" },
   { send = "n\r" },
   { expect = "run airlock setup when you want it" },
-  { expect = "certificate", timeout = 60 },
+  { expect = "claude: task gh-read exited", timeout = 60 },
   { exit = 0, timeout = 60 },
+  { lacks = "panicked" },
   { run = "cd ~/p && airlock run -- claude -p ''" },
   { exit = 0 },
   { lacks = "Install airlock's certificate" },

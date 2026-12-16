@@ -76,6 +76,7 @@ Landlock does not mediate `chmod`, `chown`, `utimes` or `setxattr`, and path-bas
 - The config dir, the state dir, the cache dir and its `trust/` subdirectory (when present), `config.toml`, the trust store and the managed bundle are owned by the current uid and are not group- or world-writable.
 - None of them is a symlink. Each is the expected file type.
 - Any violation aborts the session with a message naming the file and the expected owner and mode. A `chmod 000` by an agent therefore becomes a fail-closed refusal, never a silent fallback to defaults.
+- airlock's own writes pass these checks whatever the user's umask. Many Linux systems run `umask 002`, under which a plain `mkdir` makes a group-writable directory that the next session would refuse. So every directory airlock creates under the config, state and cache dirs, parents included, is made `0700`, and files it writes there get an explicit mode (`0600`, or `0644` for the CA and trust bundle that other programs read).
 
 Under `--unsafe-no-kernel-sandbox`, none of airlock's files are kernel-protected from the agent. The CLI's warning banner states this, and so does the audit header.
 

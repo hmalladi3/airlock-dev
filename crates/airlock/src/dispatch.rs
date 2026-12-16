@@ -422,7 +422,13 @@ pub fn main_entry(argv: Vec<OsString>, env: Vec<(OsString, OsString)>) -> i32 {
                 state_dir: loc.state_dir.clone(),
                 store: &store,
             };
-            let _ = std::fs::create_dir_all(&loc.state_dir);
+            let _ = {
+                use std::os::unix::fs::DirBuilderExt;
+                std::fs::DirBuilder::new()
+                    .recursive(true)
+                    .mode(0o700)
+                    .create(&loc.state_dir)
+            };
             let dirs = path_dirs(&snapshot);
             let facts = crate::setup::gather(
                 is_interactive,

@@ -359,6 +359,15 @@ fn as_user(cmd: &mut Command, u: &User, env: &[(String, String)]) {
         cmd.env(k, v);
     }
     let (uid, gid) = (u.uid, u.gid);
+    // The umask many Linux systems give users (user private groups): airlock's own files must
+    // still pass its integrity checks (POL-LOC-007).
+    // SAFETY: umask is async-signal-safe.
+    unsafe {
+        cmd.pre_exec(|| {
+            libc::umask(0o002);
+            Ok(())
+        });
+    }
     // Already that user (the driver's own tests): nothing to switch.
     if uid == unsafe { libc::geteuid() } {
         return;

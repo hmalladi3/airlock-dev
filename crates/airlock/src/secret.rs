@@ -239,7 +239,15 @@ fn bind(env: &SecretEnv, name: &str, body: &str) -> Result<(), String> {
 }
 
 fn write_atomic(dir: &Path, name: &str, bytes: &[u8]) -> Result<(), String> {
-    std::fs::create_dir_all(dir).map_err(|e| format!("{}: {e}", dir.display()))?;
+    // @spec POL-LOC-007
+    {
+        use std::os::unix::fs::DirBuilderExt;
+        std::fs::DirBuilder::new()
+            .recursive(true)
+            .mode(0o700)
+            .create(dir)
+            .map_err(|e| format!("{}: {e}", dir.display()))?;
+    }
     let c = std::ffi::CString::new(dir.as_os_str().as_bytes()).map_err(|_| "bad path")?;
     // SAFETY: NUL-terminated path.
     let dfd = unsafe {

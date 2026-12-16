@@ -312,7 +312,14 @@ pub fn rebuild(
     ca: &[u8],
     key: &CacheKey,
 ) -> std::io::Result<()> {
-    std::fs::create_dir_all(trust_dir)?;
+    // @spec POL-LOC-007
+    {
+        use std::os::unix::fs::DirBuilderExt;
+        std::fs::DirBuilder::new()
+            .recursive(true)
+            .mode(0o700)
+            .create(trust_dir)?;
+    }
     let (b, e, c) = render(inherited, platform, ca);
     write_atomic(trust_dir, CA_FILE, c.as_bytes())?;
     write_atomic(trust_dir, EXTRA, e.as_bytes())?;

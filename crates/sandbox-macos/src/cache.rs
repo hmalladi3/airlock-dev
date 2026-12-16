@@ -2,6 +2,7 @@
 
 use std::ffi::{CStr, CString, c_char, c_void};
 use std::io::Write;
+use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 
@@ -125,6 +126,7 @@ fn write_atomic(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
         .write(true)
         .create(true)
         .truncate(true)
+        .mode(0o600)
         .open(&tmp)?;
     f.write_all(bytes)?;
     f.sync_all()?;
@@ -135,7 +137,11 @@ fn write_atomic(path: &Path, bytes: &[u8]) -> std::io::Result<()> {
 /// bytes; a torn pair fails verification and recompiles).
 fn store(entry: &Path, bytes: &[u8]) {
     if let Some(dir) = entry.parent() {
-        let _ = std::fs::DirBuilder::new().recursive(true).create(dir);
+        // @spec POL-LOC-007
+        let _ = std::fs::DirBuilder::new()
+            .recursive(true)
+            .mode(0o700)
+            .create(dir);
     }
     let _ = std::fs::remove_file(sha_path(entry));
     if write_atomic(entry, bytes).is_ok() {
