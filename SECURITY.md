@@ -43,13 +43,13 @@ Every release publishes `SHA256SUMS` and `SHA256SUMS.minisig`, a minisign signat
 release key:
 
 ```
-RWRm7hZ0Cng7gTMK+eMSLj7Tzv0oV6Ss6ChEp7VWEFqLrG1UzC7NkC//
+RWQPK9JExNrr0XsBYeGQqKxCU9Xaeo9lfepqIqFWG8vg47Stpfw5Pi0/
 ```
 
 To verify a download:
 
 ```sh
-minisign -Vm SHA256SUMS -P RWRm7hZ0Cng7gTMK+eMSLj7Tzv0oV6Ss6ChEp7VWEFqLrG1UzC7NkC//
+minisign -Vm SHA256SUMS -P RWQPK9JExNrr0XsBYeGQqKxCU9Xaeo9lfepqIqFWG8vg47Stpfw5Pi0/
 shasum -a 256 -c SHA256SUMS --ignore-missing
 ```
 

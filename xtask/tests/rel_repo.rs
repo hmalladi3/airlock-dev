@@ -304,6 +304,16 @@ fn public_key_from_install_sh() -> String {
         key.starts_with("RW") && key.len() == 56,
         "a minisign public key: {key}"
     );
+    // An Ed25519 key ("Ed" tag), which every minisign release and install.sh's OpenSSL fallback
+    // can verify; minisign 2's default SLH-DSA keys ("SL", `U0…`) are not.
+    use base64::Engine;
+    let raw = base64::engine::general_purpose::STANDARD
+        .decode(&key)
+        .expect("base64 public key");
+    assert!(
+        raw.len() == 42 && &raw[..2] == b"Ed",
+        "an Ed25519 minisign key: {key}"
+    );
     key
 }
 
