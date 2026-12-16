@@ -22,6 +22,7 @@ egress = { path = "../egress", version = "0.1.0" }
 hex = "0.4"
 libc = "0.2"
 serde_json = "1"
+sha2 = "0.10"
 toml = "0.9"
 toml_edit = "0.23"
 getrandom = "0.3"
@@ -35,7 +36,6 @@ sandbox-macos = { path = "../sandbox-macos", version = "0.1.0" }
 
 [dev-dependencies]
 tempfile = "3"
-sha2 = "0.10"
 serde_json = "1"
 toml = "0.9"
 airlock-testkit = { path = "../airlock-testkit" }

@@ -377,6 +377,47 @@ fn trust_013_pin_in_session() -> Result<(), Failed> {
     check(!w.out.exists(), "agent not spawned")
 }
 
+// @spec CLI-SETUP-004
+fn setup_004_unattended_claude_notice() -> Result<(), Failed> {
+    // The agent is this test binary under the name `claude`: the preset hint is claude-code.
+    let w = world();
+    let bin = w.proj.join("bin");
+    std::fs::create_dir_all(&bin).unwrap();
+    std::os::unix::fs::symlink(self_exe(), bin.join("claude")).unwrap();
+    let mut c = Command::new(self_exe());
+    c.env_clear().arg("--cli-session").arg(&w.home).arg(&w.proj);
+    let path = format!(
+        "{}:{}",
+        bin.display(),
+        std::env::var("PATH").unwrap_or_default()
+    );
+    let probe_out = w.out.to_str().unwrap().to_string();
+    for (k, v) in [
+        ("PATH", path.as_str()),
+        ("AIRLOCK_PROBE", "1"),
+        ("AIRLOCK_PROBE_OUT", probe_out.as_str()),
+    ] {
+        c.arg("--env").arg(format!("{k}={v}"));
+    }
+    c.arg("--")
+        .arg("--non-interactive")
+        .arg("--")
+        .arg("claude")
+        .arg("--probe")
+        .arg("exit")
+        .arg("0");
+    let o = c.output().unwrap();
+    let err = String::from_utf8_lossy(&o.stderr);
+    check(
+        err.contains("airlock: Claude Code isn't signed in for airlock: run airlock setup once at a terminal"),
+        err.to_string(),
+    )?;
+    check(
+        o.status.code() == Some(0),
+        format!("the run continues: {err}"),
+    )
+}
+
 // @spec CLI-OUT-001, CLI-INT-002, CLI-SUM-001
 fn out_001_startup_and_summary() -> Result<(), Failed> {
     let w = world();
@@ -528,6 +569,10 @@ fn main() {
             nest_003_stray_variable_refused,
         ),
         t("trust_013_pin_in_session", trust_013_pin_in_session),
+        t(
+            "setup_004_unattended_claude_notice",
+            setup_004_unattended_claude_notice,
+        ),
         t("out_001_startup_and_summary", out_001_startup_and_summary),
         t("run_007_wait_input", run_007_wait_input),
         t("perf_002_added_startup", perf_002_added_startup),

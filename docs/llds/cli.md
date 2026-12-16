@@ -36,7 +36,8 @@ airlock export <id> [--format jsonl|md] [--redact-hosts] [--force] [-o FILE]
 airlock trust install | uninstall | refresh | rotate
 airlock secret set <name> [--stdin] | rm <name> | list | reset-placeholders
 airlock guard review [<id>]
-airlock policy explain [--json] | trust | check
+airlock policy explain [--all | --json] | trust | check
+airlock setup
 airlock doctor
 airlock completions <bash|zsh|fish>
 airlock version
@@ -114,6 +115,32 @@ Used only when the project has no `airlock.toml`:
 - `--preset <name>` overrides detection. With an `airlock.toml` present, `--preset` is an error naming the file's `extends` key instead, so a flag can never silently widen a reviewed project policy.
 - With no `airlock.toml` and no hint, the session runs on the built-in base layer alone, and the startup line suggests `airlock init`.
 
+### First run
+
+Goal: `cd project && airlock run -- claude` works on the first try, and every run after it needs no setup. Two things can't be done for the developer silently, because they need the developer's own login or password. airlock asks for each at the point it would otherwise fail, once.
+
+- **Claude sign-in.** Claude Code keeps a subscription login in the macOS Keychain, which every session seals off. On Linux it keeps it in `~/.claude/.credentials.json`, readable inside but unprotected (CRED-WARN-003). A token made by `claude setup-token` and stored by airlock works on both, with the agent seeing only a placeholder. When an interactive `run` wraps `claude` (detected as in the preset hint, even when `airlock.toml` exists) and no `anthropic`, `anthropic-auth` or `claude-oauth` credential would be active, airlock asks before start-up:
+
+  ```
+  Claude Code isn't signed in for airlock yet. Sign in now? [Y/n]
+  ```
+
+  Yes runs the **sign-in**:
+  1. `claude setup-token` runs outside any sandbox, on a pty relayed to the developer's terminal. The pty is 1000 columns wide, so the token is never wrapped across lines.
+  2. airlock strips escape sequences from what it printed and takes the token: the one distinct `sk-ant-oat01-…` string. With none, or more than one, airlock asks the developer to paste it, with echo off.
+  3. The token is stored exactly as `airlock secret set claude-oauth` stores it (CLI-SEC-001 to 004, 009), and the run continues with it.
+
+  No continues the run unchanged (on macOS, Claude then reports it isn't logged in), records `setup-declined-claude` in the state dir, and the question isn't asked again; `airlock setup` still offers it.
+- **Certificate trust (macOS).** `gh` and `go` trust only the Keychain, so without airlock's CA installed they fail with a certificate error on every intercepted host. When an interactive `run` starts on macOS with `gh` or `go` on `PATH`, the CA not installed, and no earlier decline, airlock asks:
+
+  ```
+  Install airlock's certificate so gh and go work through airlock? macOS will ask for your password. [Y/n]
+  ```
+
+  Yes runs `airlock trust install` (EGR-CMD-001). No records the decline in the state dir (`setup-declined-ca`) and the question isn't asked again; `airlock setup` still offers it.
+- **Unattended runs** can't ask. When a non-interactive `run` wraps `claude` with no Anthropic credential, airlock prints one line before the startup line and continues: `airlock: Claude Code isn't signed in for airlock: run airlock setup once at a terminal`.
+- **`airlock setup`** does both steps on demand, interactive only (non-interactive: exit 1). It offers each step that is still needed, says which are already done, and exits 0. It is the one command a script, a CI image or a README can name.
+
 ### Nested sessions
 
 airlock sets `AIRLOCK_SESSION=<id>` in the agent's environment (PROC-SPAWN-009). The session grants read and execute on the airlock binary itself, so an orchestrator script that always wraps its workers in `airlock run` keeps working when it is itself started inside a session.
@@ -187,16 +214,16 @@ Goal: a working, reviewed `airlock.toml` in under 30 s, with no network access.
 1. **Find the project root** (POL-ROOT). If `airlock.toml` exists, stop with a pointer to `policy explain`. `--force` rewrites it after showing a diff, but only when the existing file matches its trust entry (POL-PERSIST-001). An untrusted or changed file must first be reviewed with `airlock policy trust` or deleted.
 2. **Detect the agent**: `--preset`, else agents on `PATH` (`claude`, `codex`, `cursor-agent`). More than one: ask (interactive) or require `--preset` (non-interactive).
 3. **Detect toolchains** by marker files in the project root: `Cargo.toml`, `package.json` (+ lockfile flavor), `pyproject.toml`/`requirements*.txt`/`uv.lock`, `go.mod`. Each adds a toolchain preset to `extends`.
-4. **Show** the proposed file and its effective grants (same rendering as POL review). Interactive: confirm (`--yes` skips). Non-interactive without `--yes`: print and exit 1.
+4. **Show** the proposed file and its effective grants (same rendering as POL review), printed in full **before** the question `Write airlock.toml? [y/N]`, asked once. Interactive: confirm (`--yes` skips). Non-interactive without `--yes`: print and exit 1.
 5. **Write** it with POL's persist procedure, which also records the trust entry (POL-PERSIST-005). The developer reviewed what they wrote, so the next `run` doesn't prompt.
 6. **Credential walkthrough** (interactive; printed only in non-interactive):
    - list catalog credentials that will be active (names and hosts, from the current environment);
-   - **Claude Code subscription (B3-8):** for the `claude-code` preset, when no `anthropic`, `anthropic-auth` or `claude-oauth` credential would be active, explain that the Keychain login isn't reachable inside the sandbox and offer: run `claude setup-token` yourself, then paste the token here → `airlock secret set claude-oauth`;
+   - **Claude Code subscription (B3-8):** for the `claude-code` preset, when no `anthropic`, `anthropic-auth` or `claude-oauth` credential would be active, say in one line that the first `airlock run -- claude` will offer to sign Claude in (or `airlock setup` now);
    - **API key bound while a subscription is in use:** if `ANTHROPIC_API_KEY` is set, state that it takes precedence and blocks subscription auth (CRED-CHK-004);
    - on macOS, for each `env:` credential, offer to move it to the Keychain (`airlock secret set <name>`) and print the line to remove from the shell profile.
 7. **Agent credential files (B3-8):** if the preset grants read access to an existing `~/.claude/.credentials.json` or `~/.codex/auth.json`, print the CRED-WARN-003 warning.
 8. **Python and shared memory (E8):** when the `python` preset is added, print that `multiprocessing` primitives need POSIX shared memory, which is off by default because it is shared with every same-user app, and that `[ipc] posix_shm = true` in the user config turns it on.
-9. **macOS trust:** if Keychain-only clients that hit intercepted hosts are on `PATH` (`gh`, `go`), suggest `airlock trust install`.
+9. **macOS trust:** if Keychain-only clients that hit intercepted hosts are on `PATH` (`gh`, `go`), say in one line that they need airlock's certificate, which the first run offers to install (or `airlock trust install` now).
 10. Print the quickstart's next line: `airlock run -- <agent>`.
 
 ## `airlock secret`
@@ -213,7 +240,7 @@ Goal: a working, reviewed `airlock.toml` in under 30 s, with no network access.
 
 - **`trust …`**: EGR-CMD and EGR-CA-003/EGR-TRUST-007.
 - **`guard review [<id>]`**: interactive only. Default id: the newest session with unresolved guard items. Uses GATE's review overlay logic and safe file operations on the project recorded in the session, which must still have the same device and inode; otherwise it refuses.
-- **`policy explain`**: prints the resolved policy for the current project with provenance per rule (POL-PROV-004), implicit credential allows (CRED-MOD-002), built-in rules and protected paths, and the platform's effective coverage. An untrusted or changed project file is **not** applied: it's shown as "pending review" with its effective grants. `--json` for machines.
+- **`policy explain`**: by default, a short summary a newcomer can read in ten seconds, one line each: the project file's state and presets; what the agent can write; the hosts it can reach (the first five, then a count); the keys it can use and their hosts, noting that the agent sees placeholders; the sealed paths (the first six, then a count); the actions that need approval, in plain words; how unknown hosts are handled; and a last line pointing to `--all`. **`policy explain --all`** prints the resolved policy with provenance per rule (POL-PROV-004), implicit credential allows (CRED-MOD-002), built-in rules and protected paths, and the platform's effective coverage. An untrusted or changed project file is **not** applied: it's shown as "pending review" with its effective grants. `--json` for machines.
 - **`policy trust`**: runs the POL review flow without starting a session. Non-interactive: exit 1.
 - **`policy check`**: parses and validates all layers without trusting or applying anything; exit 0 or 1 with POL's `file:line:col` errors. For CI linting of `airlock.toml`.
 - **`sessions`**: lists sessions from `index.jsonl`: id, start time, project, command (scrubbed), exit, index status.
@@ -225,7 +252,7 @@ Goal: a working, reviewed `airlock.toml` in under 30 s, with no network access.
   - git version, detected agents, presets that `run` would pick here, and where they come from:
     - with an `airlock.toml`: `presets: rust (from airlock.toml extends)`, or `presets: none (from airlock.toml extends)`;
     - without one, `run` picks a preset from the agent command, so doctor can't name one in advance: `presets: chosen from the agent command at airlock run (claude → claude-code, codex → codex, cursor-agent → cursor-agent)`. Presets from the user config come first: `presets: python, plus one chosen from the agent command at airlock run (…)`;
-  - credentials that would be active (names and sources only).
+  - credentials that would be active (names and sources only), and for each one stored in the OS store, whether this airlock build can read it **without** a Keychain dialog. A secret stored by an earlier, differently signed build (a source build, reinstalled) shows `stored, but this airlock build can't read it: run airlock secret set <name>`. A missing item shows `not stored: run airlock secret set <name>`.
 
 ## Built-in Base Layer and Presets
 

@@ -13,6 +13,15 @@ pub trait SecretStore {
     fn available(&self) -> Result<(), String>;
     fn set(&self, name: &str, value: &[u8]) -> Result<(), String>;
     fn rm(&self, name: &str) -> Result<(), String>;
+    /// Whether `airlock/<name>` can be read by this build without any OS dialog (CLI-DOC-004).
+    fn probe(&self, name: &str) -> SecretState;
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SecretState {
+    Readable,
+    Missing,
+    Unreadable,
 }
 
 /// Where the value comes from.

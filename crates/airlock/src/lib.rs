@@ -20,6 +20,7 @@ pub mod secret;
 pub mod seed;
 pub mod session;
 pub mod settings;
+pub mod setup;
 pub mod trust;
 pub mod version;
 

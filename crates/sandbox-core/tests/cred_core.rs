@@ -691,6 +691,19 @@ fn src_008_unavailable_for_the_session_and_withheld_once() {
     );
 }
 
+// @spec CRED-SRC-008
+#[test]
+fn src_008_denial_names_doctor() {
+    assert_eq!(
+        sandbox_core::cred::broker::unavailable_body(
+            "github",
+            "github.com",
+            "credential_unavailable"
+        ),
+        "airlock: credential github is unavailable for github.com (credential_unavailable); run airlock doctor at a terminal to see why\n"
+    );
+}
+
 // @spec CRED-SRC-009
 #[test]
 fn src_009_secret_memory() {

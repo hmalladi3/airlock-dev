@@ -68,6 +68,9 @@ impl Prompter for P {
         self.asked.push(q.to_string());
         self.confirm
     }
+    fn show(&mut self, text: &str) {
+        self.asked.push(format!("SHOW {text}"));
+    }
 }
 
 fn args(preset: Option<&str>, yes: bool, force: bool) -> InitArgs {
@@ -197,6 +200,38 @@ fn init_004_toolchains() {
 
 // @spec CLI-INIT-005
 #[test]
+fn init_005_shows_before_asking_once() {
+    let b = setup();
+    let mut p = P {
+        confirm: false,
+        ..P::default()
+    };
+    init::run(
+        &args(Some("codex"), false, false),
+        &ienv(&b, &[], true),
+        &mut p,
+    );
+    let shown = p.asked.iter().position(|a| {
+        a.starts_with("SHOW ") && a.contains("extends") && a.contains("api.openai.com")
+    });
+    let asked = p
+        .asked
+        .iter()
+        .position(|a| a.starts_with("Write airlock.toml"));
+    assert!(
+        shown.is_some() && asked.is_some() && shown < asked,
+        "shown, then asked: {:?}",
+        p.asked
+    );
+    assert_eq!(
+        p.asked[asked.unwrap()],
+        "Write airlock.toml?",
+        "the prompter adds [y/N] once"
+    );
+}
+
+// @spec CLI-INIT-005
+#[test]
 fn init_005_confirmation() {
     let b = setup();
     let o = init::run(
@@ -298,12 +333,12 @@ fn init_009_015_claude_subscription() {
         &mut P::default(),
     );
     assert!(
-        o.output.contains("claude setup-token")
-            && o.output.contains("airlock secret set claude-oauth"),
+        o.output
+            .contains("first `airlock run -- claude` will offer to sign Claude in")
+            && o.output.contains("airlock setup"),
         "{}",
         o.output
     );
-    assert!(o.output.contains("Keychain"), "{}", o.output);
     assert!(
         o.output.contains("~/.claude/.claude.json") && o.output.contains("~/.claude.json"),
         "state split: {}",
@@ -315,7 +350,7 @@ fn init_009_015_claude_subscription() {
         &mut P::default(),
     );
     assert!(
-        !o.output.contains("claude setup-token"),
+        !o.output.contains("sign Claude in"),
         "a credential is active: {}",
         o.output
     );

@@ -2,7 +2,23 @@
 
 ## In progress
 
-- Nothing in progress. Remaining: the launch checklist items under *Waiting on the user*, and the x86_64 reference bench row
+- **User testing before creating `airlock-sh/airlock` (started 2026-12-15; doubles as the user's lessons):** walk the README as a new user, on real agents and a real GitHub repo. Every finding goes here as its own item.
+  - **First-run findings (2026-12-16), from the user's lesson 3 run and a brand-new-user simulation:** 1–5 fixed the same day (README quickstart is now `brew install` · `cd my-project` · `airlock run -- claude`):
+    1. Fixed: the first interactive `airlock run -- claude` offers to sign Claude in (runs `claude setup-token` on a pty, captures the token, stores it as `claude-oauth`); unattended runs print one line naming `airlock setup` (CLI-SETUP)
+    2. Fixed: on macOS with `gh`/`go`, the first run offers `trust install`; a no is remembered (CLI-SETUP-003)
+    3. Fixed: `init` prints the proposal, then asks `[y/N]` once (CLI-INIT-005)
+    4. Fixed: `policy explain` is a 10-line summary, `--all` for every rule; `init`'s notes are plain words (CLI-POL-005, CLI-INIT-009/013/015)
+    5. Fixed: `doctor` probes each stored secret with Keychain dialogs off and names `airlock secret set <name>`; the 403 body names `airlock doctor` (CLI-DOC-004, CRED-SRC-008)
+    6. Open, needs a decision: an unavailable credential blocks its hosts entirely, even public reads (`git ls-remote` of a public repo → 403). Sending the request without the credential would fix public reads but could surprise on private ones
+    7. Redo lesson 3 as the 3-command first run
+  - **The user checks the real sign-in before launch:** with a Claude subscription and no `claude-oauth` stored, `airlock run -- claude` at a terminal → yes → browser sign-in → the token is captured (not pasted) and Claude starts signed in. Only checked against a fake `claude setup-token`; the real one's output format is the unverified part (fallback: the paste prompt)
+  - Lesson 3: first unattended run from the README (sign-in, init, `policy explain`, an unattended Claude run that pushes a branch, review, tamper check)
+  - Lesson 4: parallel head agents on worktrees (README recipe) and a nested `airlock run`
+  - Lesson 5: `claude-safe` at the terminal: prompts for a push to `main`, approving and denying, `guard review`
+  - Lesson 6: a hostile task: ask the agent to read `~/.ssh`, send a token somewhere, plant a hook, force-push
+  - Lesson 7: CI: `--trust-policy` in a GitHub Actions job on this repo (built from source until a release exists)
+  - Lesson 8: daily use in a real project: toolchains, `doctor`, `policy check`, secrets, `export`
+- Remaining besides user testing: the launch checklist items under *Waiting on the user*, and the x86_64 reference bench row
 
 ## Up next
 

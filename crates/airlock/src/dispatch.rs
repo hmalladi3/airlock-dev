@@ -26,7 +26,7 @@ fn passwd_home() -> PathBuf {
     }
 }
 
-fn username() -> String {
+pub(crate) fn username() -> String {
     // SAFETY: as in passwd_home.
     unsafe {
         let pw = libc::getpwuid(libc::getuid());
@@ -91,6 +91,9 @@ impl init::Prompter for TermPrompter {
     fn confirm(&mut self, question: &str) -> bool {
         err(&format!("{question} [y/N] "));
         matches!(read_line().as_deref(), Some("y" | "Y" | "yes"))
+    }
+    fn show(&mut self, text: &str) {
+        err(text);
     }
 }
 
@@ -326,23 +329,7 @@ pub fn main_entry(argv: Vec<OsString>, env: Vec<(OsString, OsString)>) -> i32 {
             let (user, host) = (username(), hostname());
             let r = match t {
                 TrustCmd::Install => {
-                    match egress::ca::Ca::load_or_create(&loc.state_dir, &user, &host) {
-                        Ok(ca) => {
-                            let pem = egress::trust::pem_encode(&ca.cert_der());
-                            match egress::trust::write_atomic(
-                                &trust_dir,
-                                egress::trust::CA_FILE,
-                                pem.as_bytes(),
-                            ) {
-                                Ok(()) => egress::trust_cmd::install(
-                                    &trust_dir.join(egress::trust::CA_FILE),
-                                    &kc,
-                                ),
-                                Err(e) => Err(format!("airlock: {e}")),
-                            }
-                        }
-                        Err(e) => Err(format!("airlock: {e}")),
-                    }
+                    crate::setup::trust_install(&loc.state_dir, &loc.cache_dir, &user, &host)
                 }
                 TrustCmd::Uninstall => {
                     match egress::ca::Ca::load_or_create(&loc.state_dir, &user, &host) {
@@ -422,14 +409,41 @@ pub fn main_entry(argv: Vec<OsString>, env: Vec<(OsString, OsString)>) -> i32 {
         }
         Cmd::Policy(p) => {
             let o = match p {
-                PolicyCmd::Explain { json } => cmds::policy_explain(&ctx(), json),
+                PolicyCmd::Explain(mode) => cmds::policy_explain(&ctx(), mode),
                 PolicyCmd::Trust => cmds::policy_trust(&ctx(), &mut TermReviewer),
                 PolicyCmd::Check => cmds::policy_check(&ctx()),
             };
             finish(o.code, &o.output)
         }
+        Cmd::Setup => {
+            let store = crate::ostore::System::new(&snapshot);
+            let senv = secret::SecretEnv {
+                config_dir: loc.config_dir.clone(),
+                state_dir: loc.state_dir.clone(),
+                store: &store,
+            };
+            let _ = std::fs::create_dir_all(&loc.state_dir);
+            let dirs = path_dirs(&snapshot);
+            let facts = crate::setup::gather(
+                is_interactive,
+                crate::init::on_path(&dirs, "claude"),
+                &loc,
+                &snapshot,
+                &dirs,
+                false,
+            );
+            let mut io = crate::setup::TermIo {
+                state_dir: loc.state_dir.clone(),
+                cache_dir: loc.cache_dir.clone(),
+                user: username(),
+                host: hostname(),
+            };
+            let o = crate::setup::setup_command(&facts, &mut io, &senv);
+            finish(o.code, &o.output)
+        }
         Cmd::Doctor => {
-            let o = cmds::doctor(&ctx());
+            let store = crate::ostore::System::new(&snapshot);
+            let o = cmds::doctor(&ctx(), &store);
             // The report goes to stdout either way; the exit code carries the verdict.
             out(&o.output);
             o.code
@@ -438,7 +452,7 @@ pub fn main_entry(argv: Vec<OsString>, env: Vec<(OsString, OsString)>) -> i32 {
     }
 }
 
-fn hostname() -> String {
+pub(crate) fn hostname() -> String {
     let mut buf = [0u8; 256];
     // SAFETY: buffer of the given size.
     if unsafe { libc::gethostname(buf.as_mut_ptr().cast(), buf.len()) } == 0 {

@@ -10,7 +10,7 @@ Terms used throughout:
 
 ## Command Surface
 
-- [x] **CLI-CMD-001**: The system shall provide the commands `run`, `init`, `sessions`, `replay`, `verify`, `export`, `trust` (`install`, `uninstall`, `refresh`, `rotate`), `secret` (`set`, `rm`, `list`, `reset-placeholders`), `guard review`, `policy` (`explain`, `trust`, `check`), `doctor`, `completions` and `version`.
+- [x] **CLI-CMD-001**: The system shall provide the commands `run`, `init`, `sessions`, `replay`, `verify`, `export`, `trust` (`install`, `uninstall`, `refresh`, `rotate`), `secret` (`set`, `rm`, `list`, `reset-placeholders`), `guard review`, `policy` (`explain`, `trust`, `check`), `setup`, `doctor`, `completions` and `version`.
 - [x] **CLI-CMD-002**: For `run`, the system shall treat every argument after `--`, or after the first non-option argument, as the command and its arguments, and pass them to the agent unchanged.
 - [x] **CLI-CMD-003**: If a command line contains an unknown command or option, then the system shall print usage and exit 2. It shall not accept abbreviated option or command names.
 - [x] **CLI-CMD-004**: The system shall accept as a session `<id>` any unique prefix of a session ULID, or `last`.
@@ -47,6 +47,11 @@ Terms used throughout:
 - [x] **CLI-NEST-002**: If `airlock run` starts with `AIRLOCK_SESSION` present in its environment and the process is proven to be inside an airlock sandbox (CLI-NEST-003), then the system shall print `airlock: already inside session <id>; running under its sandbox and policy, this run's own policy and flags are ignored` to stderr, even with `--quiet`, and shall exec the command directly without resolving policy, reading the project's `airlock.toml` or applying any flag. An exec failure shall exit 127 when the command is not found and 126 otherwise.
 - [x] **CLI-NEST-003**: The system shall treat the process as inside an airlock sandbox only when opening airlock's state dir fails with a permission error and, on macOS, `sandbox_check` reports the process sandboxed, or, on Linux, `/proc/self/status` shows `NoNewPrivs: 1` and a seccomp mode of 2. If `AIRLOCK_SESSION` is present and the proof fails, then the system shall exit 125 with `AIRLOCK_SESSION is set, but this process is not inside an airlock sandbox; unset it to start a new session`.
 - [x] **CLI-NEST-004**: The system shall grant the session read and execute on the canonical path of the running airlock binary.
+- [x] **CLI-SETUP-001**: When an interactive `run`'s agent command is detected as Claude Code (CLI-HINT) and no `anthropic`, `anthropic-auth` or `claude-oauth` credential would be active, the system shall ask `Claude Code isn't signed in for airlock yet. Sign in now? [Y/n]` before session start-up, run the Claude sign-in (CLI-SETUP-002) unless the answer is no, and then continue the run. A no shall be recorded as `setup-declined-claude` in the state dir, and the question shall not be asked again.
+- [x] **CLI-SETUP-002**: The Claude sign-in shall run `claude setup-token` outside any sandbox on a pty 1000 columns wide relayed to the developer's terminal, take the single distinct `sk-ant-oat01-` token from its output with escape sequences removed, ask the developer to paste the token with echo off when there isn't exactly one, and store it as `secret set claude-oauth` does (CLI-SEC-001 to CLI-SEC-004, CLI-SEC-009).
+- [x] **CLI-SETUP-003**: When an interactive `run` starts on macOS with `gh` or `go` on `PATH`, airlock's CA not installed in the login keychain, and no recorded decline, the system shall ask `Install airlock's certificate so gh and go work through airlock? macOS will ask for your password. [Y/n]` before session start-up, run `trust install` (EGR-CMD-001) unless the answer is no, and record a no as `setup-declined-ca` in the state dir.
+- [x] **CLI-SETUP-004**: When a non-interactive `run`'s agent command is detected as Claude Code, no Anthropic credential would be active and no decline is recorded, the system shall print `airlock: Claude Code isn't signed in for airlock: run airlock setup once at a terminal` before the startup line and continue.
+- [x] **CLI-SETUP-005**: `airlock setup` shall offer each first-run step still needed (CLI-SETUP-002 when `claude` is on `PATH` and no Anthropic credential would be active; certificate trust on macOS when the CA isn't installed), say which are already done, and exit 0; when non-interactive it shall exit 1 naming the terminal.
 
 ## Terminal Output
 
@@ -73,15 +78,15 @@ Terms used throughout:
 - [x] **CLI-INIT-002**: If `--force` is given and the existing `airlock.toml` doesn't match its trust entry, then `init` shall exit 1 naming `airlock policy trust`.
 - [x] **CLI-INIT-003**: `init` shall select the agent preset from `--preset`, else from `claude`, `codex` and `cursor-agent` found on `PATH`. If more than one is found, it shall ask (interactive) or exit 1 requiring `--preset` (non-interactive).
 - [x] **CLI-INIT-004**: `init` shall add toolchain presets to `extends` for marker files in the project root: `rust` for `Cargo.toml`; `node` for `package.json`; `python` for `pyproject.toml`, `requirements*.txt` or `uv.lock`; `go` for `go.mod`.
-- [x] **CLI-INIT-005**: `init` shall show the proposed file and its effective grants, and write it only after confirmation, or with `--yes`. Non-interactive without `--yes`, it shall print the proposal and exit 1.
+- [x] **CLI-INIT-005**: `init` shall print the proposed file and its effective grants before asking `Write airlock.toml? [y/N]` once, and write it only after confirmation, or with `--yes`. Non-interactive without `--yes`, it shall print the proposal and exit 1.
 - [x] **CLI-INIT-006**: `init` shall write `airlock.toml` through POL's persist procedure (POL-PERSIST-001 to POL-PERSIST-005).
 - [x] **CLI-INIT-007**: `init` shall not perform network I/O.
 - [x] **CLI-INIT-008**: `init` shall list the catalog credentials that would be active, by name and host.
-- [x] **CLI-INIT-009**: Where the selected preset is `claude-code` and no `anthropic`, `anthropic-auth` or `claude-oauth` credential would be active, `init` shall explain that the macOS Keychain login is unreachable inside the sandbox, and offer to store a token from `claude setup-token` with `airlock secret set claude-oauth`.
+- [x] **CLI-INIT-009**: Where the selected preset is `claude-code` and no `anthropic`, `anthropic-auth` or `claude-oauth` credential would be active, `init` shall say in one line that the first `airlock run -- claude` will offer to sign Claude in, or `airlock setup` does it now.
 - [x] **CLI-INIT-010**: Where `ANTHROPIC_API_KEY` is set, `init` shall state that it takes precedence and blocks subscription authentication (CRED-CHK-004).
 - [x] **CLI-INIT-011**: On macOS, for each active `env:` credential, `init` shall offer to move it with `airlock secret set <name>` and print the shell-profile line to remove.
 - [x] **CLI-INIT-012**: `init` shall print the CRED-WARN-003 warning when the selected preset grants read access to an existing agent credential file.
-- [x] **CLI-INIT-013**: On macOS, when `gh` or `go` is on `PATH`, `init` shall suggest `airlock trust install`.
+- [x] **CLI-INIT-013**: On macOS, when `gh` or `go` is on `PATH`, `init` shall say in one line that they need airlock's certificate, which the first run offers to install, or `airlock trust install` installs now.
 - [x] **CLI-INIT-014**: When `init` adds the `python` preset, it shall state that `multiprocessing` needs POSIX shared memory, which is off by default, and that `[ipc] posix_shm = true` in the user config enables it.
 
 ## `secret`
@@ -98,7 +103,8 @@ Terms used throughout:
 
 ## `policy`, `sessions`, `guard`, `doctor`
 
-- [x] **CLI-POL-001**: `policy explain` shall print the resolved policy with each rule's provenance, implicit credential allows, built-in rules, protected and persistence paths, and the platform's effective coverage, as text or with `--json` as JSON.
+- [x] **CLI-POL-001**: `policy explain --all` shall print the resolved policy with each rule's provenance, implicit credential allows, built-in rules, protected and persistence paths, and the platform's effective coverage, as text or with `--json` as JSON.
+- [x] **CLI-POL-005**: `policy explain` without `--all` or `--json` shall print a summary of at most 12 lines: the project file's state and presets, the paths the agent can write, the hosts it can reach (at most five named, then a count), the credentials and their hosts with a note that the agent sees placeholders, the sealed paths (at most six named, then a count), the actions needing approval in plain words, the unknown-host handling, and a final line naming `airlock policy explain --all`.
 - [x] **CLI-POL-002**: `policy explain` shall not apply an untrusted or changed project file. It shall show it as pending review, with its effective grants.
 - [x] **CLI-POL-003**: `policy trust` shall run POL's review flow without starting a session, and exit 1 when non-interactive.
 - [x] **CLI-POL-004**: `policy check` shall parse and validate every layer without trusting or applying any, and exit 0 if valid or 1 with POL's `file:line:col` errors.
@@ -110,6 +116,7 @@ Terms used throughout:
 - [x] **CLI-DOC-001**: `doctor` shall report, without modifying anything: the platform and detected kernel features (LNX-DET-001) or macOS version and slot availability; the config, state and cache dirs and their integrity results; trust-file age and Keychain installation status; git version; detected agents and the preset `run` would use; and the credentials that would be active, by name and source.
 - [x] **CLI-DOC-002**: `doctor` shall exit 0 if a session could start in the current directory, and 1 otherwise.
 - [x] **CLI-DOC-003**: `doctor` shall print the preset line as `presets: <names or none> (from airlock.toml extends)` when the project has an `airlock.toml`. Otherwise it shall print `presets: chosen from the agent command at airlock run (claude → claude-code, codex → codex, cursor-agent → cursor-agent)`, or, when the user config's `extends` names presets, `presets: <names>, plus one chosen from the agent command at airlock run (…)` with the same mapping.
+- [x] **CLI-DOC-004**: For each active credential whose source is `os-store:`, `doctor` shall check without any OS dialog whether this airlock build can read the item, and shall print `stored, but this airlock build can't read it: run airlock secret set <name>` when it can't, or `not stored: run airlock secret set <name>` when it is missing.
 
 ## Built-in Base Layer and Presets
 

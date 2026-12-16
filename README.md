@@ -29,11 +29,16 @@ force push stops at a terminal prompt.
 
 ```sh
 brew install airlock-sh/tap/airlock
-cd your-project
-airlock run -- <any-command>
+cd my-project
+airlock run -- claude
 ```
 
-Whatever you run today, put `airlock run --` in front of it:
+That's it. The first run asks two questions once: whether to sign Claude in (it runs
+`claude setup-token` for you and keeps the token out of the agent's reach), and on macOS, if you
+use `gh` or `go`, whether to install airlock's certificate. Run `airlock setup` to answer them
+ahead of time, for example before a script or CI image.
+
+Not using Claude? Put `airlock run --` in front of whatever you run today, `airlock run -- <any-command>`:
 
 ```sh
 airlock run -- claude                    # Claude Code
@@ -72,12 +77,13 @@ anything that would prompt is denied.
 ### Your first unattended run
 
 1. **Sign in once.** An `ANTHROPIC_API_KEY` in your environment works as is. With a Claude
-   subscription, run `claude setup-token` and store the token with
-   `airlock secret set claude-oauth`. For pushes, export a fine-grained `GITHUB_TOKEN` limited to
-   this repo, or store one with `airlock secret set github`. The agent only ever sees placeholders.
+   subscription, your first `airlock run -- claude` at a terminal signs you in (it runs
+   `claude setup-token`), or run `airlock setup`. For pushes, export a fine-grained `GITHUB_TOKEN`
+   limited to this repo, or store one with `airlock secret set github`. The agent only ever sees
+   placeholders.
 2. **Write and inspect the policy.** `airlock init` proposes an `airlock.toml` for your agent and
-   toolchains. `airlock policy explain` prints every host, credential, gate rule and path grant in
-   effect, and where each came from.
+   toolchains. `airlock policy explain` sums up what the agent can write, reach and use, and what
+   asks you first; `--all` lists every rule and where it came from.
 3. **Start the agent and walk away:**
 
    ```sh
@@ -119,7 +125,9 @@ With that, the model API, crates.io, GitHub reads, pushes to feature branches, a
 Add `[[gate]]` rules in your user config to gate more, or set a built-in rule's action to `allow`
 for work you want unattended agents to do, such as opening pull requests.
 
-**Troubleshooting:** `ping` doesn't work inside a session: raw ICMP is blocked, like any traffic
+**Troubleshooting:** `airlock doctor` checks your setup, including whether each stored key can
+still be read (a source build that was rebuilt can't read keys stored by the old one: store them
+again with `airlock secret set <name>`). `ping` doesn't work inside a session: raw ICMP is blocked, like any traffic
 that bypasses the proxy. Check connectivity with `curl -sSI https://host/` instead.
 
 ## Unattended runs and multiple agents
@@ -256,7 +264,7 @@ allow = ["api.example.com"]      # only hosts the catalog doesn't already bind
 
 A project's `airlock.toml` can add grants too, limited to paths inside the project.
 
-`airlock policy explain` prints the resolved policy with each rule's source.
+`airlock policy explain` sums up the resolved policy; `airlock policy explain --all` prints every rule with its source.
 
 ### `airlock.toml` is stable
 

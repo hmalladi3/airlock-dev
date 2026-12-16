@@ -15,6 +15,7 @@ pub const COMMANDS: &[&str] = &[
     "secret",
     "guard",
     "policy",
+    "setup",
     "doctor",
     "completions",
     "version",
@@ -63,7 +64,7 @@ pub enum SecretCmd {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PolicyCmd {
-    Explain { json: bool },
+    Explain(crate::cmds::Explain),
     Trust,
     Check,
 }
@@ -106,6 +107,7 @@ pub enum Cmd {
     },
     Policy(PolicyCmd),
     Doctor,
+    Setup,
     Completions(Shell),
     Version,
     /// `--help` / `-h`: the usage text for the named command (empty for the top level).
@@ -151,7 +153,11 @@ pub fn usage_line(cmd: &str) -> String {
             "airlock secret set <name> [--stdin] | rm <name> | list | reset-placeholders",
         ),
         ("guard", "airlock guard review [<id>]"),
-        ("policy", "airlock policy explain [--json] | trust | check"),
+        (
+            "policy",
+            "airlock policy explain [--all | --json] | trust | check",
+        ),
+        ("setup", "airlock setup"),
         ("doctor", "airlock doctor"),
         ("completions", "airlock completions <bash|zsh|fish>"),
         ("version", "airlock version"),
@@ -404,14 +410,17 @@ pub fn parse(argv: &[OsString]) -> Result<Cmd, Usage> {
         "policy" => {
             let c = match p.positional("subcommand")?.as_str() {
                 "explain" => {
-                    let mut json = false;
+                    use crate::cmds::Explain;
+                    let mut mode = Explain::Summary;
                     while let Some(x) = p.next().map(str::to_string) {
                         match x.as_str() {
-                            "--json" => json = true,
+                            "--json" => mode = Explain::Json,
+                            "--all" if mode != Explain::Json => mode = Explain::All,
+                            "--all" => {}
                             _ => return Err(p.unknown(&x)),
                         }
                     }
-                    PolicyCmd::Explain { json }
+                    PolicyCmd::Explain(mode)
                 }
                 "trust" => PolicyCmd::Trust,
                 "check" => PolicyCmd::Check,
@@ -423,6 +432,10 @@ pub fn parse(argv: &[OsString]) -> Result<Cmd, Usage> {
         "doctor" => {
             p.end()?;
             Cmd::Doctor
+        }
+        "setup" => {
+            p.end()?;
+            Cmd::Setup
         }
         "version" => {
             p.end()?;

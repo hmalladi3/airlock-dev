@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
 
 use airlock_cli::cmds::{self, Ctx, GuardSession, GuardSessions};
-use airlock_cli::secret::{self, SecretEnv, SecretInput, SecretStore};
+use airlock_cli::secret::{self, SecretEnv, SecretInput, SecretState, SecretStore};
 use sandbox_core::audit::{AuditWriter, Event, EventType, WriterConfig};
 use sandbox_core::policy::trust::{Reviewer, TrustStore};
 use sandbox_core::policy::{EnvSnapshot, Locations, Platform};
@@ -22,6 +22,8 @@ fn env(pairs: &[(&str, &str)]) -> EnvSnapshot {
 struct Store {
     unavailable: Option<String>,
     items: RefCell<Vec<(String, Vec<u8>)>>,
+    /// Items stored by another build: present but unreadable without a dialog.
+    locked: Vec<String>,
 }
 
 impl SecretStore for Store {
@@ -38,6 +40,15 @@ impl SecretStore for Store {
     fn rm(&self, name: &str) -> Result<(), String> {
         self.items.borrow_mut().retain(|(n, _)| n != name);
         Ok(())
+    }
+    fn probe(&self, name: &str) -> SecretState {
+        if self.locked.iter().any(|n| n == name) {
+            SecretState::Unreadable
+        } else if self.items.borrow().iter().any(|(n, _)| n == name) {
+            SecretState::Readable
+        } else {
+            SecretState::Missing
+        }
     }
 }
 
@@ -331,12 +342,44 @@ fn trust(b: &PBox) {
     .unwrap();
 }
 
+// @spec CLI-POL-005
+#[test]
+fn pol_005_summary() {
+    let b = pbox(Some(PROJECT));
+    trust(&b);
+    let o = cmds::policy_explain(&b.ctx, cmds::Explain::Summary);
+    assert_eq!(o.code, 0);
+    let lines: Vec<&str> = o.output.lines().collect();
+    assert!(lines.len() <= 12, "{} lines:\n{}", lines.len(), o.output);
+    for want in [
+        "airlock.toml: trusted",
+        "presets: codex",
+        "Can write: this project",
+        "pkg.example",
+        "github",
+        "placeholders",
+        "~/.ssh",
+        "push to main",
+        "Unknown hosts:",
+    ] {
+        assert!(o.output.contains(want), "{want}:\n{}", o.output);
+    }
+    assert_eq!(
+        *lines.last().unwrap(),
+        "Every rule and where it comes from: airlock policy explain --all"
+    );
+    assert!(
+        !o.output.contains("[builtin"),
+        "no provenance in the summary"
+    );
+}
+
 // @spec CLI-POL-001
 #[test]
 fn pol_001_explain() {
     let b = pbox(Some(PROJECT));
     trust(&b);
-    let o = cmds::policy_explain(&b.ctx, false);
+    let o = cmds::policy_explain(&b.ctx, cmds::Explain::All);
     assert_eq!(o.code, 0, "{}", o.output);
     for want in [
         "pkg.example",
@@ -351,7 +394,7 @@ fn pol_001_explain() {
     ] {
         assert!(o.output.contains(want), "{want}:\n{}", o.output);
     }
-    let o = cmds::policy_explain(&b.ctx, true);
+    let o = cmds::policy_explain(&b.ctx, cmds::Explain::Json);
     let v: Value = serde_json::from_str(&o.output).expect("JSON");
     assert!(v.is_object());
     assert!(o.output.contains("pkg.example") && o.output.contains("coverage"));
@@ -361,14 +404,15 @@ fn pol_001_explain() {
 #[test]
 fn pol_002_untrusted_pending() {
     let b = pbox(Some(PROJECT));
-    let o = cmds::policy_explain(&b.ctx, false);
+    let o = cmds::policy_explain(&b.ctx, cmds::Explain::All);
     assert!(o.output.contains("pending review"), "{}", o.output);
     assert!(
         o.output.contains("pkg.example"),
         "effective grants shown: {}",
         o.output
     );
-    let v: Value = serde_json::from_str(&cmds::policy_explain(&b.ctx, true).output).unwrap();
+    let v: Value =
+        serde_json::from_str(&cmds::policy_explain(&b.ctx, cmds::Explain::Json).output).unwrap();
     assert!(v.to_string().contains("pending"), "{v}");
     assert!(
         TrustStore::open(&b.ctx.locations.state_dir)
@@ -728,7 +772,7 @@ fn doc_001_report() {
     trust(&b);
     let home = b.root.parent().unwrap().join("home");
     let before = tree(b.root.parent().unwrap());
-    let o = cmds::doctor(&b.ctx);
+    let o = cmds::doctor(&b.ctx, &Store::default());
     assert_eq!(tree(b.root.parent().unwrap()), before, "nothing modified");
     let _ = home;
     let platform = if cfg!(target_os = "macos") {
@@ -769,19 +813,19 @@ fn doc_003_preset_line() {
     let b = pbox(Some(PROJECT));
     trust(&b);
     assert_eq!(
-        line(&cmds::doctor(&b.ctx).output),
+        line(&cmds::doctor(&b.ctx, &Store::default()).output),
         "presets: codex (from airlock.toml extends)"
     );
     let b = pbox(Some("version = 1\n"));
     trust(&b);
     assert_eq!(
-        line(&cmds::doctor(&b.ctx).output),
+        line(&cmds::doctor(&b.ctx, &Store::default()).output),
         "presets: none (from airlock.toml extends)"
     );
     // Without one, run picks from the agent command.
     let b = pbox(None);
     assert_eq!(
-        line(&cmds::doctor(&b.ctx).output),
+        line(&cmds::doctor(&b.ctx, &Store::default()).output),
         format!("presets: chosen from the agent command at airlock run {MAP}")
     );
     // Presets from the user config come first.
@@ -793,8 +837,41 @@ fn doc_003_preset_line() {
     )
     .unwrap();
     assert_eq!(
-        line(&cmds::doctor(&b.ctx).output),
+        line(&cmds::doctor(&b.ctx, &Store::default()).output),
         format!("presets: python, plus one chosen from the agent command at airlock run {MAP}")
+    );
+}
+
+// @spec CLI-DOC-004
+#[test]
+fn doc_004_stored_secrets_readable() {
+    let b = pbox(Some(PROJECT));
+    trust(&b);
+    let cfg = &b.ctx.locations.config_dir;
+    std::fs::create_dir_all(cfg).unwrap();
+    std::fs::write(
+        cfg.join("config.toml"),
+        "version = 1\n\n[[credentials]]\nname = \"github\"\nplaceholder_env = [\"GITHUB_TOKEN\"]\ndestinations = [\"api.github.com\"]\nsource = \"os-store:airlock/github\"\n\n[[credentials]]\nname = \"npm\"\nplaceholder_env = [\"NPM_TOKEN\"]\ndestinations = [\"registry.npmjs.org\"]\nsource = \"os-store:airlock/npm\"\n",
+    )
+    .unwrap();
+    let store = Store {
+        locked: vec!["github".into()],
+        ..Default::default()
+    };
+    let o = cmds::doctor(&b.ctx, &store).output;
+    assert!(
+        o.contains("github (os-store:airlock/github): stored, but this airlock build can't read it: run airlock secret set github"),
+        "{o}"
+    );
+    assert!(
+        o.contains("npm (os-store:airlock/npm): not stored: run airlock secret set npm"),
+        "{o}"
+    );
+    store.set("npm", b"npm_0123456789").unwrap();
+    let o = cmds::doctor(&b.ctx, &store).output;
+    assert!(
+        o.contains("  npm (os-store:airlock/npm)\n"),
+        "readable: no note\n{o}"
     );
 }
 
@@ -804,11 +881,11 @@ fn doc_002_exit() {
     let b = pbox(Some(PROJECT));
     trust(&b);
     assert_eq!(
-        cmds::doctor(&b.ctx).code,
+        cmds::doctor(&b.ctx, &Store::default()).code,
         0,
         "{}",
-        cmds::doctor(&b.ctx).output
+        cmds::doctor(&b.ctx, &Store::default()).output
     );
     let b = pbox(Some("version = 1\n\n[netwrk]\n"));
-    assert_eq!(cmds::doctor(&b.ctx).code, 1);
+    assert_eq!(cmds::doctor(&b.ctx, &Store::default()).code, 1);
 }

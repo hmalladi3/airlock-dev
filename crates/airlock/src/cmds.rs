@@ -145,8 +145,70 @@ fn pending_grants(f: &ProjectFile) -> Result<Vec<String>, String> {
         .map_err(|e| e.to_string())
 }
 
-// @spec CLI-POL-001, CLI-POL-002
-pub fn policy_explain(ctx: &Ctx, json: bool) -> Outcome {
+/// What `policy explain` prints.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Explain {
+    /// A short summary (CLI-POL-005).
+    Summary,
+    /// Every rule with provenance (CLI-POL-001).
+    All,
+    Json,
+}
+
+/// The built-in gates, in plain words; ids not listed are counted.
+fn gate_words(id: &str) -> Option<&'static str> {
+    Some(match id {
+        "git-push-protected" => "push to main or other protected branches",
+        "git-push-force" => "force-push",
+        "git-push-delete" => "delete remote branches",
+        "github-graphql-mutation" | "github-rest-delete" => {
+            "change things on GitHub (PRs, issues, deletes)"
+        }
+        "github-repo-create" | "github-repo-settings" => "create repos or change repo settings",
+        "github-access" | "github-actions-secrets" => "change GitHub access or Actions secrets",
+        "github-gists" => "create gists",
+        "package-publish" => "publish packages",
+        "chat-webhooks" => "post to chat webhooks",
+        _ => return None,
+    })
+}
+
+/// The summary's order: the actions a developer most often hits first.
+const GATE_ORDER: &[&str] = &[
+    "push to main or other protected branches",
+    "force-push",
+    "delete remote branches",
+    "change things on GitHub (PRs, issues, deletes)",
+    "publish packages",
+    "create repos or change repo settings",
+    "change GitHub access or Actions secrets",
+    "create gists",
+    "post to chat webhooks",
+];
+
+fn named(items: &[String], max: usize) -> String {
+    if items.len() <= max {
+        items.join(", ")
+    } else {
+        format!(
+            "{}, and {} more",
+            items[..max].join(", "),
+            items.len() - max
+        )
+    }
+}
+
+fn tilde(p: &Path, home: &Path) -> String {
+    match p.strip_prefix(home) {
+        Ok(r) if r.as_os_str().is_empty() => "~".into(),
+        Ok(r) => format!("~/{}", r.display()),
+        Err(_) => p.display().to_string(),
+    }
+}
+
+// @spec CLI-POL-001, CLI-POL-002, CLI-POL-005
+pub fn policy_explain(ctx: &Ctx, mode: Explain) -> Outcome {
+    let json = mode == Explain::Json;
     let (root, state) = match project(ctx) {
         Ok(x) => x,
         Err(e) => return fail(format!("airlock: {e}\n")),
@@ -205,6 +267,17 @@ pub fn policy_explain(ctx: &Ctx, json: bool) -> Outcome {
             "policy_hash": policy.policy_hash.iter().map(|b| format!("{b:02x}")).collect::<String>(),
         });
         return ok(serde_json::to_string_pretty(&v).unwrap_or_default() + "\n");
+    }
+    if mode == Explain::Summary {
+        return ok(summary(
+            ctx,
+            &root,
+            file_state,
+            &policy,
+            &creds,
+            &builtin_gates,
+            &protected,
+        ));
     }
     let mut o = format!(
         "Policy for {}\nProject file: {file_state}\n",
@@ -312,6 +385,116 @@ pub fn policy_explain(ctx: &Ctx, json: bool) -> Outcome {
         }
     }
     ok(o)
+}
+
+// @spec CLI-POL-005
+fn summary(
+    ctx: &Ctx,
+    root: &Path,
+    file_state: &str,
+    policy: &ResolvedPolicy,
+    creds: &[sandbox_core::cred::Credential],
+    gates: &[sandbox_core::gate::GateRule],
+    protected: &[String],
+) -> String {
+    let home = &ctx.locations.home;
+    let mut o = format!("airlock policy for {}\n", tilde(root, home));
+    let presets = if policy.presets.is_empty() {
+        String::new()
+    } else {
+        format!("; presets: {}", policy.presets.join(", "))
+    };
+    o.push_str(&format!("  airlock.toml: {file_state}{presets}\n"));
+    if file_state == "pending review" {
+        o.push_str("  It is NOT applied until you review it: airlock policy trust\n");
+    }
+    let writes: Vec<String> = policy
+        .filesystem
+        .write
+        .iter()
+        .map(|r| {
+            if r.path == root {
+                "this project".to_string()
+            } else if r.path == session_tmp_form(&ctx.locations) {
+                "a temp folder".to_string()
+            } else {
+                tilde(&r.path, home)
+            }
+        })
+        .collect();
+    let mut w = writes.clone();
+    if let Some(i) = w.iter().position(|x| x == "this project") {
+        let p = w.remove(i);
+        w.insert(0, p);
+    }
+    o.push_str(&format!("  Can write: {}\n", named(&w, 4)));
+    let hosts: Vec<String> = policy
+        .network
+        .allow
+        .iter()
+        .map(|r| r.value.to_string())
+        .collect();
+    o.push_str(&format!(
+        "  Can reach: {}\n",
+        if hosts.is_empty() {
+            "only the hosts its keys need".into()
+        } else {
+            named(&hosts, 5)
+        }
+    ));
+    if creds.is_empty() {
+        o.push_str("  Keys: none\n");
+    } else {
+        let k: Vec<String> = creds
+            .iter()
+            .map(|c| {
+                let h: Vec<String> = c.destinations.iter().map(|d| d.host.to_string()).collect();
+                format!("{} → {}", c.name, named(&h, 2))
+            })
+            .collect();
+        let more = k.len().saturating_sub(4);
+        let mut keys = k.into_iter().take(4).collect::<Vec<_>>().join("; ");
+        if more > 0 {
+            keys.push_str(&format!("; and {more} more"));
+        }
+        o.push_str(&format!(
+            "  Keys: {keys} (the agent sees placeholders, never the values)\n"
+        ));
+    }
+    let sealed: Vec<String> = protected.to_vec();
+    o.push_str(&format!(
+        "  Sealed, never readable: {}\n",
+        named(&sealed, 6)
+    ));
+    let mut asks: Vec<&str> = vec![];
+    let mut other = 0;
+    for g in gates
+        .iter()
+        .map(|g| g.id.as_str())
+        .chain(policy.gates.iter().map(|r| r.value.id.as_str()))
+    {
+        match gate_words(g) {
+            Some(w) if !asks.contains(&w) => asks.push(w),
+            Some(_) => {}
+            None => other += 1,
+        }
+    }
+    asks.sort_by_key(|w| GATE_ORDER.iter().position(|g| g == w));
+    let mut a = asks.join(", ");
+    if other > 0 {
+        a.push_str(&format!(", and {other} more"));
+    }
+    o.push_str(&format!("  Asks you first: {a}\n"));
+    o.push_str(&format!(
+        "  Unknown hosts: {}\n",
+        match policy.network.unknown {
+            sandbox_core::policy::Unknown::Prompt =>
+                "asks you at a terminal, blocked when unattended",
+            sandbox_core::policy::Unknown::Deny => "blocked",
+        }
+    ));
+    o.push_str("Every rule and where it comes from: airlock policy explain --all\n");
+    o
 }
 
 // @spec CLI-POL-003
@@ -777,7 +960,29 @@ fn git_version(path_dirs: &[PathBuf]) -> Option<String> {
 }
 
 // @spec CLI-DOC-001, CLI-DOC-002
-pub fn doctor(ctx: &Ctx) -> Outcome {
+/// For an `os-store:airlock/<name>` credential, whether this build can read it (CLI-DOC-004).
+fn secret_note(
+    c: &sandbox_core::cred::Credential,
+    store: &dyn crate::secret::SecretStore,
+) -> String {
+    use crate::secret::SecretState;
+    let sandbox_core::cred::Source::OsStore { service, account } = &c.source else {
+        return String::new();
+    };
+    if service != crate::secret::SERVICE {
+        return String::new();
+    }
+    match store.probe(account) {
+        SecretState::Readable => String::new(),
+        SecretState::Missing => format!(": not stored: run airlock secret set {account}"),
+        SecretState::Unreadable => format!(
+            ": stored, but this airlock build can't read it: run airlock secret set {account}"
+        ),
+    }
+}
+
+// @spec CLI-DOC-004
+pub fn doctor(ctx: &Ctx, store: &dyn crate::secret::SecretStore) -> Outcome {
     let mut o = String::new();
     let mut can_start = platform_report(&mut o);
     let l = &ctx.locations;
@@ -892,7 +1097,12 @@ pub fn doctor(ctx: &Ctx) -> Outcome {
                         o.push_str("  none\n");
                     }
                     for c in &creds {
-                        o.push_str(&format!("  {} ({})\n", c.name, c.source.describe()));
+                        o.push_str(&format!(
+                            "  {} ({}){}\n",
+                            c.name,
+                            c.source.describe(),
+                            secret_note(c, store)
+                        ));
                     }
                 }
                 Err(e) => {

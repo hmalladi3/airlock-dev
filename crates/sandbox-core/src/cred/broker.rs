@@ -454,11 +454,7 @@ impl Broker {
             deny(
                 403,
                 u.reason(),
-                format!(
-                    "airlock: credential {} is unavailable for {host} ({})\n",
-                    b.cred.name,
-                    u.reason()
-                ),
+                unavailable_body(&b.cred.name, host, u.reason()),
             )
         })
     }
@@ -482,4 +478,12 @@ impl Broker {
             })
             .collect()
     }
+}
+
+/// The 403 body for a credential that couldn't be resolved (CRED-SRC-008).
+// @spec CRED-SRC-008
+pub fn unavailable_body(name: &str, host: &str, reason: &str) -> String {
+    format!(
+        "airlock: credential {name} is unavailable for {host} ({reason}); run airlock doctor at a terminal to see why\n"
+    )
 }

@@ -41,7 +41,7 @@ Terms used throughout:
 - [x] **CRED-SRC-005**: The system shall resolve `os-store:<service>/<account>` from a Keychain generic-password item on macOS, and from the Secret Service (`org.freedesktop.secrets`) by `service` and `account` attributes on Linux.
 - [x] **CRED-SRC-006**: When reading a `file:` source, the system shall strip one trailing LF or CRLF.
 - [x] **CRED-SRC-007**: If a resolved value is shorter than 8 bytes or contains a byte in `0x00`–`0x1F` or `0x7F`, then the system shall treat the credential as unavailable with reason `invalid_value`.
-- [x] **CRED-SRC-008**: If a credential's source is missing, empty, unreadable or invalid, or the OS store refuses access, then the system shall treat the credential as unavailable for the rest of the session, deny every request needing it with `403` reason `credential_unavailable`, and record `cred.withheld` once for that credential.
+- [x] **CRED-SRC-008**: If a credential's source is missing, empty, unreadable or invalid, or the OS store refuses access, then the system shall treat the credential as unavailable for the rest of the session, deny every request needing it with `403` reason `credential_unavailable` and a body ending `run airlock doctor at a terminal to see why`, and record `cred.withheld` once for that credential.
 - [x] **CRED-SRC-009**: The system shall hold real values in buffers zeroed on drop, lock them in memory where `RLIMIT_MEMLOCK` allows, and on macOS set `RLIMIT_CORE` to 0.
 
 ## Agent Environment

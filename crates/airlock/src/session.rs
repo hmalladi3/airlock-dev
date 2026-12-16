@@ -781,6 +781,54 @@ impl ShutdownHooks for Stop<'_> {
     }
 }
 
+/// Ask the first-run questions, or print the unattended notice (CLI-SETUP-001, -003, -004).
+// @spec CLI-SETUP-001, CLI-SETUP-003, CLI-SETUP-004
+fn first_run(
+    args: &RunArgs,
+    home: &Path,
+    snapshot: &EnvSnapshot,
+    cwd: &Path,
+    terminal: &dyn interactive::Terminal,
+    eprint: &dyn Fn(&str),
+) {
+    let interactive = interactive::interactive(terminal, args.non_interactive);
+    let claude = hint::detect(&args.command) == Some("claude-code")
+        || args.preset.as_deref() == Some("claude-code");
+    if !claude && !(interactive && cfg!(target_os = "macos")) {
+        return;
+    }
+    let _ = cwd;
+    let loc = Locations::resolve(home, snapshot);
+    if mkdir_private(&loc.state_dir).is_err() {
+        return;
+    }
+    let dirs: Vec<PathBuf> = snapshot
+        .get("PATH")
+        .map(|p| std::env::split_paths(p).collect())
+        .unwrap_or_default();
+    let facts = crate::setup::gather(interactive, claude, &loc, snapshot, &dirs, true);
+    let plan = crate::setup::plan(&facts);
+    if plan.notice_claude {
+        eprint(crate::setup::NOT_SIGNED_IN);
+    }
+    if !(plan.ask_claude || plan.ask_ca) {
+        return;
+    }
+    let store = crate::ostore::System::new(snapshot);
+    let senv = crate::secret::SecretEnv {
+        config_dir: loc.config_dir.clone(),
+        state_dir: loc.state_dir.clone(),
+        store: &store,
+    };
+    let mut io = crate::setup::TermIo {
+        state_dir: loc.state_dir.clone(),
+        cache_dir: loc.cache_dir.clone(),
+        user: crate::dispatch::username(),
+        host: crate::dispatch::hostname(),
+    };
+    crate::setup::first_run(&plan, &mut io, &senv);
+}
+
 /// Run a session (see [`crate::run::session`]).
 pub fn run(args: RunArgs, env: SessionEnv) -> i32 {
     // Start the audit clock at the session's wall-clock start, so every producer's `ev_ns`
@@ -815,6 +863,9 @@ pub fn run(args: RunArgs, env: SessionEnv) -> i32 {
         eprint(&nest::notice(&id));
         return nest::exec(&args.command, &mut |m| eprint(m));
     }
+    // First run: Claude sign-in and certificate trust, asked before any signal is blocked so
+    // `claude setup-token` and `security` run normally (CLI-SETUP).
+    first_run(&args, &home, &snapshot, &cwd, terminal.as_ref(), &eprint);
     // Block signals before any thread exists (PROC-SPAWN-001).
     if let Err(e) = signals::block_supervisor_signals() {
         eprint(&format!("airlock: cannot block signals: {e}\n"));

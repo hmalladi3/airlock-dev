@@ -41,6 +41,7 @@ unsafe extern "C" {
         item: *mut Ref,
     ) -> OSStatus;
     fn SecKeychainItemDelete(item: Ref) -> OSStatus;
+    fn SecKeychainSetUserInteractionAllowed(state: u8) -> OSStatus;
 }
 
 #[link(name = "CoreFoundation", kind = "framework")]
@@ -187,6 +188,29 @@ pub fn remove(service: &str, account: &str) -> Result<(), String> {
         }
     }
     Ok(())
+}
+
+/// What a read of `service`/`account` would find, asked with Keychain dialogs turned off.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Probe {
+    Readable,
+    Missing,
+    /// Present, but this binary isn't on its access list (or the keychain is locked).
+    Unreadable,
+}
+
+/// Check whether this binary can read the item without any dialog (CLI-DOC-004).
+// @spec CLI-DOC-004
+pub fn probe(service: &str, account: &str) -> Probe {
+    // SAFETY: a process-wide flag; restored before returning.
+    unsafe { SecKeychainSetUserInteractionAllowed(0) };
+    let r = find(service, account, true);
+    unsafe { SecKeychainSetUserInteractionAllowed(1) };
+    match r {
+        Ok(Some(_)) => Probe::Readable,
+        Ok(None) => Probe::Missing,
+        Err(_) => Probe::Unreadable,
+    }
 }
 
 /// Whether the login keychain can be opened.

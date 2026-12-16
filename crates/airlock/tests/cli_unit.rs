@@ -9,6 +9,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use airlock_cli::args::{self, Cmd, PolicyCmd, SecretCmd, Shell, TrustCmd};
+use airlock_cli::cmds::Explain;
 use airlock_cli::exit::{self, CmdError};
 use airlock_cli::interactive::{Terminal, interactive};
 use airlock_cli::output::{self, Notice, NoticeSink, Severity, StartupInfo, SummaryInput};
@@ -82,11 +83,16 @@ fn cmd_001_commands() {
     );
     assert_eq!(
         ok(&["policy", "explain"]),
-        Cmd::Policy(PolicyCmd::Explain { json: false })
+        Cmd::Policy(PolicyCmd::Explain(Explain::Summary))
     );
     assert_eq!(
+        ok(&["policy", "explain", "--all"]),
+        Cmd::Policy(PolicyCmd::Explain(Explain::All))
+    );
+    assert_eq!(ok(&["setup"]), Cmd::Setup);
+    assert_eq!(
         ok(&["policy", "explain", "--json"]),
-        Cmd::Policy(PolicyCmd::Explain { json: true })
+        Cmd::Policy(PolicyCmd::Explain(Explain::Json))
     );
     assert_eq!(ok(&["policy", "trust"]), Cmd::Policy(PolicyCmd::Trust));
     assert_eq!(ok(&["policy", "check"]), Cmd::Policy(PolicyCmd::Check));
@@ -95,7 +101,7 @@ fn cmd_001_commands() {
     assert_eq!(ok(&["version"]), Cmd::Version);
     assert!(matches!(ok(&["run", "--help"]), Cmd::Help(_)));
     assert!(matches!(ok(&["-h"]), Cmd::Help(_)));
-    assert_eq!(args::COMMANDS.len(), 13);
+    assert_eq!(args::COMMANDS.len(), 14);
 }
 
 // @spec CLI-CMD-002

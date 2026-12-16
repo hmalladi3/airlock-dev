@@ -43,7 +43,10 @@ impl InitEnv {
 pub trait Prompter {
     /// Pick one of `options`; `None` cancels.
     fn choose(&mut self, question: &str, options: &[String]) -> Option<usize>;
+    /// `question` has no `[y/N]`; the prompter adds it.
     fn confirm(&mut self, question: &str) -> bool;
+    /// Print text before a question.
+    fn show(&mut self, text: &str);
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -301,7 +304,9 @@ pub fn run(args: &InitArgs, env: &InitEnv, prompter: &mut dyn Prompter) -> InitO
     let go = if args.yes {
         true
     } else if env.interactive {
-        prompter.confirm("Write airlock.toml? [y/N]")
+        prompter.show(&out);
+        out.clear();
+        prompter.confirm("Write airlock.toml?")
     } else {
         out.push_str("\nNot written: run airlock init --yes to write it without asking.\n");
         return fail(out);
@@ -364,13 +369,12 @@ pub fn run(args: &InitArgs, env: &InitEnv, prompter: &mut dyn Prompter) -> InitO
             .any(|c| ["anthropic", "anthropic-auth", "claude-oauth"].contains(&c.name.as_str()));
         if !subscription {
             out.push_str(
-                "\nClaude Code subscription login: the macOS Keychain login isn't reachable inside the sandbox.\n  \
-                 Run `claude setup-token` yourself, then store the token with: airlock secret set claude-oauth\n",
+                "\nClaude sign-in: your first `airlock run -- claude` will offer to sign Claude in (or run airlock setup now).\n",
             );
         }
         out.push_str(
-            "\nClaude Code state: sessions inside airlock keep their state in ~/.claude/.claude.json, seeded once from \
-             ~/.claude.json. The two don't sync afterwards; delete ~/.claude/.claude.json to re-seed it.\n",
+            "\nClaude settings: inside airlock, Claude uses its own copy, ~/.claude/.claude.json, made once from \
+             ~/.claude.json. Delete the copy to make it again.\n",
         );
     }
     if env.env.get("ANTHROPIC_API_KEY").is_some() {
@@ -419,7 +423,7 @@ pub fn run(args: &InitArgs, env: &InitEnv, prompter: &mut dyn Prompter) -> InitO
     if env.platform == Platform::MacOs
         && (on_path(&env.path_dirs, "gh") || on_path(&env.path_dirs, "go"))
     {
-        out.push_str("\ngh or go found: they trust only the Keychain; run airlock trust install so they accept airlock's interception.\n");
+        out.push_str("\ngh or go found: they need airlock's certificate. Your first run offers to install it (or run airlock trust install now).\n");
     }
 
     // 10. Next step.

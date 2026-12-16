@@ -88,7 +88,7 @@ The built-in base layer ships entries for well-known variables, so common tools 
 - **Resolver thread.** `file:` and `os-store:` sources are read on a dedicated thread, never on a proxy worker.
   - One resolution per credential is in flight at a time. Requests needing it wait for it, up to **30 s**, which covers a Keychain dialog.
   - If the wait expires, those requests are denied with `credential_unavailable`, while the resolution continues and serves later requests.
-- **Resolution failure.** If a source is missing, empty, unreadable or invalid, or the OS store refuses (e.g. the user dismisses a Keychain prompt), the credential is **unavailable for the session**. Requests that need it get `403` (`credential_unavailable`, EGR), and `cred.withheld` is recorded once per credential.
+- **Resolution failure.** If a source is missing, empty, unreadable or invalid, or the OS store refuses (e.g. the user dismisses a Keychain prompt), the credential is **unavailable for the session**. Requests that need it get `403` (`credential_unavailable`, EGR), and `cred.withheld` is recorded once per credential. The 403 body reads `airlock: credential <name> is unavailable for <host> (<reason>); run airlock doctor at a terminal to see why`, so the agent's report points the developer at the one command that says which secret to re-store.
 - **Memory hygiene.** Real values are held in zeroize-on-drop buffers, locked with `mlock` where `RLIMIT_MEMLOCK` allows, and never logged. The supervisor is non-dumpable on Linux (LNX-SELF-001). On macOS it sets `RLIMIT_CORE` to 0.
 
 ## Environment Stripping and Placeholders
