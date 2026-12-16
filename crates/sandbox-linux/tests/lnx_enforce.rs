@@ -176,6 +176,22 @@ mod lnx {
                 .map(|e| serde_json::Value::Object(e.data.clone()))
                 .collect()
         }
+
+        /// The connect events once one matches: the supervisor answers the agent before it
+        /// writes the audit event, so a fast agent can exit first.
+        fn connects_until(
+            &self,
+            want: impl Fn(&serde_json::Value) -> bool,
+        ) -> Vec<serde_json::Value> {
+            let end = std::time::Instant::now() + Duration::from_secs(10);
+            loop {
+                let c = self.connects();
+                if c.iter().any(&want) || std::time::Instant::now() > end {
+                    return c;
+                }
+                std::thread::sleep(Duration::from_millis(20));
+            }
+        }
     }
 
     fn unique() -> String {
@@ -914,7 +930,8 @@ mod lnx {
         let res = read_results(&r.out);
         assert_eq!(errno_of(&res[2]), Some(libc::EACCES), "{res:?}");
         assert_eq!(res[3], "ok", "AF_UNSPEC still performed");
-        assert!(s.connects().iter().any(|e| e["reason"] == "audit_degraded"));
+        let c = s.connects_until(|e| e["reason"] == "audit_degraded");
+        assert!(c.iter().any(|e| e["reason"] == "audit_degraded"), "{c:?}");
     }
 
     // -----------------------------------------------------------------------------------------
