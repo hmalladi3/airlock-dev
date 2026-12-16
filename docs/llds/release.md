@@ -159,7 +159,11 @@ On CI the probe gives the runner a dummy `~/.ssh/id_ed25519` first, through `com
 
 The compatibility matrix checks that tools work inside a session. It doesn't check that a person can use airlock, and every first-run defect found before launch (a Claude sign-in dead end, `gh` failing TLS, a doubled `[y/N]` printed before the proposal, Keychain secrets unreadable after a rebuild) passed every suite and was found by hand. `cargo xtask journeys` closes that gap. It drives the installed `airlock` the way a developer does, from a terminal, and checks what they see.
 
-- **Only in a throwaway VM.** A journey creates OS users, edits `/etc/hosts` and installs a CA into the system trust store, so the runner refuses to start unless `/etc/airlock-journey-vm` exists, a file only the VM provisioning writes. The VMs are Lima guests: macOS 15 (`al-mac15`) and the Linux kernels of the matrix. Nothing runs on a developer's machine, and no journey reads or writes a real home or Keychain.
+- **Only in a throwaway VM.** A journey creates OS users, edits `/etc/hosts` and installs a CA into the system trust store, so the runner refuses to start unless `/etc/airlock-journey-vm` exists, a file only `journeys/guest.sh` writes, and `guest.sh` itself refuses unless `JOURNEY_THROWAWAY=1` is set. Two kinds of throwaway VM run it:
+  - **CI, on every pull request and push to `main`:** GitHub's hosted Ubuntu 24.04 and macOS 15 runners, which are fresh VMs with passwordless sudo, discarded after the job. A failed journey fails the build.
+  - **By hand:** `journeys/vm.sh <vm>` runs the same `guest.sh` in a Lima guest: macOS 15 (`al-mac15`) or Linux (`al-k68`, `al-k515`).
+
+  Nothing runs on a developer's machine, and no journey reads or writes a real home or Keychain.
 - **A fresh user per journey.** Each journey runs as a new OS user (`aj<n>`), made for it and deleted after, with an empty home. On macOS the runner gives it its own login keychain. airlock takes the home from the password database, so this is the only honest way to test a first run.
 - **airlock is installed as a user would have it:** a release build copied to `/usr/local/bin/airlock`, outside the journey user's home.
 - **A real terminal.** Every command runs on a pty (100×30 unless a journey sets a size). The driver waits for text on the screen (`expect`, with a timeout), types (`send`, including Ctrl-C), and checks what must and must not have appeared, the exit status, and files and audit logs afterwards.

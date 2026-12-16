@@ -55,6 +55,7 @@ Terms used throughout:
 - [x] **REL-CI-005**: The release workflow shall, after publishing, install the release through `install.sh` on each supported OS and run `airlock doctor` and a smoke session.
 - [x] **REL-CI-007**: The release workflow's dry run and its post-release smoke test shall install the `.deb` on Ubuntu x86_64 and arm64 and run `airlock version`, `airlock doctor` and a session, and install the `.rpm` with `dnf` in a `fedora:latest` container and run `airlock version` and check the installed files.
 - [x] **REL-CI-008**: Every pull request shall run `nix build` on Linux x86_64 and macOS arm64 and run the built `airlock version`.
+- [x] **REL-CI-009**: Every pull request and every push to `main` shall run the end-user journeys (REL-JOUR) on GitHub-hosted Ubuntu 24.04 and macOS 15 runners, and fail when any journey fails.
 - [x] **REL-CI-006**: When the release workflow is started manually (`workflow_dispatch`), it shall build, check and package every target as for a release and smoke-test the packaged archives on each supported OS. It shall skip the `release` environment, Developer ID signing, notarization, minisign signing, provenance attestation, the GitHub release and the Homebrew tap, signing the macOS binary ad hoc instead.
 
 ## Compatibility Matrix

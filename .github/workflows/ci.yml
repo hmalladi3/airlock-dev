@@ -1,4 +1,5 @@
-# Per pull request (REL-CI-001..004, REL-BLD-004, REL-DEP-001, REL-COMPAT-001, REL-BENCH-004).
+# Per pull request (REL-CI-001..004, REL-CI-009, REL-BLD-004, REL-DEP-001, REL-COMPAT-001,
+# REL-BENCH-004).
 # Needs no release secret: macOS builds are ad-hoc signed (REL-SIGN-006).
 name: ci
 
@@ -117,6 +118,32 @@ jobs:
         with:
           name: compat-${{ matrix.runner }}
           path: compat/results
+
+  # End-user journeys (REL-CI-009, REL-JOUR): the real binary, driven from a terminal by fresh OS
+  # users against a stand-in github.com. Hosted runners are throwaway VMs, which the journeys need.
+  journeys:
+    strategy:
+      fail-fast: false
+      matrix:
+        runner: [ubuntu-24.04, macos-15]
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build airlock, a rebuilt airlock (another commit stamp) and the journey runner
+        run: |
+          cargo build --locked -p airlock -p xtask
+          AIRLOCK_BUILD_COMMIT=journey-rebuilt cargo build --locked -p airlock --target-dir target/journey-alt
+          mkdir -p "$RUNNER_TEMP/stage/src"
+          cp target/debug/airlock "$RUNNER_TEMP/stage/airlock-release"
+          cp target/journey-alt/debug/airlock "$RUNNER_TEMP/stage/airlock-rebuilt"
+          cp target/debug/xtask "$RUNNER_TEMP/stage/journey-xtask"
+          cp -R journeys "$RUNNER_TEMP/stage/src/"
+      - name: Run the journeys
+        run: sudo JOURNEY_THROWAWAY=1 bash journeys/guest.sh "$RUNNER_TEMP/stage"
+      - name: Stand-in GitHub's log
+        if: failure()
+        run: sudo cat /var/airlock-journeys/server.log /var/airlock-journeys/requests.log || true
 
   bench:
     runs-on: ubuntu-24.04

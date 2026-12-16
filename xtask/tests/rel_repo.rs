@@ -1681,3 +1681,51 @@ fn ci_008_nix_build() {
         "the installer action is pinned by commit: {uses}"
     );
 }
+
+// @spec REL-CI-009
+#[test]
+fn ci_009_journeys_on_hosted_runners() {
+    let ci = ci();
+    let job = &ci[ci
+        .find("\n  journeys:\n")
+        .expect("a journeys job in ci.yml")..];
+    let job = &job[..job[1..].find("\n  bench:").map_or(job.len(), |i| i + 1)];
+    has_all(
+        "ci.yml journeys job",
+        job,
+        &[
+            "ubuntu-24.04",
+            "macos-15",
+            "fail-fast: false",
+            "AIRLOCK_BUILD_COMMIT=journey-rebuilt",
+            "sudo JOURNEY_THROWAWAY=1 bash journeys/guest.sh",
+        ],
+    );
+    assert!(
+        !job.contains("continue-on-error"),
+        "a failed journey fails the build"
+    );
+    let guest = read("journeys/guest.sh");
+    has_all(
+        "guest.sh",
+        &guest,
+        &[
+            "JOURNEY_THROWAWAY",
+            "/etc/airlock-journey-vm",
+            "journey-xtask journeys",
+        ],
+    );
+}
+
+// @spec REL-CI-009
+#[test]
+fn ci_009_guest_refuses_without_the_throwaway_flag() {
+    let o = std::process::Command::new("bash")
+        .arg(repo().join("journeys/guest.sh"))
+        .arg("/nonexistent")
+        .env_remove("JOURNEY_THROWAWAY")
+        .output()
+        .unwrap();
+    assert_eq!(o.status.code(), Some(2));
+    assert!(String::from_utf8_lossy(&o.stderr).contains("only in a throwaway VM"));
+}
