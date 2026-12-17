@@ -21,8 +21,18 @@ rm -f "$dest/docs/TODO.md" "$dest/docs/llds/.gitkeep" "$dest/docs/specs/.gitkeep
       "$dest/scripts/export-official.sh"
 rmdir "$dest/scripts" 2>/dev/null || true
 
-# CLAUDE.md: drop the internal backlog instructions and the line about the parent directory.
-grep -v -e 'docs/TODO.md' -e 'parent directory' "$repo/CLAUDE.md" | cat -s > "$dest/CLAUDE.md"
+# CLAUDE.md: drop the internal backlog instructions and the line about the parent directory, and
+# word the maintainer's tooling instructions for any contributor.
+grep -v -e 'docs/TODO.md' -e 'parent directory' "$repo/CLAUDE.md" | cat -s |
+    sed -e 's|^\*\*Consult the `linked-intent-dev` skill for ALL code changes\.\*\* |**Every change follows the linked-intent workflow described in `CONTRIBUTING.md`.** |' \
+        -e 's|^Stop after each phase for user review\. |Get each phase reviewed before starting the next. |' \
+    > "$dest/CLAUDE.md"
+for gone in 'linked-intent-dev` skill' 'for user review'; do
+    if grep -q "$gone" "$dest/CLAUDE.md"; then
+        echo "export: CLAUDE.md still says \"$gone\"; update the rewrite above" >&2
+        exit 1
+    fi
+done
 
 # Nothing private or internal may remain.
 private='harimalladi|proton\.me|/Users/hari|/home/hari|Hari Malladi|TODO\.md|airlock-dev|HFT|kalshi|ridley|a4kcapital'
