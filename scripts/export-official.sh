@@ -1,21 +1,33 @@
 #!/bin/sh
 # Build the official public repository (github.com/airlock-sh/airlock) from this development
-# repository's committed HEAD: one fresh commit, no history.
+# repository's committed HEAD.
 #
-#   scripts/export-official.sh <dest>      dest must not exist yet
+#   scripts/export-official.sh <dest>                a new repo: one fresh commit, no history
+#   scripts/export-official.sh <dest> "<message>"    dest is the official repo: replace its files
+#                                                    with a fresh export, as one commit on top
 #
 # Left out: docs/TODO.md (the internal backlog), redundant .gitkeep files and this script.
 # CLAUDE.md loses the lines that point at docs/TODO.md or at the maintainer's other projects.
 # The export fails if a private string remains anywhere in it.
 set -eu
 
-dest=${1:?usage: scripts/export-official.sh <dest>}
+dest=${1:?usage: scripts/export-official.sh <dest> [<commit message>]}
+message=${2:-}
 repo=$(cd "$(dirname "$0")/.." && pwd)
-[ ! -e "$dest" ] || { echo "export: $dest already exists; remove it first" >&2; exit 1; }
 git -C "$repo" diff --quiet HEAD || { echo "export: uncommitted changes; commit them first" >&2; exit 1; }
 version=$(sed -n 's/^version = "\(.*\)"/\1/p' "$repo/Cargo.toml" | head -1)
+if [ -e "$dest" ]; then
+    [ -n "$message" ] || { echo "export: $dest exists; give a commit message to update it" >&2; exit 1; }
+    [ "$(git -C "$dest" remote get-url origin 2>/dev/null)" = git@github.com:airlock-sh/airlock.git ] \
+        || { echo "export: $dest is not the official repository" >&2; exit 1; }
+    [ -z "$(git -C "$dest" status --porcelain)" ] || { echo "export: $dest has uncommitted changes" >&2; exit 1; }
+fi
 
-mkdir -p "$dest"
+# Stage the export, then check it, then move it into place.
+out=$(mktemp -d)
+trap 'rm -rf "$out"' EXIT
+real_dest=$dest
+dest=$out
 git -C "$repo" archive --format=tar HEAD | tar -xf - -C "$dest"
 rm -f "$dest/docs/TODO.md" "$dest/docs/llds/.gitkeep" "$dest/docs/specs/.gitkeep" \
       "$dest/scripts/export-official.sh"
@@ -41,11 +53,24 @@ if grep -rIl -i -E "$private" "$dest" --exclude-dir=.git; then
     exit 1
 fi
 
-cd "$dest"
-git init -q -b main
-git -c user.name=hmalladi3 -c user.email=44916728+hmalladi3@users.noreply.github.com \
-    add -A
-git -c user.name=hmalladi3 -c user.email=44916728+hmalladi3@users.noreply.github.com \
-    commit -q -m "airlock v$version"
-git remote add origin git@github.com:airlock-sh/airlock.git
-echo "exported airlock v$version to $dest ($(git ls-files | wc -l | tr -d ' ') files, commit $(git rev-parse --short HEAD))"
+as_maintainer() {
+    git -c user.name=hmalladi3 -c user.email=44916728+hmalladi3@users.noreply.github.com "$@"
+}
+if [ -e "$real_dest" ]; then
+    # Update: the tree becomes exactly the new export (files removed in dev disappear too).
+    cd "$real_dest"
+    git ls-files -z | xargs -0 rm -f
+    cp -R "$out/." .
+    git add -A
+    if git diff --cached --quiet; then echo "export: no changes"; exit 0; fi
+    as_maintainer commit -q -m "$message"
+else
+    mkdir -p "$real_dest"
+    cp -R "$out/." "$real_dest"
+    cd "$real_dest"
+    git init -q -b main
+    git add -A
+    as_maintainer commit -q -m "airlock v$version"
+    git remote add origin git@github.com:airlock-sh/airlock.git
+fi
+echo "exported airlock v$version to $real_dest ($(git ls-files | wc -l | tr -d ' ') files, commit $(git rev-parse --short HEAD))"
