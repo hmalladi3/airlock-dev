@@ -310,6 +310,9 @@ denied_with = ["EPERM", "EACCES"]
 name = "jvm without proxy flags fails with a clean connection error"
 modes = ["live"]
 requires = ["java"]
+# A JDK under the home folder (SDKMAN, GitHub's tool cache via JAVA_HOME) can't start in a
+# session until there is a Java preset (docs/TODO.md); this scenario needs a system-wide JDK.
+probe = 'case "$JAVA_HOME" in "$HOME"/*) exit 1;; esac; java -version >/dev/null 2>&1'
 expect = "deny"
 # Prints the cause chain: a stack trace alone hides why the connection failed. Java resolves names
 # itself, so blocked direct DNS shows as UnknownHostException; a blocked connect as a permission error.
