@@ -51,6 +51,8 @@ pub struct Journey {
 }
 
 /// Wrap a command for a desktop-like Linux session: its own D-Bus and an unlocked keyring.
+/// `--unlock` returns before the keyring owns its bus name; a request in that gap would start a
+/// second, locked keyring that prompts on a display there isn't, so wait for the name first.
 fn with_keyring(keyring: bool, cmd: &str) -> String {
     if !keyring || cfg!(target_os = "macos") {
         return cmd.to_string();
@@ -58,7 +60,10 @@ fn with_keyring(keyring: bool, cmd: &str) -> String {
     format!(
         "exec dbus-run-session -- bash -lc {}",
         shell_quote(&format!(
-            "printf journey | gnome-keyring-daemon --unlock --components=secrets >/dev/null 2>&1; {cmd}"
+            "printf journey | gnome-keyring-daemon --unlock --components=secrets >/dev/null 2>&1; \
+             for _ in $(seq 200); do dbus-send --session --print-reply --dest=org.freedesktop.DBus \
+             /org/freedesktop/DBus org.freedesktop.DBus.NameHasOwner string:org.freedesktop.secrets \
+             2>/dev/null | grep -q 'boolean true' && break; sleep 0.05; done; {cmd}"
         ))
     )
 }

@@ -881,18 +881,34 @@ fn doc_006_unsupplied_secrets_in_the_verdict() {
     let b = pbox(Some(PROJECT));
     trust(&b);
     let cfg = &b.ctx.locations.config_dir;
-    std::fs::create_dir_all(cfg).unwrap();
+    // 0700 as airlock makes it: under umask 002 a plain create_dir_all fails the integrity check.
+    {
+        use std::os::unix::fs::DirBuilderExt;
+        std::fs::DirBuilder::new()
+            .recursive(true)
+            .mode(0o700)
+            .create(cfg)
+            .unwrap();
+    }
     std::fs::write(
         cfg.join("config.toml"),
         "version = 1\n\n[[credentials]]\nname = \"github\"\nplaceholder_env = [\"GITHUB_TOKEN\"]\ndestinations = [\"api.github.com\"]\nsource = \"os-store:airlock/github\"\n",
     )
     .unwrap();
+    {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(
+            cfg.join("config.toml"),
+            std::fs::Permissions::from_mode(0o600),
+        )
+        .unwrap();
+    }
     let store = Store {
         locked: vec!["github".into()],
         ..Default::default()
     };
     let o = cmds::doctor(&b.ctx, &store);
-    assert_eq!(o.code, 0, "a session can still start");
+    assert_eq!(o.code, 0, "a session can still start:\n{}", o.output);
     assert!(
         o.output.trim_end().ends_with(
             "A session can start here, but airlock can't supply: github. Run airlock secret set <name> for each."
