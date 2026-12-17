@@ -184,7 +184,7 @@ against processes outside the session. See [SECURITY.md](SECURITY.md).
 - **The guard acts after the write**, leaving a short window in which a program outside the session
   could run a planted hook.
 - **Blocked file access isn't in the audit log yet.** The kernel enforces it, but
-  `airlock replay --denied` lists only network, proxy and gate denials in v0.1.0.
+  `airlock replay --denied` lists only network, proxy and gate denials in v0.1.
 - **New ptys are off by default** (pexpect, node-pty, `script`), since allowing them lets the agent
   open your other terminals. `[terminal] new_ptys = true` in your user config turns them on.
 - **Keychain-only clients** (such as Claude Code's subscription login) can't reach the Keychain

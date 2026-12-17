@@ -19,7 +19,7 @@ dependencies = [
 
 [[package]]
 name = "airlock"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "airlock-testkit",
  "egress",
@@ -39,7 +39,7 @@ dependencies = [
 
 [[package]]
 name = "airlock-testkit"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "libc",
  "libtest-mimic",
@@ -418,7 +418,7 @@ dependencies = [
 
 [[package]]
 name = "egress"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "base64",
  "bytes",
@@ -1303,7 +1303,7 @@ dependencies = [
 
 [[package]]
 name = "sandbox-core"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "aho-corasick",
  "airlock-testkit",
@@ -1332,7 +1332,7 @@ dependencies = [
 
 [[package]]
 name = "sandbox-linux"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "airlock-testkit",
  "libc",
@@ -1343,7 +1343,7 @@ dependencies = [
 
 [[package]]
 name = "sandbox-macos"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "airlock-testkit",
  "getrandom 0.3.4",
@@ -2142,7 +2142,7 @@ dependencies = [
 
 [[package]]
 name = "xtask"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "base64",
  "hex",
