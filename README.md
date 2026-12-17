@@ -20,22 +20,27 @@
 API tokens, and your permission to push to `main`. One prompt injection or bad command away from a
 leaked key or a force-pushed branch, so you watch them, a few at a time.
 
-**airlock contains the blast radius instead.** `airlock run -- <any-command>` starts the agent,
-and everything it spawns, inside a kernel sandbox (Landlock + seccomp on Linux, Seatbelt on macOS)
-whose only way out is an L7 egress proxy and credential broker. No SDK, no code changes, no
-Docker, and no LLM guardrail that can be talked out of the policy: every rule is enforced by the
-kernel or the proxy, outside the agent.
+**airlock controls what the agent does on the wire.** `airlock run -- <any-command>` sends the
+agent, and everything it spawns, through an L7 proxy that reads git's push protocol and the API
+calls it makes, holds the real credentials, and writes every decision to a hash-chained audit log.
+OS containment (Landlock + seccomp on Linux, Seatbelt on macOS) makes that proxy the only way out.
+No SDK, no code changes, no Docker, and no LLM guardrail that can be talked out of the policy.
 
-- **Sealed credentials.** `~/.ssh`, `~/.aws`, `~/.gnupg`, `~/.config/gh`, the Keychain, browser
-  profiles, and everything outside the project and the tools it needs are closed at the kernel.
-- **Placeholder secrets.** The agent sees placeholders like `airlock_github_…`. The proxy swaps in
-  the real key only on requests to the host it's bound to, and scrubs it back out of that host's
-  responses.
-- **Gated mutations.** `git push --force`, pushes to `main`, branch deletions, GitHub repo
-  deletions and package publishes stop before they happen: a prompt at your terminal, a readable
-  denial when you've walked away.
-- **Tamper-evident audit.** Every decision goes into a hash-chained log per session that you can
-  replay and verify.
+- **Wire-level `git push` gating.** The proxy parses the push itself and walks commit ancestry
+  with a reader that verifies every object's hash, so force pushes, branch deletions and pushes to
+  `main` are caught whichever client sends them: no git wrapper to route around, no faked
+  fast-forward.
+- **Foreign-credential refusal.** The agent holds only placeholders (`airlock_github_…`); real
+  tokens are added on the way out to the hosts they're bound to and scrubbed from those hosts'
+  responses. On GitHub, GitLab, Bitbucket, npm, PyPI and crates.io, any token airlock didn't issue
+  is refused, which closes "push the code to the attacker's repo with the attacker's token".
+- **Semantic API gating.** Reads go through. Destructive calls stop: GraphQL mutations
+  (`gh pr create`), repo deletion and settings, Actions secrets, package publishes, chat webhooks.
+  A prompt at your terminal, a readable HTTP 403 when you've walked away.
+- **Namespace-free containment.** On Linux every `connect()` is trapped with seccomp user
+  notification and made by the supervisor on a duplicate of the socket: no check-then-use race,
+  and no need for unprivileged user namespaces or bubblewrap. On both OSes `~/.ssh`, `~/.aws`, the
+  Keychain and everything outside the project and its tools stay closed at the kernel.
 
 **See it stop an attack:** a hijacked agent tries to read `~/.ssh/id_ed25519`, send
 `$GITHUB_TOKEN` to an attacker's host, and `git push --force`. The read is denied, the token it
