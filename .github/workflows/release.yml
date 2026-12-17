@@ -123,6 +123,10 @@ jobs:
           codesign --verify --strict --verbose=2 airlock
           codesign -dv airlock 2>&1 | grep -qx "TeamIdentifier=$APPLE_TEAM_ID" \
             || { echo "signed with a certificate from another team"; exit 1; }
+          # install.sh's macOS fallback pins this Team ID; a mismatch would reject every download.
+          pinned=$(sed -n 's/^AIRLOCK_TEAM_ID="\(.*\)"$/\1/p' install.sh)
+          [ "$pinned" = "$APPLE_TEAM_ID" ] \
+            || { echo "install.sh pins AIRLOCK_TEAM_ID=$pinned, but the release is signed by another team"; exit 1; }
       - name: notarize and staple
         if: github.event_name == 'push'
         env:
@@ -137,7 +141,14 @@ jobs:
           # A bare Mach-O can't hold a ticket; stapling applies where supported, and Gatekeeper
           # checks the notarization online otherwise.
           xcrun stapler staple airlock || true
-          spctl --assess --type execute --verbose airlock
+          # Gatekeeper's execute assessment judges app bundles only and rejects every CLI; a
+          # notarized CLI is accepted under the primary-signature context. The ticket can take a
+          # moment to reach Gatekeeper's online check after notarytool reports Accepted.
+          for i in 1 2 3 4 5 6; do
+            spctl --assess --type open --context context:primary-signature --verbose airlock && exit 0
+            sleep 20
+          done
+          exit 1
       - uses: actions/upload-artifact@v4
         with:
           name: bin-universal2-apple-darwin

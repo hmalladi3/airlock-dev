@@ -182,7 +182,10 @@ main() {
         codesign --verify --strict \
             -R="anchor apple generic and certificate leaf[subject.OU] = \"$AIRLOCK_TEAM_ID\"" \
             "$tmp/x/airlock" || die "the binary is not signed by the airlock-sh Developer ID"
-        spctl --assess --type execute "$tmp/x/airlock" || die "Gatekeeper rejects the binary (not notarized)"
+        # `--type execute` judges app bundles only; a notarized command-line binary is accepted
+        # under the primary-signature context.
+        spctl --assess --type open --context context:primary-signature "$tmp/x/airlock" \
+            || die "Gatekeeper rejects the binary (not notarized)"
     fi
 
     # 4. Install, never with sudo.

@@ -22,7 +22,7 @@ Terms used throughout:
 
 ## Signing and Provenance
 
-- [x] **REL-SIGN-001**: Every macOS binary in a public tagged release shall be codesigned with the project's Developer ID Application certificate, whose Team ID matches `APPLE_TEAM_ID`, with the hardened runtime, notarized with `notarytool`, and stapled. The release workflow shall fail rather than publish an unsigned or unnotarized macOS binary.
+- [x] **REL-SIGN-001**: Every macOS binary in a public tagged release shall be codesigned with the project's Developer ID Application certificate, whose Team ID matches `APPLE_TEAM_ID` and the `AIRLOCK_TEAM_ID` pinned in `install.sh`, with the hardened runtime, notarized with `notarytool` (stapled where the format allows; a bare Mach-O can't hold a ticket), and accepted by `spctl --assess --type open --context context:primary-signature`. The release workflow shall fail rather than publish an unsigned or unnotarized macOS binary.
 - [x] **REL-SIGN-002**: Every release shall publish `SHA256SUMS` and a minisign signature for it and for each archive, made with the project release key.
 - [x] **REL-SIGN-003**: Every release archive shall carry a GitHub artifact attestation of build provenance.
 - [x] **REL-SIGN-004**: The release workflow shall run only for `v*` tags on protected `main`, in an environment requiring manual approval.
@@ -44,7 +44,7 @@ Terms used throughout:
 - [x] **REL-INST-004**: `install.sh` shall verify `SHA256SUMS.minisig` against its embedded public key using `minisign`, or else OpenSSL ≥ 1.1.1 (not LibreSSL, which lacks BLAKE2b and Ed25519), and verify the archive's SHA-256 against `SHA256SUMS`, before writing any binary.
 - [x] **REL-INST-005**: If `install.sh` cannot verify the signature by REL-INST-004 or REL-INST-007, then it shall exit non-zero with instructions to install `minisign`, unless `--insecure-skip-signature` is given, in which case it shall still verify SHA-256 and print a warning.
 - [x] **REL-INST-006**: `install.sh` shall install to `~/.local/bin` by default or to `--prefix`, never invoke `sudo`, and support `--version vX.Y.Z`.
-- [x] **REL-INST-007**: On macOS, where neither `minisign` nor OpenSSL ≥ 1.1.1 is available, `install.sh` shall accept the archive only if its SHA-256 matches `SHA256SUMS` and the unpacked binary passes `codesign --verify --strict` against a requirement pinning the `airlock-sh` Team ID embedded in the script, and `spctl --assess --type execute`.
+- [x] **REL-INST-007**: On macOS, where neither `minisign` nor OpenSSL ≥ 1.1.1 is available, `install.sh` shall accept the archive only if its SHA-256 matches `SHA256SUMS` and the unpacked binary passes `codesign --verify --strict` against a requirement pinning the `airlock-sh` Team ID embedded in the script, and `spctl --assess --type open --context context:primary-signature` (`--type execute` judges only app bundles and rejects every command-line binary).
 
 ## CI
 

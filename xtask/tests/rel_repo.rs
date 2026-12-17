@@ -209,8 +209,14 @@ fn sign_001_macos() {
             "--wait",
             "stapler staple",
             "codesign --verify --strict",
-            "spctl --assess",
+            "spctl --assess --type open --context context:primary-signature",
+            // The signed Team ID is the one install.sh pins for its macOS fallback.
+            "AIRLOCK_TEAM_ID=",
         ],
+    );
+    assert!(
+        !r.contains("--type execute"),
+        "--type execute rejects every command-line binary"
     );
     // An individual enrollment's certificate carries the maintainer's name: find it, don't
     // name it, and check the Team ID.

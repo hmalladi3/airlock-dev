@@ -423,7 +423,13 @@ fn inst_007_macos_fallback() {
         l.contains("codesign --verify --strict") && l.contains("certificate leaf[subject.OU]"),
         "{l}"
     );
-    assert!(l.contains("spctl --assess --type execute"), "{l}");
+    // `--type execute` judges only app bundles and rejects every command-line binary, notarized
+    // or not; a notarized CLI is accepted under the primary-signature context.
+    assert!(
+        l.contains("spctl --assess --type open --context context:primary-signature"),
+        "{l}"
+    );
+    assert!(!l.contains("--type execute"), "{l}");
 
     for (codesign, spctl) in [("exit 1", "exit 0"), ("exit 0", "exit 1")] {
         let e = setup("Darwin");
