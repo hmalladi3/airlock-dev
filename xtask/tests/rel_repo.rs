@@ -993,8 +993,6 @@ fn repo_004_readme_order() {
         "See it stop an attack",
         "demo/record.sh",
         "## Quickstart",
-        // Homebrew 7 refuses formulas from a tap until it is trusted.
-        "brew trust airlock-sh/tap",
         "brew install airlock-sh/tap/airlock",
         "cd my-project",
         "airlock run -- claude",
@@ -1091,6 +1089,12 @@ fn repo_004_readme_order() {
             );
         }
     }
+    // `brew install airlock-sh/tap/airlock` names the formula in full, which Homebrew 7 takes as
+    // trusting it (one y/n prompt at a terminal); a separate `brew trust` step isn't needed.
+    assert!(
+        !r.contains("brew trust"),
+        "no brew trust step in the README"
+    );
 }
 
 fn section<'a>(r: &'a str, head: &str) -> &'a str {
@@ -1696,7 +1700,6 @@ fn inst_014_readme_install_order() {
     let s = &r[at..end];
     let mut from = 0;
     for w in [
-        "brew trust airlock-sh/tap",
         "brew install airlock-sh/tap/airlock",
         "releases/latest/download/install.sh | sh",
         "sudo apt install ./airlock_",

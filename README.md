@@ -50,7 +50,7 @@ with [`demo/record.sh`](demo/record.sh), no API keys needed.
 ## Quickstart
 
 ```sh
-brew trust airlock-sh/tap && brew install airlock-sh/tap/airlock
+brew install airlock-sh/tap/airlock
 cd my-project
 airlock run -- claude
 ```
@@ -196,8 +196,7 @@ against processes outside the session. See [SECURITY.md](SECURITY.md).
 Every method installs the same single static binary:
 
 ```sh
-# Homebrew (macOS and Linux); Homebrew 7 asks you to trust a third-party tap once
-brew trust airlock-sh/tap
+# Homebrew (macOS and Linux)
 brew install airlock-sh/tap/airlock
 
 # Install script: any Linux distro or macOS, verifies the release signature, installs to
