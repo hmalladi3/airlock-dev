@@ -917,7 +917,7 @@ fn repo_004_readme_order() {
         "**Placeholder secrets.**",
         "**Gated mutations.**",
         "**Tamper-evident audit.**",
-        "DEMO SLOT",
+        "See it stop an attack",
         "demo/record.sh",
         "## Quickstart",
         "brew install airlock-sh/tap/airlock",

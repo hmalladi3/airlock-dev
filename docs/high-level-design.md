@@ -53,7 +53,7 @@ A single self-contained static binary wraps any agent with a one-word prefix (`a
 
 - Apache-2.0 license, a CLA bot configured before the first external PR, `SECURITY.md` from day 1, and a standalone GitHub org (`airlock-sh`) with zero employer contamination.
 - Install via Homebrew, `cargo install`, and a verified `curl | sh` installer for GitHub Release binaries. Signed cross-platform binaries are built by CI on every version tag.
-- README: short, problem first, with a ~20 s exploit-and-block demo at the top, a reproducible `make bench` comparison against Docker/VM, a quickstart that leads with `airlock run -- <any-command>` (airlock wraps any agent process, with no SDK or code changes; `init` is optional), and presets for `claude-code`, `codex`, and `cursor-agent`.
+- README: short, problem first, with the exploit-and-block demo described at the top, a reproducible `make bench` comparison against Docker/VM, a quickstart that leads with `airlock run -- <any-command>` (airlock wraps any agent process, with no SDK or code changes; `init` is optional), and presets for `claude-code`, `codex`, and `cursor-agent`.
 
 ## Non-Goals
 

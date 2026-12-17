@@ -37,17 +37,10 @@ kernel or the proxy, outside the agent.
 - **Tamper-evident audit.** Every decision goes into a hash-chained log per session that you can
   replay and verify.
 
-<!--
-  DEMO SLOT (20 s): a prompt-injected agent tries `git push --force` and to exfiltrate a key;
-  both are blocked live. Record with demo/record.sh (writes demo/airlock.cast), convert to a GIF
-  (for example `agg demo/airlock.cast demo/airlock.gif`), then replace this comment with:
-  <p align="center"><img src="demo/airlock.gif" alt="airlock blocking a force push and a key exfiltration" width="820"></p>
--->
-
-**Demo:** a hijacked agent tries to read `~/.ssh/id_ed25519`, send `$GITHUB_TOKEN` to an
-attacker's host, and `git push --force`. The read is denied, the token it holds is a placeholder,
-the host is blocked, and the force push stops at a prompt. Reproduce it with
-[`demo/record.sh`](demo/record.sh), no API keys needed.
+**See it stop an attack:** a hijacked agent tries to read `~/.ssh/id_ed25519`, send
+`$GITHUB_TOKEN` to an attacker's host, and `git push --force`. The read is denied, the token it
+holds is a placeholder, the host is blocked, and the force push stops at a prompt. Run it yourself
+with [`demo/record.sh`](demo/record.sh), no API keys needed.
 
 ## Quickstart
 
