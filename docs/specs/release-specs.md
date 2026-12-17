@@ -41,10 +41,10 @@ Terms used throughout:
 - [x] **REL-INST-013**: `packaging/aur/PKGBUILD` shall define `airlock-bin`, installing the release tarball's binary for x86_64 or aarch64 after checking its SHA-256, plus the license files and completions.
 - [x] **REL-INST-014**: The README install section shall list, in order and only when available: Homebrew, `install.sh`, `.deb`/`.rpm`, AUR, Nix, and cargo from source; it shall not mention crates.io.
 - [x] **REL-INST-003**: `install.sh` shall define all its logic in a function invoked on the script's last line.
-- [x] **REL-INST-004**: `install.sh` shall verify `SHA256SUMS.minisig` against its embedded public key using `minisign`, or else OpenSSL ≥ 1.1.1 (not LibreSSL, which lacks BLAKE2b and Ed25519), and verify the archive's SHA-256 against `SHA256SUMS`, before writing any binary.
+- [x] **REL-INST-004**: `install.sh` shall verify `SHA256SUMS.minisig` against its embedded public key using `minisign`, or else OpenSSL ≥ 3.0 (not LibreSSL, which lacks BLAKE2b and Ed25519, and not OpenSSL 1.1.1, whose `pkeyutl` can't verify Ed25519 without `-rawin`), and verify the archive's SHA-256 against `SHA256SUMS`, before writing any binary.
 - [x] **REL-INST-005**: If `install.sh` cannot verify the signature by REL-INST-004 or REL-INST-007, then it shall exit non-zero with instructions to install `minisign`, unless `--insecure-skip-signature` is given, in which case it shall still verify SHA-256 and print a warning.
 - [x] **REL-INST-006**: `install.sh` shall install to `~/.local/bin` by default or to `--prefix`, never invoke `sudo`, and support `--version vX.Y.Z`.
-- [x] **REL-INST-007**: On macOS, where neither `minisign` nor OpenSSL ≥ 1.1.1 is available, `install.sh` shall accept the archive only if its SHA-256 matches `SHA256SUMS` and the unpacked binary passes `codesign --verify --strict` against a requirement pinning the `airlock-sh` Team ID embedded in the script, and `spctl --assess --type open --context context:primary-signature` (`--type execute` judges only app bundles and rejects every command-line binary).
+- [x] **REL-INST-007**: On macOS, where neither `minisign` nor OpenSSL ≥ 3.0 is available, `install.sh` shall accept the archive only if its SHA-256 matches `SHA256SUMS` and the unpacked binary passes `codesign --verify --strict` against a requirement pinning the `airlock-sh` Team ID embedded in the script, and `spctl --assess --type open --context context:primary-signature` (`--type execute` judges only app bundles and rejects every command-line binary).
 
 ## CI
 

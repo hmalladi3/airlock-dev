@@ -3,7 +3,7 @@
 #
 # Every statement lives in a function called on the last line, so a truncated download runs
 # nothing (REL-INST-003). The archive is verified before any binary is written (REL-INST-004):
-# SHA256SUMS.minisig against the key below with minisign, or else OpenSSL >= 1.1.1, and then
+# SHA256SUMS.minisig against the key below with minisign, or else OpenSSL >= 3.0, and then
 # the archive's SHA-256. On macOS without either, the unpacked binary must pass codesign
 # (pinned to the airlock-sh Team ID) and Gatekeeper (REL-INST-007).
 #
@@ -62,12 +62,13 @@ sha256_of() {
     fi
 }
 
-# OpenSSL >= 1.1.1 has BLAKE2b and Ed25519; LibreSSL has neither.
+# OpenSSL >= 3.0 verifies Ed25519 with `pkeyutl -rawin`; 1.1.1 has no -rawin, and LibreSSL has
+# neither BLAKE2b nor Ed25519.
 openssl_usable() {
     command -v openssl >/dev/null 2>&1 || return 1
     v=$(openssl version 2>/dev/null) || return 1
     case "$v" in
-        "OpenSSL 1.1.1"* | "OpenSSL 3"* | "OpenSSL 4"*) return 0 ;;
+        "OpenSSL 3"* | "OpenSSL 4"*) return 0 ;;
         *) return 1 ;;
     esac
 }
@@ -118,7 +119,7 @@ verify_openssl() {
 }
 
 no_verifier() {
-    say "can't verify the release signature: neither minisign nor OpenSSL >= 1.1.1 is installed."
+    say "can't verify the release signature: neither minisign nor OpenSSL >= 3.0 is installed."
     say "install minisign (https://jedisct1.github.io/minisign/: 'brew install minisign',"
     say "'apt install minisign', 'dnf install minisign', 'pacman -S minisign') and run this again,"
     say "or rerun with --insecure-skip-signature to rely on the SHA-256 check alone."

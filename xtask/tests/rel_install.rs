@@ -259,12 +259,46 @@ fn inst_004_libressl_not_a_verifier() {
     );
 }
 
-/// Real minisign-format verification through OpenSSL ≥ 1.1.1, where one is installed.
+// OpenSSL 1.1.1's `pkeyutl` has no `-rawin`, so it can't verify Ed25519: it's treated like
+// LibreSSL (no verifier on Linux; the codesign and notarization fallback on macOS).
+// @spec REL-INST-004, REL-INST-007
+#[test]
+fn inst_004_openssl_111_not_a_verifier() {
+    let v111 = "case \"$1\" in version) echo 'OpenSSL 1.1.1w  11 Sep 2023';; *) exit 1;; esac";
+    let e = setup("Linux");
+    tool(&e.bin, "openssl", v111);
+    let (code, out) = run(&e, &[]);
+    assert_ne!(code, 0);
+    assert!(out.contains("minisign"), "{out}");
+    assert!(!installed(&e));
+    assert!(
+        !log(&e).contains("openssl pkeyutl"),
+        "1.1.1 is not used to verify"
+    );
+    assert!(
+        !out.contains("not signed by the airlock release key"),
+        "{out}"
+    );
+
+    let e = setup("Darwin");
+    tool(&e.bin, "openssl", v111);
+    let (_, out) = run(&e, &[]);
+    assert!(
+        log(&e).contains("codesign --verify"),
+        "macOS fallback: {out}"
+    );
+    assert!(
+        !log(&e).contains("openssl pkeyutl"),
+        "1.1.1 is not used to verify"
+    );
+}
+
+/// Real minisign-format verification through OpenSSL ≥ 3.0, where one is installed.
 // @spec REL-INST-004
 #[test]
 fn inst_004_openssl_real_signature() {
     let Some(openssl) = real_openssl() else {
-        eprintln!("skipped: no OpenSSL >= 1.1.1 on this host");
+        eprintln!("skipped: no OpenSSL >= 3.0 on this host");
         return;
     };
     let e = setup("Linux");
@@ -333,7 +367,7 @@ fn real_openssl() -> Option<PathBuf> {
         let p = PathBuf::from(c);
         if let Ok(o) = Command::new(&p).arg("version").output() {
             let v = String::from_utf8_lossy(&o.stdout).to_string();
-            if v.starts_with("OpenSSL 3") || v.starts_with("OpenSSL 1.1.1") {
+            if v.starts_with("OpenSSL 3") || v.starts_with("OpenSSL 4") {
                 return Some(p);
             }
         }
