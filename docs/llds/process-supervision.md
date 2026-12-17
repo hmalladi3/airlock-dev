@@ -135,7 +135,7 @@ Sequence:
 1. **Stop new work.** The proxy refuses new connections, the connect supervisor denies new connects, and the pty relay stops forwarding output to the developer's terminal (it drains to `/dev/null`).
 2. **Graceful phase.** `SIGTERM` goes to the agent's process group and to every tracked descendant. airlock waits for the grace period (default 2 s; user config `[session] shutdown_grace`, 0–30 s), reaping as processes exit.
 3. **Forced phase.** `SIGKILL` goes to every survivor.
-   - **Linux:** each kill is sent through `pidfd_open(pid)`. Before sending, airlock re-checks that the pidfd's process still has a session parent chain, then uses `pidfd_send_signal`. It re-enumerates and repeats until no descendants remain, for at most 50 rounds.
+   - **Linux:** each kill is sent through `pidfd_open(pid)`. Before sending, airlock re-checks that the pidfd's process still has a session parent chain, then uses `pidfd_send_signal`. It re-enumerates and repeats until no descendants remain, for at most 50 rounds, 20 ms apart (about 1 s at most): a killed process takes a moment to finish exiting, more on a loaded machine, and back-to-back rounds would report a dying process as a survivor.
    - **macOS:** immediately before each `kill`, airlock re-checks the process's start time (`PROC_PIDTBSDINFO`) and its slot-marker identification.
 4. **macOS sweep** of slot-marked processes:
    - (a) every listener-ledger port still held by a slot-marked process;

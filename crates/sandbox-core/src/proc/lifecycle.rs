@@ -227,6 +227,9 @@ pub fn shutdown(
                 });
             }
         }
+        // A killed process takes a moment to finish exiting (longer on a loaded machine); without
+        // this wait the rounds run out in microseconds and a dying process reads as a survivor.
+        std::thread::sleep(cfg.poll);
     }
     tracker.reap();
     if !clear {

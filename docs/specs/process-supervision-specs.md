@@ -58,7 +58,7 @@ Terms used throughout:
   - have the connect supervisor deny new connects;
   - stop forwarding agent output to the developer's terminal.
 - [x] **PROC-STOP-003**: During shutdown, the system shall send `SIGTERM` to the agent's process group and to every tracked session descendant, then wait up to the grace period while reaping. The grace period defaults to 2 s and is configurable from 0 to 30 s with the user config's `[session] shutdown_grace`.
-- [x] **PROC-STOP-004**: After the grace period, the system shall send `SIGKILL` to every remaining session descendant. On Linux it shall re-enumerate and repeat until none remain, up to 50 rounds.
+- [x] **PROC-STOP-004**: After the grace period, the system shall send `SIGKILL` to every remaining session descendant. On Linux it shall re-enumerate and repeat until none remain, up to 50 rounds, waiting one poll interval (20 ms) after each round so killed processes can finish exiting.
 - [x] **PROC-STOP-005**: On Linux, before each shutdown signal, the system shall open a pidfd for the target, verify through it that the process is still a session descendant, and deliver the signal with `pidfd_send_signal`.
 - [x] **PROC-STOP-006**: On macOS, immediately before each shutdown signal, the system shall verify that the target's start time matches the tracked value, or that the target is slot-marked.
 - [x] **PROC-STOP-007**: On macOS, after the forced phase, the system shall find two kinds of process:

@@ -1368,7 +1368,15 @@ fn stop_004_forced_phase_repeats_up_to_50_rounds() {
     );
     let mut t = FakeTracker::new(&[(101, u32::MAX)]);
     t.respawn = 1000;
+    let t0 = Instant::now();
     let r = shutdown(&mut t, &mut Hooks::default(), cfg(0));
+    // A killed process needs a moment to finish exiting: rounds are a poll interval apart, not
+    // back to back, or a slow exit reads as a survivor.
+    assert!(
+        t0.elapsed() >= Duration::from_millis(5 * 49),
+        "rounds wait a poll interval: {:?}",
+        t0.elapsed()
+    );
     let rounds = t.log.iter().filter(|l| *l == "enumerate").count();
     assert!(rounds <= 52, "bounded rounds, got {rounds}");
     assert!(
