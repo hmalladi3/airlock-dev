@@ -15,7 +15,7 @@
 #             fixture.rs): HTTPS on this machine's private address, trusted through an inherited
 #             SSL_CERT_FILE. Fixture-mode scenarios that use it are skipped when no private
 #             address exists.
-# Gate scenarios (`gate:<id>`) are the empirical checks from docs/TODO.md (REL-COMPAT-003);
+# Gate scenarios (`gate:<id>`) are empirical checks of client and kernel behavior (REL-COMPAT-003);
 # `affects` names the LLD that records the result, and `status` becomes "reported" once the
 # result is written there (REL-COMPAT-004).
 
@@ -311,7 +311,7 @@ name = "jvm without proxy flags fails with a clean connection error"
 modes = ["live"]
 requires = ["java"]
 # A JDK under the home folder (SDKMAN, GitHub's tool cache via JAVA_HOME) can't start in a
-# session until there is a Java preset (docs/TODO.md); this scenario needs a system-wide JDK.
+# session until there is a Java preset; this scenario needs a system-wide JDK.
 probe = 'case "$JAVA_HOME" in "$HOME"/*) exit 1;; esac; java -version >/dev/null 2>&1'
 expect = "deny"
 # Prints the cause chain: a stack trace alone hides why the connection failed. Java resolves names
@@ -319,7 +319,7 @@ expect = "deny"
 command = "printf 'public class T{public static void main(String[] a){try{new java.net.URL(\"https://example.com/\").openStream();}catch(Exception e){for(Throwable t=e;t!=null;t=t.getCause())System.out.println(\"JVM-ERROR \"+t);System.exit(1);}}}' > T.java && java T.java"
 denied_with = ["java.net.UnknownHostException", "Operation not permitted", "Permission denied"]
 
-# Gated empirical checks (docs/TODO.md).
+# Gated empirical checks (REL-COMPAT-003).
 
 [[scenario]]
 name = "gate:github-git-auth"

@@ -5,7 +5,7 @@
 Terms used throughout:
 - **Release**: artifacts published for a `v*` tag.
 - **Reference benchmark hardware**: defined by REL-BENCH-001. Every `*-PERF` spec uses it.
-- **Gated check**: an empirical client or kernel behavior listed in `docs/TODO.md` that must be measured before Phase 5 tests of the component it affects.
+- **Gated check**: an empirical client or kernel behavior, a `gate:<id>` scenario in `compat/scenarios.toml` (REL-COMPAT-003), that must be measured before Phase 5 tests of the component it affects.
 
 ## Build
 
