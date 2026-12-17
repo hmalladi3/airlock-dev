@@ -14,7 +14,7 @@ Terms used throughout:
 - [x] **CLI-CMD-002**: For `run`, the system shall treat every argument after `--`, or after the first non-option argument, as the command and its arguments, and pass them to the agent unchanged.
 - [x] **CLI-CMD-003**: If a command line contains an unknown command or option, then the system shall print usage and exit 2. It shall not accept abbreviated option or command names.
 - [x] **CLI-CMD-004**: The system shall accept as a session `<id>` any unique prefix of a session ULID, or `last`.
-- [x] **CLI-CMD-005**: `airlock version` shall print the version, target triple, git commit, and whether the binary is a signed release build.
+- [x] **CLI-CMD-005**: `airlock version` shall print the version, target triple, git commit, and whether the binary is a signed release build (`signed release: yes` for every binary the release workflow builds from a version tag, on macOS and Linux).
 - [x] **CLI-CMD-007**: When `AIRLOCK_BUILD_COMMIT` is set at build time, `airlock version` shall report it as the git commit instead of the commit read from `.git`.
 - [x] **CLI-CMD-006**: The system shall not read any environment variable to configure policy, protection, prompting or presets.
 

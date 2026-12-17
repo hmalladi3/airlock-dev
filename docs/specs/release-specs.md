@@ -31,7 +31,7 @@ Terms used throughout:
 
 ## Installers
 
-- [x] **REL-INST-001**: The `airlock-sh/homebrew-tap` formula shall install the signed release binary and the license files, so that `brew install airlock-sh/tap/airlock` works.
+- [x] **REL-INST-001**: The `airlock-sh/homebrew-tap` formula shall install the signed release binary and the license files, so that `brew install airlock-sh/tap/airlock` works; the release workflow shall open the formula's pull request with `TAP_TOKEN` authenticating both `gh` and `git push`.
 - [x] **REL-INST-002**: The workspace shall install from source with `cargo install --locked --git https://github.com/airlock-sh/airlock airlock` and produce a binary named `airlock`; every workspace crate shall be `publish = false`, since v1 publishes nothing to crates.io.
 - [x] **REL-INST-008**: Each release shall publish `install.sh` as a release asset, listed in `SHA256SUMS`, so that `curl -fsSL https://github.com/airlock-sh/airlock/releases/latest/download/install.sh | sh` installs the latest release.
 - [x] **REL-INST-009**: Each release shall publish `.deb` packages for amd64 and arm64 and `.rpm` packages for x86_64 and aarch64, built with nfpm from the release's static Linux binaries, installing `/usr/bin/airlock`, the license files under `/usr/share/doc/airlock/`, and bash, zsh and fish completions, with no dependencies and no maintainer scripts.

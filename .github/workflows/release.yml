@@ -19,6 +19,10 @@ permissions:
 
 env:
   CARGO_TERM_COLOR: always
+  # A tag build is the signed release; `airlock version` says so (CLI-CMD-005). cross passes it
+  # into its build container only when listed.
+  RELEASE_SIGNED: ${{ github.event_name == 'push' && '1' || '' }}
+  CROSS_BUILD_ENV_PASSTHROUGH: RELEASE_SIGNED
 
 jobs:
   guard:
@@ -250,6 +254,8 @@ jobs:
               -e "s/@SHA_LINUX_AARCH64@/$(grep ' airlock-aarch64-unknown-linux-musl.tar.gz$' out/SHA256SUMS | cut -d' ' -f1)/" \
               packaging/homebrew/airlock.rb > airlock.rb
           gh repo clone airlock-sh/homebrew-tap tap
+          # Let plain `git push` use the tap token too (gh only authenticates its own calls).
+          gh auth setup-git
           mkdir -p tap/Formula && cp airlock.rb tap/Formula/airlock.rb
           cd tap && git checkout -b "airlock-$v" && git add Formula/airlock.rb \
             && git -c user.name=hmalladi3 -c user.email=hmalladi3@users.noreply.github.com commit -m "airlock $v" \
