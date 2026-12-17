@@ -174,7 +174,7 @@ The compatibility matrix checks that tools work inside a session. It doesn't che
 
 ## `make bench`
 
-Runs on the developer's machine; prints a Markdown table and writes `bench/results/<os>-<arch>-<UTC time>.json` (ignored by git), recording the airlock version and commit, the hardware model, chip and OS, and never the hostname or a home path: results are meant to be committed. It builds with `[profile.bench]`: the release settings with thin LTO and 16 codegen units, so the build takes under a minute instead of the fat-LTO link's twenty (Cargo writes it to `target/release`). Start-up measured the same within noise under both on the reference Mac (fat 1.22 ms, thin 1.22–1.33 ms p50).
+Runs on the developer's machine; prints a Markdown table and writes `bench/results/<os>-<arch>-<UTC time>.json` (ignored by git), recording the airlock version and commit, the hardware model, chip and OS, and never the hostname or a home path: results are meant to be committed. The README's table is copied from one of them, committed as `bench/results/published/macos-arm64.json`, and a test holds the two equal, so a re-run can't leave the README stale. It builds with `[profile.bench]`: the release settings with thin LTO and 16 codegen units, so the build takes under a minute instead of the fat-LTO link's twenty (Cargo writes it to `target/release`). Start-up measured the same within noise under both on the reference Mac (fat 1.22 ms, thin 1.22–1.33 ms p50).
 
 | Benchmark | Method | Bar |
 |---|---|---|

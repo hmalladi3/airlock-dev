@@ -52,26 +52,28 @@ much less on 6.8). Both happen after the agent has exited.
 
 ## Results
 
-Measured 2026-12-12 on `main` (0.1.0 in development). macOS: the fat-LTO release build on the
-Apple Silicon machine above, in a `git init` project. Linux: thin-LTO release builds in the arm64
-Lima development VMs; these are **not** reference numbers.
+macOS: v0.1.1 (commit `1aae99bc46c2`) on the Apple Silicon machine above, 2026-12-17, the full
+`make bench` run in [`bench/results/published/macos-arm64.json`](../bench/results/published/macos-arm64.json),
+which passed `make bench-check` at full bars; the README's table is that file. Linux: 0.1.0-era
+thin-LTO release builds in the arm64 Lima development VMs, 2026-12-12; these are **not** reference
+numbers.
 
 | | macOS 15.6, M4 | Linux 6.8 (arm64 VM) | Linux 5.15 (arm64 VM) |
 |---|---|---|---|
-| Pre-spawn setup p50 / p95, warm (bar < 1.5 ms) | 1.22 / 1.50 ms | 0.89 ms p50 | 1.74 ms p50 |
-| Pre-spawn setup p50, cold | 146 ms | | |
-| End-to-end delta to the agent's `exec`, p50 / p95 | 4.77 / 5.12 ms | 1.84 / 2.50 ms | 2.87 / 7.56 ms |
-| Whole session over `/usr/bin/true`, p50 | 11.7 ms | | |
+| Pre-spawn setup p50 / p95, warm (bar < 1.5 ms) | 1.45 / 1.74 ms | 0.89 ms p50 | 1.74 ms p50 |
+| Pre-spawn setup p50, cold | 156 ms | | |
+| End-to-end delta to the agent's `exec`, p50 / p95 | 5.32 / 6.76 ms | 1.84 / 2.50 ms | 2.87 / 7.56 ms |
+| Whole session over `/usr/bin/true`, p50 | 12.4 ms | | |
 | Added latency per request, p50 / p99: tunnel (bar p99 < 1 ms) | 0.014 / 0.000 ms | 0.050 / 0.037 ms | 0.033 / 0.046 ms |
-| … intercept | 0.016 / 0.020 ms | 0.039 / 0.043 ms | 0.038 / 0.100 ms |
-| … intercept with credential substitution and scrubbing | 0.125 / 0.138 ms | 0.142 / 0.153 ms | 0.144 / 0.227 ms |
-| Idle rss of the airlock process (bar < 15 MB) | 6.2 MB | | |
+| … intercept | 0.017 / 0.019 ms | 0.039 / 0.043 ms | 0.038 / 0.100 ms |
+| … intercept with credential substitution and scrubbing | 0.126 / 0.144 ms | 0.142 / 0.153 ms | 0.144 / 0.227 ms |
+| Idle rss of the airlock process (bar < 15 MB) | 6.5 MB | | |
 
 On Linux 5.15 the largest single step is the sessions-directory `fsync` when the log is created
 (AUD-WR-006), about 0.57 ms on ext4 there; 5.15 is outside the reference (kernel ≥ 6.8). The cold
 figure is dominated by creating the session CA and the trust files, once per machine. Latency is
 the in-process harness `bench/latency.py` describes (10 000 keep-alive requests per mode); a p99
-of 0.000 means the proxied p99 fell within the direct run's noise. The macOS latency and rss rows
-come from a full `make bench` (bench profile, thin LTO), which passed `make bench-check` at full
-bars. Workloads and the Docker/VM comparisons were skipped on this machine (no fixtures, Docker or
-default Lima instance).
+of 0.000 means the proxied p99 fell within the direct run's noise. Each exec-delta figure is a
+difference of quantiles (through airlock's p95 minus the direct launch's p95), so a noisy direct
+run can put the p95 delta under the p50 delta. Workloads, macOS: `cargo build` +1.9 %, `npm ci`
++26.5 % (the npm figure varies run to run: 13.6–26.5 % across today's runs). The Docker and VM comparisons were skipped (no Docker or default Lima instance).

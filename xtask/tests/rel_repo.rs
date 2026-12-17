@@ -810,6 +810,44 @@ fn bench_002_make_bench() {
     }
 }
 
+// @spec REL-BENCH-005
+#[test]
+fn bench_005_readme_matches_published_result() {
+    let j: serde_json::Value =
+        serde_json::from_str(&read("bench/results/published/macos-arm64.json")).unwrap();
+    for k in ["version", "commit", "model", "chip", "os"] {
+        assert!(
+            j[k].as_str().is_some_and(|v| !v.is_empty()),
+            "published result lacks {k}"
+        );
+    }
+    let n = |v: &serde_json::Value| -> f64 {
+        v.as_f64()
+            .or_else(|| v.as_str().and_then(|s| s.parse().ok()))
+            .unwrap_or_else(|| panic!("not a number: {v}"))
+    };
+    let ms = |v: &serde_json::Value| format!("{:.2}", n(v));
+    let l = &j["latency"];
+    let want = [
+        format!(
+            "| {} / {} ms |",
+            ms(&j["setup"]["warm"]["p50_ms"]),
+            ms(&j["setup"]["warm"]["p95_ms"])
+        ),
+        format!("| {} ms |", ms(&j["exec_delta"]["p50_ms"])),
+        format!(
+            "| {} / {} / {} ms |",
+            ms(&l["tunnel"]["added_p99_ms"]),
+            ms(&l["intercept"]["added_p99_ms"]),
+            ms(&l["intercept_scrub"]["added_p99_ms"])
+        ),
+        format!("| {:.1} MB |", n(&j["idle_rss_mb"])),
+    ];
+    let readme = read("README.md");
+    let want: Vec<&str> = want.iter().map(String::as_str).collect();
+    has_all("README.md", &readme, &want);
+}
+
 // @spec REL-BENCH-004
 #[test]
 fn bench_004_ci_relaxed() {
@@ -1345,7 +1383,15 @@ fn ver_001_semver() {
     let parts: Vec<&str> = v.split('.').collect();
     assert_eq!(parts.len(), 3, "{v}");
     assert!(parts.iter().all(|p| p.parse::<u64>().is_ok()), "{v}");
-    assert_eq!(v, "0.1.0", "first release");
+    let newest = read("CHANGELOG.md")
+        .lines()
+        .find_map(|l| {
+            l.strip_prefix("## [")
+                .and_then(|r| r.split(']').next())
+                .map(str::to_owned)
+        })
+        .expect("a CHANGELOG entry");
+    assert_eq!(v, newest, "workspace version vs newest CHANGELOG entry");
 }
 
 // @spec REL-VER-002

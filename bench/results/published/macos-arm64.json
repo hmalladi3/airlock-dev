@@ -1,0 +1,9 @@
+{"version": "0.1.1", "commit": "v0.1.0-3-g1aae99bc46c2", "model": "Mac16,13", "chip": "Apple M4", "os": "macOS 15.6 (24G84)",
+ "setup": {"warm": {"p50_ms": 1.454, "p95_ms": 1.738}, "cold": {"p50_ms": 156.380}},
+ "exec_delta": {"p50_ms": "5.317", "p95_ms": "6.763"},
+ "whole_session_delta_p50_ms": 12.444,
+ "comparison": {"docker_ms": "skipped", "vm_ms": "skipped"},
+ "latency": {"tunnel": {"added_p50_ms": 0.014, "added_p99_ms": 0.000}, "intercept": {"added_p50_ms": 0.017, "added_p99_ms": 0.019}, "intercept_scrub": {"added_p50_ms": 0.126, "added_p99_ms": 0.144}},
+ "idle_rss_mb": 6.5,
+ "workload": {"cargo_build_overhead_pct": "1.9", "npm_ci_overhead_pct": "26.5"},
+ "fork_storm_ms": "105.7"}
