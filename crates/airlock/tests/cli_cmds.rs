@@ -875,6 +875,37 @@ fn doc_004_stored_secrets_readable() {
     );
 }
 
+// @spec CLI-DOC-006
+#[test]
+fn doc_006_unsupplied_secrets_in_the_verdict() {
+    let b = pbox(Some(PROJECT));
+    trust(&b);
+    let cfg = &b.ctx.locations.config_dir;
+    std::fs::create_dir_all(cfg).unwrap();
+    std::fs::write(
+        cfg.join("config.toml"),
+        "version = 1\n\n[[credentials]]\nname = \"github\"\nplaceholder_env = [\"GITHUB_TOKEN\"]\ndestinations = [\"api.github.com\"]\nsource = \"os-store:airlock/github\"\n",
+    )
+    .unwrap();
+    let store = Store {
+        locked: vec!["github".into()],
+        ..Default::default()
+    };
+    let o = cmds::doctor(&b.ctx, &store);
+    assert_eq!(o.code, 0, "a session can still start");
+    assert!(
+        o.output.trim_end().ends_with(
+            "A session can start here, but airlock can't supply: github. Run airlock secret set <name> for each."
+        ),
+        "{}",
+        o.output
+    );
+    let store = Store::default();
+    store.set("github", b"ghp_x").unwrap();
+    let o = cmds::doctor(&b.ctx, &store).output;
+    assert!(o.trim_end().ends_with("A session can start here."), "{o}");
+}
+
 // @spec CLI-DOC-005
 #[test]
 fn doc_005_home_folder_is_not_a_failure() {

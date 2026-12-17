@@ -12,6 +12,16 @@ use std::time::Duration;
 use crate::secret::{Outcome, SecretEnv, SecretInput};
 
 pub const CLAUDE_QUESTION: &str = "Claude Code isn't signed in for airlock yet. Sign in now?";
+pub const CLAUDE_REREAD_QUESTION: &str = "Claude Code's sign-in for airlock can't be read by this airlock build (reinstalled?). Sign in again now?";
+
+/// The sign-in question for these facts (CLI-SETUP-001).
+pub fn claude_question(f: &Facts) -> &'static str {
+    if f.anthropic_unreadable {
+        CLAUDE_REREAD_QUESTION
+    } else {
+        CLAUDE_QUESTION
+    }
+}
 pub const CA_QUESTION: &str = "Install airlock's certificate so gh and go work through airlock? macOS will ask for your password.";
 pub const NOT_SIGNED_IN: &str =
     "airlock: Claude Code isn't signed in for airlock: run airlock setup once at a terminal\n";
@@ -29,8 +39,11 @@ pub struct Facts {
     pub interactive: bool,
     /// The agent command is Claude Code.
     pub claude_hint: bool,
-    /// An `anthropic`, `anthropic-auth` or `claude-oauth` credential would be active.
+    /// An `anthropic`, `anthropic-auth` or `claude-oauth` credential would be usable: active,
+    /// and readable by this build when it lives in the OS secret store.
     pub has_anthropic: bool,
+    /// One is bound to the OS secret store but this build can't read it (a reinstall).
+    pub anthropic_unreadable: bool,
     pub claude_declined: bool,
     /// The OS secret store can keep a token (no Secret Service on a headless Linux box).
     pub store_ok: bool,
@@ -43,6 +56,8 @@ pub struct Facts {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Plan {
     pub ask_claude: bool,
+    /// The question to ask for it (CLI-SETUP-001).
+    pub claude_question: &'static str,
     pub ask_ca: bool,
     pub notice_claude: bool,
 }
@@ -66,6 +81,7 @@ pub fn plan(f: &Facts) -> Plan {
     let claude_needed = f.claude_hint && !f.has_anthropic && !f.claude_declined && f.store_ok;
     Plan {
         ask_claude: f.interactive && claude_needed,
+        claude_question: claude_question(f),
         ask_ca: f.interactive && f.macos && f.gh_or_go && !f.ca_installed && !f.ca_declined,
         notice_claude: !f.interactive && claude_needed,
     }
@@ -84,7 +100,7 @@ fn record_decline(state_dir: &Path, marker: &str) {
 /// Ask what the plan calls for, before the session starts.
 pub fn first_run(p: &Plan, io: &mut dyn SetupIo, env: &SecretEnv) {
     if p.ask_claude {
-        if io.ask(CLAUDE_QUESTION) {
+        if io.ask(p.claude_question) {
             claude_signin(io, env);
         } else {
             record_decline(&env.state_dir, CLAUDE_DECLINED);
@@ -134,7 +150,7 @@ pub fn setup_command(f: &Facts, io: &mut dyn SetupIo, env: &SecretEnv) -> Outcom
              (no Secret Service), so sign in inside Claude with /login as usual. \
              Claude then keeps its login in ~/.claude/.credentials.json, which the agent can read.\n",
         );
-    } else if io.ask(CLAUDE_QUESTION) {
+    } else if io.ask(claude_question(f)) {
         if claude_signin(io, env) {
             let _ = std::fs::remove_file(env.state_dir.join(CLAUDE_DECLINED));
             o.push_str("Claude Code: signed in\n");
@@ -476,14 +492,36 @@ pub fn gather(
     store: &dyn crate::secret::SecretStore,
 ) -> Facts {
     let platform = sandbox_core::policy::Platform::host();
-    let has_anthropic = crate::init::active_credentials(loc, platform, env)
-        .iter()
-        .any(|c| {
+    let anthropic: Vec<_> = crate::init::active_credentials(loc, platform, env)
+        .into_iter()
+        .filter(|c| {
             matches!(
                 c.name.as_str(),
                 "anthropic" | "anthropic-auth" | "claude-oauth"
             )
-        });
+        })
+        .collect();
+    // @spec CLI-SETUP-001
+    // An OS-store credential counts only if this build can read it (probed only for Claude).
+    let os_item = |source: &str| {
+        source
+            .strip_prefix("os-store:")
+            .and_then(|r| r.strip_prefix(crate::secret::SERVICE))
+            .and_then(|r| r.strip_prefix('/'))
+            .map(str::to_string)
+    };
+    let mut anthropic_unreadable = false;
+    let has_anthropic = anthropic.iter().any(|c| match os_item(&c.source) {
+        Some(item) if claude_hint => match store.probe(&item) {
+            crate::secret::SecretState::Readable => true,
+            crate::secret::SecretState::Unreadable => {
+                anthropic_unreadable = true;
+                false
+            }
+            crate::secret::SecretState::Missing => false,
+        },
+        _ => true,
+    });
     let macos = cfg!(target_os = "macos");
     let claude_declined = claude_declined(&loc.state_dir);
     // Only ask the store when the answer matters.
@@ -501,6 +539,7 @@ pub fn gather(
         interactive,
         claude_hint,
         has_anthropic,
+        anthropic_unreadable,
         claude_declined,
         store_ok,
         macos,

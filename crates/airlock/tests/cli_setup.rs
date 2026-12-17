@@ -11,6 +11,8 @@ const TOKEN: &str = "sk-ant-oat01-AbCdEf0123456789_-AbCdEf0123456789AbCdEf012345
 #[derive(Default)]
 struct Store {
     items: RefCell<Vec<(String, Vec<u8>)>>,
+    /// Stored by another build: present but unreadable.
+    locked: Vec<String>,
 }
 
 impl SecretStore for Store {
@@ -27,7 +29,9 @@ impl SecretStore for Store {
         Ok(())
     }
     fn probe(&self, name: &str) -> SecretState {
-        if self.items.borrow().iter().any(|(n, _)| n == name) {
+        if self.locked.iter().any(|n| n == name) {
+            SecretState::Unreadable
+        } else if self.items.borrow().iter().any(|(n, _)| n == name) {
             SecretState::Readable
         } else {
             SecretState::Missing
@@ -195,6 +199,7 @@ fn facts() -> Facts {
         interactive: true,
         claude_hint: true,
         has_anthropic: false,
+        anthropic_unreadable: false,
         claude_declined: false,
         store_ok: true,
         macos: true,
@@ -211,6 +216,7 @@ fn setup_001_003_004_plan() {
         setup::plan(&facts()),
         Plan {
             ask_claude: true,
+            claude_question: setup::CLAUDE_QUESTION,
             ask_ca: true,
             notice_claude: false
         }
@@ -280,6 +286,7 @@ fn setup_001_003_004_plan() {
         setup::plan(&f),
         Plan {
             ask_claude: false,
+            claude_question: setup::CLAUDE_QUESTION,
             ask_ca: false,
             notice_claude: true
         }
@@ -320,6 +327,7 @@ fn setup_001_003_first_run_asks_and_remembers_a_ca_decline() {
     };
     let p = Plan {
         ask_claude: true,
+        claude_question: setup::CLAUDE_QUESTION,
         ask_ca: false,
         notice_claude: false,
     };
@@ -384,4 +392,48 @@ fn setup_005_command() {
     let o = setup::setup_command(&f, &mut Io::default(), &senv(&b, &store));
     assert_eq!(o.code, 1);
     assert!(o.output.contains("terminal"), "{}", o.output);
+}
+
+// @spec CLI-SETUP-001
+#[test]
+fn setup_001_unreadable_sign_in_is_not_signed_in() {
+    let d = tempfile::tempdir().unwrap();
+    let home = d.path().to_path_buf();
+    let loc = sandbox_core::policy::Locations::resolve(
+        &home,
+        &sandbox_core::policy::EnvSnapshot::from_pairs(std::iter::empty::<(String, String)>()),
+    );
+    std::fs::create_dir_all(&loc.config_dir).unwrap();
+    std::fs::write(
+        loc.config_dir.join("config.toml"),
+        "version = 1\n\n[[credentials]]\nname = \"claude-oauth\"\nplaceholder_env = [\"CLAUDE_CODE_OAUTH_TOKEN\"]\ndestinations = [\"api.anthropic.com\"]\nsource = \"os-store:airlock/claude-oauth\"\n",
+    )
+    .unwrap();
+    let env = sandbox_core::policy::EnvSnapshot::from_pairs(std::iter::empty::<(String, String)>());
+    let facts = |store: &Store| setup::gather(true, true, &loc, &env, &[], true, store);
+
+    // Stored by an earlier build, unreadable now: ask again, saying why.
+    let f = facts(&Store {
+        locked: vec!["claude-oauth".into()],
+        ..Store::default()
+    });
+    assert!(!f.has_anthropic && f.anthropic_unreadable, "{f:?}");
+    let p = setup::plan(&f);
+    assert!(p.ask_claude);
+    assert_eq!(
+        p.claude_question,
+        "Claude Code's sign-in for airlock can't be read by this airlock build (reinstalled?). Sign in again now?"
+    );
+
+    // Readable: signed in, no question.
+    let store = Store::default();
+    store.set("claude-oauth", b"x").unwrap();
+    let f = facts(&store);
+    assert!(f.has_anthropic && !f.anthropic_unreadable);
+    assert!(!setup::plan(&f).ask_claude);
+
+    // Bound but never stored: not signed in, the usual question.
+    let f = facts(&Store::default());
+    assert!(!f.has_anthropic && !f.anthropic_unreadable);
+    assert_eq!(setup::plan(&f).claude_question, setup::CLAUDE_QUESTION);
 }

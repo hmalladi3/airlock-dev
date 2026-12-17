@@ -1063,6 +1063,7 @@ pub fn doctor(ctx: &Ctx, store: &dyn crate::secret::SecretStore) -> Outcome {
         }
     ));
     let mut not_a_project = false;
+    let mut unsupplied: Vec<String> = vec![];
     match project(ctx) {
         Ok((root, state)) => {
             o.push_str(&format!("Project: {}\n", root.display()));
@@ -1099,12 +1100,11 @@ pub fn doctor(ctx: &Ctx, store: &dyn crate::secret::SecretStore) -> Outcome {
                         o.push_str("  none\n");
                     }
                     for c in &creds {
-                        o.push_str(&format!(
-                            "  {} ({}){}\n",
-                            c.name,
-                            c.source.describe(),
-                            secret_note(c, store)
-                        ));
+                        let note = secret_note(c, store);
+                        if !note.is_empty() {
+                            unsupplied.push(c.name.clone());
+                        }
+                        o.push_str(&format!("  {} ({}){note}\n", c.name, c.source.describe(),));
                     }
                 }
                 Err(e) => {
@@ -1122,17 +1122,20 @@ pub fn doctor(ctx: &Ctx, store: &dyn crate::secret::SecretStore) -> Outcome {
             o.push_str(&format!("Project: {e}\n"));
         }
     }
-    // @spec CLI-DOC-005
-    o.push_str(&format!(
-        "\n{}\n",
-        if can_start && not_a_project {
-            "airlock is set up. cd into a project folder to start a session there."
-        } else if can_start {
-            "A session can start here."
-        } else {
-            "A session can't start here; fix the items above."
-        }
-    ));
+    // @spec CLI-DOC-005, CLI-DOC-006
+    let verdict = if can_start && not_a_project {
+        "airlock is set up. cd into a project folder to start a session there.".to_string()
+    } else if can_start && !unsupplied.is_empty() {
+        format!(
+            "A session can start here, but airlock can't supply: {}. Run airlock secret set <name> for each.",
+            unsupplied.join(", ")
+        )
+    } else if can_start {
+        "A session can start here.".to_string()
+    } else {
+        "A session can't start here; fix the items above.".to_string()
+    };
+    o.push_str(&format!("\n{verdict}\n"));
     let can_start = can_start && !not_a_project;
     Outcome {
         code: if can_start { 0 } else { 1 },

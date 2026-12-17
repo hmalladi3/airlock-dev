@@ -43,7 +43,10 @@ pub fn tls() -> Result<(Arc<rustls::ServerConfig>, String), String> {
         .unwrap_or(0);
     ca.distinguished_name.push(
         rcgen::DnType::CommonName,
-        format!("airlock journey VM CA (throwaway) {}-{stamp}", std::process::id()),
+        format!(
+            "airlock journey VM CA (throwaway) {}-{stamp}",
+            std::process::id()
+        ),
     );
     let ca_key = rcgen::KeyPair::generate().map_err(e)?;
     let ca_cert = ca.self_signed(&ca_key).map_err(e)?;

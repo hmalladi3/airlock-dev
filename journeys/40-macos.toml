@@ -50,7 +50,7 @@ setup = [
 steps = [
   { sh = "cd ~/my-project && airlock doctor", has = "github (os-store:airlock/github)\n", lacks = "can't read" },
   { root = "install -m 0755 /usr/local/libexec/airlock-rebuilt /usr/local/bin/airlock" },
-  { sh = "cd ~/my-project && airlock doctor", has = "stored, but this airlock build can't read it: run airlock secret set github" },
+  { sh = "cd ~/my-project && airlock doctor", has = ["stored, but this airlock build can't read it: run airlock secret set github", "A session can start here, but airlock can't supply: github."] },
   { run = "cd ~/my-project && airlock run --non-interactive -- claude -p 'branch fix-typo commit push-branch'", timeout = 90 },
   { expect = "run airlock doctor at a terminal to see why", timeout = 60 },
   { exit = 0, timeout = 90 },
@@ -65,3 +65,31 @@ steps = [
   { exit = 0, timeout = 90 },
 ]
 
+
+[[journey]]
+name = "macOS: a Claude subscriber reinstalls airlock: the next run says the sign-in can't be read and signs in again"
+platforms = ["macos"]
+steps = [
+  { run = "airlock setup" },
+  { expect = "Sign in now? [Y/n]" },
+  { send = "\r" },
+  { expect = "Paste code here if prompted" },
+  { send = "code\r" },
+  { expect = "Stored claude-oauth" },
+  { expect = "Install airlock's certificate" },
+  { send = "n\r" },
+  { exit = 0 },
+  { root = "install -m 0755 /usr/local/libexec/airlock-rebuilt /usr/local/bin/airlock" },
+  { sh = "mkdir -p ~/p && cd ~/p && airlock doctor", has = "airlock can't supply: claude-oauth" },
+  { run = "cd ~/p && airlock run -- claude" },
+  { expect = "Claude Code's sign-in for airlock can't be read by this airlock build (reinstalled?). Sign in again now? [Y/n]" },
+  { send = "\r" },
+  { expect = "Paste code here if prompted" },
+  { send = "code\r" },
+  { expect = "Stored claude-oauth" },
+  { expect = "claude: signed in (the agent holds a placeholder)", timeout = 60 },
+  { expect = "claude> " },
+  { send = "exit\r" },
+  { exit = 0 },
+  { sh = "cd ~/p && airlock doctor", lacks = "can't supply" },
+]

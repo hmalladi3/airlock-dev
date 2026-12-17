@@ -131,6 +131,12 @@ Goal: `cd project && airlock run -- claude` works on the first try, and every ru
   3. The token is stored exactly as `airlock secret set claude-oauth` stores it (CLI-SEC-001 to 004, 009), and the run continues with it.
 
   No continues the run unchanged (on macOS, Claude then reports it isn't logged in), records `setup-declined-claude` in the state dir, and the question isn't asked again; `airlock setup` still offers it.
+
+  "Would be active" means usable. A credential stored in the OS secret store counts only if this build can read it, by the same dialog-free probe `doctor` uses (CLI-DOC-004). On macOS a Keychain item is readable only by the binary that stored it, or by a later build with the same Developer ID signature. A source build (`cargo install`, Nix) after an update can't read what its predecessor stored. Without this check the run would start Claude with a credential airlock can't supply. Instead the question names the cause:
+
+  ```
+  Claude Code's sign-in for airlock can't be read by this airlock build (reinstalled?). Sign in again now? [Y/n]
+  ```
 - **Certificate trust (macOS).** `gh` and `go` trust only the Keychain, so without airlock's CA installed they fail with a certificate error on every intercepted host. When an interactive `run` starts on macOS with `gh` or `go` on `PATH`, the CA not installed, and no earlier decline, airlock asks:
 
   ```
