@@ -900,27 +900,49 @@ fn repo_003_cla() {
 fn repo_004_readme_order() {
     let r = read("README.md");
     let order = [
-        "## Demo",
+        "<div align=\"center\">",
+        "# airlock",
+        "without trusting them",
+        "img.shields.io/badge/license-Apache--2.0",
+        "actions/workflows/ci.yml/badge.svg",
+        "docs/guide.md",
+        "github.com/airlock-sh/airlock/discussions",
+        "</div>",
+        "airlock run -- <any-command>",
+        "Landlock + seccomp",
+        "Seatbelt",
+        "No SDK, no code changes",
+        "LLM guardrail",
+        "**Sealed credentials.**",
+        "**Placeholder secrets.**",
+        "**Gated mutations.**",
+        "**Tamper-evident audit.**",
+        "DEMO SLOT",
+        "demo/record.sh",
         "## Quickstart",
         "brew install airlock-sh/tap/airlock",
         "cd my-project",
         "airlock run -- claude",
+        "claude setup-token",
         "airlock setup",
         "airlock run -- <any-command>",
         "airlock run -- claude",
         "airlock init",
         "--yes",
-        "### Your first unattended run",
-        "claude setup-token",
-        "airlock policy explain",
+        "## Walk away",
+        "--non-interactive",
         "--dangerously-skip-permissions",
+        "403",
+        "airlock sessions",
         "airlock replay",
+        "airlock verify",
+        "docs/guide.md",
+        "## What gets stopped",
         "network.allow",
+        "airlock policy explain",
         "ping",
-        "## Unattended runs and multiple agents",
-        "## Presets",
-        "## Benchmarks",
         "## How it works",
+        "| airlock's pre-spawn setup",
         "## Threat model",
         "## Install",
         "## Extending",
@@ -934,20 +956,13 @@ fn repo_004_readme_order() {
             .unwrap_or_else(|| panic!("README: {w:?} missing or out of order"));
         at += i + w.len();
     }
-    let pitch = r
-        .lines()
-        .find(|l| !l.trim().is_empty() && !l.starts_with('#'))
-        .unwrap();
-    assert!(
-        r.find(pitch).unwrap() < r.find("## Demo").unwrap(),
-        "pitch first"
-    );
-    assert!(
-        pitch.contains("airlock run -- <any-command>"),
-        "the pitch leads with any command: {pitch}"
-    );
+    // Badges state facts only: no certification or service airlock doesn't have.
+    let header = &r[..r.find("</div>").unwrap()];
+    for absent in ["openssf", "bestpractices", "discord", "hiring"] {
+        assert!(!header.to_lowercase().contains(absent), "badge {absent}");
+    }
     // The quickstart's examples: the agent-agnostic claim, each backed by a compat scenario.
-    let quick = &r[r.find("## Quickstart").unwrap()..r.find("## Presets").unwrap()];
+    let quick = &r[r.find("## Quickstart").unwrap()..r.find("## Walk away").unwrap()];
     for ex in [
         "airlock run -- claude",
         "airlock run -- codex",
@@ -955,15 +970,9 @@ fn repo_004_readme_order() {
         "airlock run -- openclaw",
         "airlock run -- python",
         "airlock run -- npx",
-        "mcpServers",
     ] {
         assert!(quick.contains(ex), "quickstart example {ex:?}");
     }
-    let presets = &r[r.find("## Presets").unwrap()..r.find("## Benchmarks").unwrap()];
-    assert!(
-        presets.contains("~/.openclaw"),
-        "an example for an agent with no preset"
-    );
     let compat = read("compat/scenarios.toml");
     for s in [
         "OpenClaw starts",
@@ -983,6 +992,28 @@ fn repo_004_readme_order() {
     ] {
         assert!(r.contains(gap), "documented gap {gap}");
     }
+    // The rest lives in the guide: presets (with an agent that has none) and MCP servers.
+    let g = read("docs/guide.md");
+    let presets = &g[g.find("## Presets").unwrap()..g.find("## MCP servers").unwrap()];
+    assert!(
+        presets.contains("~/.openclaw"),
+        "an example for an agent with no preset"
+    );
+    assert!(g.contains("mcpServers"), "MCP client config");
+    // Every link between the README and the guide lands on a heading.
+    assert!(r.contains("docs/guide.md#mcp-servers"));
+    for (text, target, prefix) in [(&r, &g, "docs/guide.md#"), (&g, &r, "../README.md#")] {
+        for part in text.split(prefix).skip(1) {
+            let anchor = &part[..part.find(')').unwrap()];
+            assert!(
+                target.lines().any(|l| {
+                    let h = l.trim_start_matches('#');
+                    h.len() < l.len() && h.trim().to_lowercase().replace(' ', "-") == anchor
+                }),
+                "no heading for {prefix}{anchor}"
+            );
+        }
+    }
 }
 
 fn section<'a>(r: &'a str, head: &str) -> &'a str {
@@ -996,9 +1027,9 @@ fn section<'a>(r: &'a str, head: &str) -> &'a str {
 // @spec REL-REPO-006
 #[test]
 fn repo_006_unattended_section() {
-    let r = read("README.md");
+    let r = read("docs/guide.md");
     has_all(
-        "README unattended section",
+        "guide unattended section",
         section(&r, "## Unattended runs and multiple agents"),
         &[
             "--non-interactive",
@@ -1020,10 +1051,10 @@ fn repo_006_unattended_section() {
 // @spec REL-REPO-009
 #[test]
 fn repo_009_recipes() {
-    let r = read("README.md");
-    let s = section(&r, "## Unattended runs and multiple agents");
+    let r = read("docs/guide.md");
+    let s = section(&r, "## Recipes");
     has_all(
-        "README recipes",
+        "guide recipes",
         s,
         &[
             "git worktree add",
