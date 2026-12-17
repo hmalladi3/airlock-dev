@@ -35,9 +35,15 @@ pub fn tls() -> Result<(Arc<rustls::ServerConfig>, String), String> {
     let e = |x: rcgen::Error| x.to_string();
     let mut ca = rcgen::CertificateParams::new(vec![]).map_err(e)?;
     ca.is_ca = rcgen::IsCa::Ca(rcgen::BasicConstraints::Unconstrained);
+    // A name of its own: TLS libraries that pick the issuer by name (GnuTLS) must not find an
+    // earlier throwaway CA, with another key, in the VM's trust store.
+    let stamp = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
     ca.distinguished_name.push(
         rcgen::DnType::CommonName,
-        "airlock journey VM CA (throwaway)",
+        format!("airlock journey VM CA (throwaway) {}-{stamp}", std::process::id()),
     );
     let ca_key = rcgen::KeyPair::generate().map_err(e)?;
     let ca_cert = ca.self_signed(&ca_key).map_err(e)?;

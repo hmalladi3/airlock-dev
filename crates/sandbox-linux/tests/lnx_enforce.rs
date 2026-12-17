@@ -944,7 +944,11 @@ mod lnx {
             &s.spec(),
             "socket 2 1 0; bind 127.0.0.1:0; listen; name; socket 2 1 0; bind 0.0.0.0:0; name; socket 2 1 0; listen; name; sleep 200",
         );
-        std::thread::sleep(Duration::from_millis(100));
+        // The agent reports each step as it goes; wait until the listen has happened.
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while read_results(&r.out).len() < 6 && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(20));
+        }
         let bound = r.sb.supervisor().unwrap().session_bound_ports();
         wait(r.pid);
         let res = read_results(&r.out);
@@ -1174,7 +1178,10 @@ mod lnx {
             &s.spec(),
             "ignore 15; spawn_sleep 30000; spawn_sleep 30000; daemon_sleep 30000; sleep 30000",
         );
-        std::thread::sleep(Duration::from_millis(300));
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while read_results(&r.out).len() < 4 && Instant::now() < deadline {
+            std::thread::sleep(Duration::from_millis(20));
+        }
         let res = read_results(&r.out);
         let kids: Vec<Pid> = res
             .iter()

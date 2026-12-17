@@ -9,6 +9,18 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
+/// Wait until `f` holds, 10 s at most (loaded CI runners are slow).
+fn until(what: &str, f: impl Fn() -> bool) {
+    let t0 = Instant::now();
+    while !f() {
+        assert!(
+            t0.elapsed() < Duration::from_secs(10),
+            "never happened: {what}"
+        );
+        std::thread::sleep(Duration::from_millis(5));
+    }
+}
+
 use base64::Engine;
 use egress::auth::{PeerPorts, ProxyToken};
 use egress::ca::Ca;
@@ -856,7 +868,15 @@ fn req_009_recorded() {
     let mut c = e.client();
     write!(c, "GET http://plain.example.com/ HTTP/1.1\r\nHost: plain.example.com\r\nProxy-Authorization: {}\r\n\r\n", auth(TOKEN)).unwrap();
     read_response(&mut c);
-    std::thread::sleep(Duration::from_millis(100));
+    until("both requests recorded", || {
+        let modes: Vec<_> = e
+            .hooks
+            .net_requests()
+            .iter()
+            .filter_map(|d| d.get("mode").cloned())
+            .collect();
+        modes.contains(&"tunnel".into()) && modes.contains(&"forward".into())
+    });
     let n = e.hooks.net_requests();
     let modes: Vec<String> = n
         .iter()
@@ -1292,8 +1312,9 @@ fn tls_007_client_untrusted() {
             .is_err()
             || t.read(&mut [0u8; 1]).is_err()
     );
-    std::thread::sleep(Duration::from_millis(200));
-    assert!(e.hooks.has_reason("client_tls_untrusted"));
+    until("client_tls_untrusted recorded", || {
+        e.hooks.has_reason("client_tls_untrusted")
+    });
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -1323,8 +1344,9 @@ fn fail_003_close_all() {
     let (_, mut c1) = e.connect("tunnel.example.com:443");
     let mut c2 = e.client();
     e.proxy.stop_accepting();
-    std::thread::sleep(Duration::from_millis(50));
-    assert!(e.proxy.open_connections() >= 1);
+    until("the connections are open", || {
+        e.proxy.open_connections() >= 1
+    });
     e.proxy.close_all();
     assert!(closed(&mut c1) && closed(&mut c2));
     assert_eq!(e.proxy.open_connections(), 0);

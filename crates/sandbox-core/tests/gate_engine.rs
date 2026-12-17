@@ -197,7 +197,7 @@ impl T {
         let t0 = Instant::now();
         while self.opens() < n {
             assert!(
-                t0.elapsed() < Duration::from_secs(5),
+                t0.elapsed() < Duration::from_secs(10),
                 "prompt {n} never opened; log: {:?}",
                 self.events()
             );
@@ -230,11 +230,23 @@ impl T {
             .collect()
     }
     /// Wait until the UI has written `needle`: drawing is asynchronous to the verdict.
+    /// Wait until `f` holds (10 s at most: loaded CI runners are slow).
+    fn until(&self, what: &str, f: impl Fn(&Self) -> bool) {
+        let t0 = Instant::now();
+        while !f(self) {
+            assert!(
+                t0.elapsed() < Duration::from_secs(10),
+                "never happened: {what}; log: {:?}",
+                self.events()
+            );
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    }
     fn wait_text(&self, needle: &str) {
         let t0 = Instant::now();
         while !self.text().contains(needle) {
             assert!(
-                t0.elapsed() < Duration::from_secs(5),
+                t0.elapsed() < Duration::from_secs(10),
                 "never drawn: {needle:?}; screen: {}",
                 self.text()
             );
@@ -390,13 +402,7 @@ fn ch_002_004_always_allow_needs_enter_and_persists() {
     let h = x.net("p.example.com");
     x.shown(1);
     x.press(b"a");
-    std::thread::sleep(Duration::from_millis(50));
-    assert!(
-        x.text()
-            .contains("press Enter to always allow p.example.com"),
-        "{}",
-        x.text()
-    );
+    x.wait_text("press Enter to always allow p.example.com");
     x.press(b"x");
     std::thread::sleep(Duration::from_millis(50));
     x.press(b"o");
@@ -670,7 +676,7 @@ fn ui_001_007_open_and_close_order() {
     x.shown(1);
     x.press(b"o");
     h.join().unwrap();
-    std::thread::sleep(Duration::from_millis(100));
+    x.until("overlay closed", |x| x.events().contains(&Ev::Close));
     let ev = x.events();
     assert_eq!(ev[0], Ev::Open, "overlay first: {ev:?}");
     let Ev::Write(first) = &ev[1] else {
@@ -813,7 +819,8 @@ fn q_003_cancelled_waiters() {
     x.shown(1);
     let c = Cancel::default();
     let b = x.net_c("b.example.com", c.clone());
-    std::thread::sleep(Duration::from_millis(50));
+    // Cancelled whether or not b has reached the queue yet, and however late its waiter polls:
+    // the worker must not show it either way.
     c.0.store(true, Ordering::SeqCst);
     shown.0.store(true, Ordering::SeqCst);
     std::thread::sleep(Duration::from_millis(100));
@@ -852,7 +859,7 @@ fn q_004_005_degraded_and_shutdown_resolve_everything() {
         }
         assert_eq!(deny_reason(&a.join().unwrap()), reason);
         assert_eq!(deny_reason(&b.join().unwrap()), reason);
-        std::thread::sleep(Duration::from_millis(50));
+        x.until("overlay closed", |x| x.events().contains(&Ev::Close));
         assert_eq!(
             x.events().iter().filter(|e| **e == Ev::Close).count(),
             1,
@@ -923,12 +930,11 @@ fn q_008_009_flood_guard_and_override() {
     // Override with k (after the guard).
     std::thread::sleep(GUARD + Duration::from_millis(60));
     x.press(b"k");
-    std::thread::sleep(Duration::from_millis(100));
-    assert!(
+    x.until("flood override recorded", |x| {
         x.decisions()
             .iter()
             .any(|d| d["outcome"] == "flood_override")
-    );
+    });
     let opens = x.opens();
     let h = x.net("f13.example.com");
     x.shown(opens + 1);
@@ -970,7 +976,7 @@ fn q_010_queue_cap() {
     let queued: Vec<_> = (1..=QUEUE_CAP)
         .map(|i| x.net(&format!("q{i}.example.com")))
         .collect();
-    std::thread::sleep(Duration::from_millis(200));
+    x.until("queue full", |x| x.gate.queued() == QUEUE_CAP);
     assert_eq!(
         deny_reason(&x.net("over.example.com").join().unwrap()),
         "prompt_queue_full"

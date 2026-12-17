@@ -253,7 +253,7 @@ fn slow_required_sink_is_failed_by_watchdog() {
         json!({"host": "a.example"}),
     ))
     .unwrap();
-    let deadline = Instant::now() + Duration::from_secs(2);
+    let deadline = Instant::now() + Duration::from_secs(10);
     while !h.is_degraded() && Instant::now() < deadline {
         thread::sleep(Duration::from_millis(10));
     }
@@ -441,13 +441,14 @@ fn required_sink_failure_degrades_irreversibly() {
     );
     let (w, h) = AuditWriter::start(config(&dir), vec![bad], header()).unwrap();
     let other = h.clone();
-    h.send(event(
+    // The sink fails from its first write, the header, so this send may already report
+    // Degraded: either way the session must end up degraded.
+    let _ = h.send(event(
         1,
         EventType::DnsResolve,
         json!({"host": "a.example"}),
-    ))
-    .unwrap();
-    let deadline = Instant::now() + Duration::from_secs(2);
+    ));
+    let deadline = Instant::now() + Duration::from_secs(10);
     while !h.is_degraded() && Instant::now() < deadline {
         thread::sleep(Duration::from_millis(5));
     }
@@ -893,7 +894,10 @@ fn failure_on_a_later_write_degrades_and_counts_exactly_the_lost_records() {
         json!({"host": "lost.example"}),
     ))
     .ok();
-    thread::sleep(Duration::from_millis(100));
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while !h.is_degraded() && Instant::now() < deadline {
+        thread::sleep(Duration::from_millis(5));
+    }
     assert!(h.is_degraded());
     assert!(
         h.send(event(

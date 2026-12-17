@@ -136,6 +136,8 @@ pub(crate) struct Shared {
     pub(crate) degraded: AtomicBool,
     limiter: Mutex<FailureLimiter>,
     conns: Mutex<HashMap<u64, Entry>>,
+    /// Set by `close_all` (under the `conns` lock): later arrivals are shut, not tracked.
+    closed: AtomicBool,
     next_id: AtomicU64,
 }
 
@@ -275,13 +277,20 @@ impl Shared {
     fn register(self: &Arc<Self>, s: &TcpStream) -> ConnGuard {
         let id = self.next_id.fetch_add(1, Ordering::Relaxed);
         let streams = s.try_clone().map(|c| vec![c]).unwrap_or_default();
-        lock(&self.conns).insert(
-            id,
-            Entry {
-                kind: Kind::Http,
-                streams,
-            },
-        );
+        let mut conns = lock(&self.conns);
+        // Accepted before close_all but registering after it: close it too (EGR-FAIL-003).
+        if self.closed.load(Ordering::SeqCst) {
+            let _ = s.shutdown(Shutdown::Both);
+        } else {
+            conns.insert(
+                id,
+                Entry {
+                    kind: Kind::Http,
+                    streams,
+                },
+            );
+        }
+        drop(conns);
         ConnGuard {
             sh: self.clone(),
             id,
@@ -1083,6 +1092,7 @@ impl Proxy {
             degraded: AtomicBool::new(false),
             limiter: Mutex::new(FailureLimiter::default()),
             conns: Mutex::new(HashMap::new()),
+            closed: AtomicBool::new(false),
             next_id: AtomicU64::new(1),
         });
         let s2 = sh.clone();
@@ -1123,7 +1133,11 @@ impl Proxy {
     // @spec EGR-FAIL-003
     pub fn close_all(&self) {
         self.stop_accepting();
-        let all: Vec<Entry> = lock(&self.sh.conns).drain().map(|(_, e)| e).collect();
+        let all: Vec<Entry> = {
+            let mut conns = lock(&self.sh.conns);
+            self.sh.closed.store(true, Ordering::SeqCst);
+            conns.drain().map(|(_, e)| e).collect()
+        };
         for e in all {
             for s in &e.streams {
                 let _ = s.shutdown(Shutdown::Both);

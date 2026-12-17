@@ -111,7 +111,8 @@ fn eventually(what: &str, f: impl Fn() -> bool) {
     let t0 = Instant::now();
     while !f() {
         assert!(
-            t0.elapsed() < Duration::from_secs(3),
+            // Generous: file-watch events arrive late on loaded CI runners.
+            t0.elapsed() < Duration::from_secs(10),
             "never happened: {what}"
         );
         std::thread::sleep(Duration::from_millis(20));

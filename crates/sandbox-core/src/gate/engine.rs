@@ -131,6 +131,8 @@ struct Entry {
     /// Network-access prompt (offers `a`).
     net: bool,
     waiters: usize,
+    /// Each waiter's cancel flag: when all are set, the prompt is never shown (GATE-Q-003).
+    cancels: Vec<Cancel>,
     shown: bool,
     res: Option<Res>,
 }
@@ -323,7 +325,9 @@ impl Inner {
             .map(|(id, _)| *id);
         let id = match existing {
             Some(id) => {
-                st.entries.get_mut(&id).expect("entry").waiters += 1;
+                let e = st.entries.get_mut(&id).expect("entry");
+                e.waiters += 1;
+                e.cancels.push(cancel.clone());
                 id
             }
             None => {
@@ -347,6 +351,7 @@ impl Inner {
                         view,
                         net,
                         waiters: 1,
+                        cancels: vec![cancel.clone()],
                         shown: false,
                         res: None,
                     },
@@ -433,6 +438,13 @@ impl Inner {
             let Some(e) = st.entries.get_mut(&id) else {
                 continue;
             };
+            // Every waiter's client has gone: drop it unshown; the waiters report `cancelled`
+            // without waiting for their next poll.
+            // @spec GATE-Q-003
+            if e.cancels.iter().all(|c| c.0.load(Ordering::SeqCst)) {
+                self.cv.notify_all();
+                continue;
+            }
             e.shown = true;
             let (view, net, key) = (e.view.clone(), e.net, e.key.clone());
             st.current = Some(id);
@@ -970,6 +982,12 @@ impl Gate {
         let mut st = self.inner.lock();
         st.degraded = true;
         self.inner.resolve_queued(&mut st, "audit_degraded");
+    }
+
+    /// How many prompts are waiting behind the shown one (for tests that fill the queue).
+    #[doc(hidden)]
+    pub fn queued(&self) -> usize {
+        self.inner.lock().queue.len()
     }
 
     /// Shutdown began or the agent exited (GATE-Q-005).
