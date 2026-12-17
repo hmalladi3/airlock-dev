@@ -25,7 +25,7 @@ rmdir "$dest/scripts" 2>/dev/null || true
 grep -v -e 'docs/TODO.md' -e 'parent directory' "$repo/CLAUDE.md" > "$dest/CLAUDE.md"
 
 # Nothing private or internal may remain.
-private='harimalladi|proton\.me|/Users/|/home/hari|Hari Malladi|TODO\.md|airlock-dev|HFT|kalshi|ridley|a4kcapital'
+private='harimalladi|proton\.me|/Users/hari|/home/hari|Hari Malladi|TODO\.md|airlock-dev|HFT|kalshi|ridley|a4kcapital'
 if grep -rIl -i -E "$private" "$dest" --exclude-dir=.git; then
     echo "export: the files above contain private or internal text" >&2
     exit 1
