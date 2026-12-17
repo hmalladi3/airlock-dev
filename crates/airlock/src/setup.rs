@@ -446,16 +446,32 @@ pub fn trust_install(
     user: &str,
     host: &str,
 ) -> Result<String, String> {
+    let ca_file = write_ca(state_dir, cache_dir, user, host)?;
+    egress::trust_cmd::install(&ca_file, &crate::trust::SystemKeychain)
+}
+
+/// Write airlock's CA to `<cache>/trust/airlock-ca.pem`, making the CA and the directories on a
+/// machine that has never run a session (EGR-CMD-001, POL-LOC-007).
+// @spec EGR-CMD-001, POL-LOC-007
+pub fn write_ca(
+    state_dir: &Path,
+    cache_dir: &Path,
+    user: &str,
+    host: &str,
+) -> Result<PathBuf, String> {
+    use std::os::unix::fs::DirBuilderExt;
     let trust_dir = cache_dir.join("trust");
     let ca = egress::ca::Ca::load_or_create(state_dir, user, host)
-        .map_err(|e| format!("airlock: {e}"))?;
+        .map_err(|e| format!("airlock: {}: {e}", state_dir.display()))?;
+    std::fs::DirBuilder::new()
+        .recursive(true)
+        .mode(0o700)
+        .create(&trust_dir)
+        .map_err(|e| format!("airlock: {}: {e}", trust_dir.display()))?;
     let pem = egress::trust::pem_encode(&ca.cert_der());
     egress::trust::write_atomic(&trust_dir, egress::trust::CA_FILE, pem.as_bytes())
-        .map_err(|e| format!("airlock: {e}"))?;
-    egress::trust_cmd::install(
-        &trust_dir.join(egress::trust::CA_FILE),
-        &crate::trust::SystemKeychain,
-    )
+        .map_err(|e| format!("airlock: {}: {e}", trust_dir.display()))?;
+    Ok(trust_dir.join(egress::trust::CA_FILE))
 }
 
 const CA_OK: &str = "setup-ca-ok";

@@ -169,6 +169,20 @@ fn git(dir: &Path, port: u16, ca: &Path, args: &[&str]) -> (bool, String) {
 // @spec REL-JOUR-004
 #[test]
 fn jour_004_stand_in_github_needs_the_token_and_takes_pushes() {
+    // `http.curloptResolve` (pointing github.com at the stand-in) is git 2.37 and later; older
+    // git would reach the real github.com.
+    let v = Command::new("git").arg("--version").output().unwrap();
+    let v = String::from_utf8_lossy(&v.stdout).to_string();
+    let mut nums = v
+        .split_whitespace()
+        .nth(2)
+        .unwrap_or("0")
+        .split('.')
+        .map(|n| n.parse::<u32>().unwrap_or(0));
+    if (nums.next().unwrap_or(0), nums.next().unwrap_or(0)) < (2, 37) {
+        eprintln!("skipped: {} predates http.curloptResolve", v.trim());
+        return;
+    }
     let d = tempfile::tempdir().unwrap();
     let root = d.path().join("gh");
     xtask::ghserver::make_repo(&root.join("git"), "journey", "demo").unwrap();

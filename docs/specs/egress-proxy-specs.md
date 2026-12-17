@@ -144,7 +144,7 @@ Terms used throughout:
 
 ## Trust Commands
 
-- [x] **EGR-CMD-001**: When `airlock trust install` runs on macOS, the system shall add `airlock-ca.pem` to the login keychain as a trusted root for the SSL policy only, in the user trust domain.
+- [x] **EGR-CMD-001**: When `airlock trust install` runs on macOS, the system shall add `airlock-ca.pem` to the login keychain as a trusted root for the SSL policy only, in the user trust domain, first creating airlock's CA and `<cache>/trust/` (mode `0700`) if this machine has never run a session.
 - [x] **EGR-CMD-002**: If `airlock trust install` runs on macOS without a GUI login session, then the system shall print that the command requires a logged-in GUI session and exit non-zero.
 - [x] **EGR-CMD-003**: When `airlock trust uninstall` runs on macOS, the system shall delete the airlock CA certificate and its trust settings from the login keychain.
 - [x] **EGR-CMD-004**: When `airlock trust install` or `uninstall` runs on Linux, the system shall print that no installation is needed and exit 0.

@@ -437,3 +437,30 @@ fn setup_001_unreadable_sign_in_is_not_signed_in() {
     assert!(!f.has_anthropic && !f.anthropic_unreadable);
     assert_eq!(setup::plan(&f).claude_question, setup::CLAUDE_QUESTION);
 }
+
+// @spec EGR-CMD-001
+#[test]
+fn cmd_001_trust_install_on_a_machine_that_never_ran_a_session() {
+    use std::os::unix::fs::PermissionsExt;
+    let d = tempfile::tempdir().unwrap();
+    // Neither airlock's state nor its cache exists yet, as right after installing.
+    let state = d.path().join("home/.local/state/airlock");
+    let cache = d.path().join("home/.cache/airlock");
+    let ca = setup::write_ca(&state, &cache, "dev", "host").unwrap();
+    assert_eq!(ca, cache.join("trust/airlock-ca.pem"));
+    assert!(
+        std::fs::read_to_string(&ca)
+            .unwrap()
+            .starts_with("-----BEGIN CERTIFICATE-----")
+    );
+    let mode = std::fs::metadata(cache.join("trust"))
+        .unwrap()
+        .permissions()
+        .mode()
+        & 0o777;
+    assert_eq!(mode, 0o700);
+    // Again: the same CA, not a new one.
+    let first = std::fs::read(&ca).unwrap();
+    setup::write_ca(&state, &cache, "dev", "host").unwrap();
+    assert_eq!(std::fs::read(&ca).unwrap(), first);
+}

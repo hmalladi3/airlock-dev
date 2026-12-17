@@ -15,6 +15,7 @@ steps = [
   { expect = "claude: task gh-read exited", timeout = 60 },
   { exit = 0, timeout = 60 },
   { lacks = "panicked" },
+  { lacks = "No such file or directory" },
   { sh = "cd ~/p && airlock doctor", has = "airlock CA in the login Keychain:" },
 ]
 
@@ -92,4 +93,16 @@ steps = [
   { send = "exit\r" },
   { exit = 0 },
   { sh = "cd ~/p && airlock doctor", lacks = "can't supply" },
+]
+
+[[journey]]
+name = "macOS: airlock trust install right after installing, before any session"
+# Headless, macOS refuses the trust change itself (no password dialog); what must work here is
+# everything before it: the CA made and written on a machine that never ran a session.
+platforms = ["macos"]
+steps = [
+  { run = "airlock trust install" },
+  { expect = "airlock" },
+  { lacks = "No such file or directory" },
+  { sh = "test -s ~/.cache/airlock/trust/airlock-ca.pem && stat -f %Lp ~/.cache/airlock/trust", has = "700" },
 ]
