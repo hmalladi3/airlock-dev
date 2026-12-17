@@ -22,7 +22,7 @@ rm -f "$dest/docs/TODO.md" "$dest/docs/llds/.gitkeep" "$dest/docs/specs/.gitkeep
 rmdir "$dest/scripts" 2>/dev/null || true
 
 # CLAUDE.md: drop the internal backlog instructions and the line about the parent directory.
-grep -v -e 'docs/TODO.md' -e 'parent directory' "$repo/CLAUDE.md" > "$dest/CLAUDE.md"
+grep -v -e 'docs/TODO.md' -e 'parent directory' "$repo/CLAUDE.md" | cat -s > "$dest/CLAUDE.md"
 
 # Nothing private or internal may remain.
 private='harimalladi|proton\.me|/Users/hari|/home/hari|Hari Malladi|TODO\.md|airlock-dev|HFT|kalshi|ridley|a4kcapital'
