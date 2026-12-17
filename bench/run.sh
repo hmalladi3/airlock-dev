@@ -1,5 +1,7 @@
 #!/bin/sh
-# make bench (REL-BENCH-002): prints a Markdown table and writes bench/results/<host>-<date>.json.
+# make bench (REL-BENCH-002): prints a Markdown table and writes bench/results/<os>-<arch>-<UTC>.json,
+# recording the airlock version and commit, hardware model, chip and OS, never the host name:
+# results are meant to be committed (REL-BENCH-005).
 # Needs hyperfine and python3. Comparisons (Docker, Lima, Firecracker) and workloads run when
 # available and are reported as skipped otherwise. Every run uses its own XDG dirs inside a
 # private temp dir, so the developer's airlock state is never touched.
@@ -15,8 +17,20 @@ main() {
     mkdir -p "$work/proj" "$root/bench/results"
     export XDG_CONFIG_HOME="$work/warm/config" XDG_STATE_HOME="$work/warm/state" XDG_CACHE_HOME="$work/warm/cache"
     cd "$work/proj"
-    host=$(uname -n | cut -d. -f1)
-    out="$root/bench/results/$host-$(date +%Y%m%d-%H%M%S).json"
+    os=$(uname -s | tr '[:upper:]' '[:lower:]')
+    out="$root/bench/results/$os-$(uname -m)-$(date -u +%Y%m%dT%H%M%SZ).json"
+    version=$("$airlock" version | sed -n '1s/^airlock \([^ ]*\).*/\1/p')
+    commit=$(git -C "$root" describe --always --dirty --abbrev=12 2>/dev/null || echo unknown)
+    if [ "$os" = darwin ]; then
+        model=$(sysctl -n hw.model)
+        chip=$(sysctl -n machdep.cpu.brand_string)
+        os_name="macOS $(sw_vers -productVersion) ($(sw_vers -buildVersion))"
+    else
+        model=$(cat /sys/devices/virtual/dmi/id/product_name 2>/dev/null || echo unknown)
+        chip=$(sed -n 's/^model name[[:space:]]*: //p' /proc/cpuinfo | head -n 1)
+        [ -n "$chip" ] || chip=$(uname -m)
+        os_name="Linux $(uname -r)"
+    fi
 
     # Pre-spawn setup (CLI-PERF-002), from `setup_ns` in each session's `session.end`: 5 warm-up
     # sessions, then 100 measured, warm.
@@ -85,7 +99,7 @@ main() {
     fi
 
     cat >"$out" <<JSON
-{"host": "$host", "os": "$(uname -sr)",
+{"version": "$version", "commit": "$commit", "model": "$model", "chip": "$chip", "os": "$os_name",
  "setup": {"warm": {"p50_ms": $warm_p50, "p95_ms": $warm_p95}, "cold": {"p50_ms": $cold_p50}},
  "exec_delta": {"p50_ms": "$exec_p50", "p95_ms": "$exec_p95"},
  "whole_session_delta_p50_ms": $whole_p50,

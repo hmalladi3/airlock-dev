@@ -145,6 +145,16 @@ pub fn gh_config(home: &Path, env: &EnvSnapshot, tmp: &Path) -> (String, String)
 /// `UV_TOOL_BIN_DIR` assignments for the agent, overriding inherited values. The developer's
 /// tool environments run outside the sandbox later, so they stay unwritable. Best effort.
 // @spec CLI-BASE-003
+/// Every per-session tool dir in `{tmp}` with its assignment for the agent: `gh`'s config dir,
+/// then uv's tool dirs. Owned arguments so the session can run it on a worker thread beside the
+/// proxy and guard start (pre-spawn setup, CLI-PERF-002).
+// @spec CLI-BASE-002, CLI-BASE-003
+pub fn tool_dirs(home: PathBuf, env: EnvSnapshot, tmp: PathBuf) -> Vec<(String, String)> {
+    let mut v = vec![gh_config(&home, &env, &tmp)];
+    v.extend(uv_tool_dirs(&tmp));
+    v
+}
+
 pub fn uv_tool_dirs(tmp: &Path) -> Vec<(String, String)> {
     use std::os::unix::fs::DirBuilderExt;
     let uv = tmp.join("uv");

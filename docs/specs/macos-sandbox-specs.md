@@ -15,6 +15,7 @@ Terms used throughout:
 - [x] **MAC-SLOT-001**: At session start on macOS, the system shall claim the lowest-numbered of 16 slots whose lock file `<state dir>/slots/<k>.lock` it can lock exclusively and whose persisted proxy port it can bind. It shall hold the lock for the session's lifetime.
 - [x] **MAC-SLOT-002**: When a slot is used for the first time, the system shall choose its proxy port at random from 49152–65535 and persist it in `<state dir>/slots/ports.toml`.
 - [x] **MAC-SLOT-003**: At session start, the system shall empty the slot's temp dir `<state dir>/slots/<k>/tmp` without following symlinks, and set `TMPDIR` in the agent's environment to it.
+- [x] **MAC-SLOT-006**: When a session that claimed a slot ends, the system shall empty the slot's temp dir without following symlinks before releasing the slot, so the next session's start-time emptying (MAC-SLOT-003) normally finds it empty.
 - [x] **MAC-SLOT-004**: If no slot can be claimed, then the system shall use an ephemeral proxy port, a per-session temp dir and an uncached profile compile, and shall record a `sandbox.applied` warning.
 - [x] **MAC-SLOT-005**: The profile shall contain no value that varies between sessions that use the same slot and the same resolved policy.
 - [x] **MAC-CACHE-001**: The system shall look up compiled profile bytecode at `<state dir>/sbcache/<profile_sha256>-<slot>-<os_build>.sb.bin`, where `profile_sha256` is the SHA-256 of the generated profile text, and verify the bytecode against its stored SHA-256 before use.

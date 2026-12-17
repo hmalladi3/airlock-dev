@@ -266,6 +266,27 @@ fn pre_008_claude_env_in_session() -> Result<(), Failed> {
     )
 }
 
+// A session leaves its slot's temp dir empty (gh's and uv's dirs included), so the next
+// session's start has nothing to remove (macOS; on Linux the dir itself is removed).
+// @spec MAC-SLOT-006
+fn slot_006_tmp_empty_after_session() -> Result<(), Failed> {
+    let w = world();
+    let r = session(&w, &[], &["--non-interactive"], "exit 0");
+    check(r.code == 0, r.stderr.clone())?;
+    if !cfg!(target_os = "macos") {
+        return Ok(());
+    }
+    let tmp = w.home.join(".local/state/airlock/slots/0/tmp");
+    let left: Vec<_> = std::fs::read_dir(&tmp)
+        .map_err(|e| Failed::from(format!("{}: {e}", tmp.display())))?
+        .map(|e| e.unwrap().file_name())
+        .collect();
+    check(
+        left.is_empty(),
+        format!("left in {}: {left:?}", tmp.display()),
+    )
+}
+
 // @spec CLI-RUN-006
 fn run_006_start_and_end() -> Result<(), Failed> {
     let w = world();
@@ -557,6 +578,10 @@ fn main() {
             nest_001_session_var_and_exit,
         ),
         t("run_006_start_and_end", run_006_start_and_end),
+        t(
+            "slot_006_tmp_empty_after_session",
+            slot_006_tmp_empty_after_session,
+        ),
         t(
             "base_002_gh_config_dir_in_session",
             base_002_gh_config_dir_in_session,

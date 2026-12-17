@@ -1205,6 +1205,29 @@ fn base_002_gh_config_dir() {
     }
 }
 
+// The session makes both on a worker thread (pre-spawn setup, CLI-PERF-002): one call, gh's
+// assignment first, then uv's, each directory made.
+// @spec CLI-BASE-002, CLI-BASE-003
+#[test]
+fn base_002_003_tool_dirs_together() {
+    let d = tempfile::tempdir().unwrap();
+    let home = d.path().join("home");
+    std::fs::create_dir_all(home.join(".config/gh")).unwrap();
+    std::fs::write(home.join(".config/gh/config.yml"), b"editor: vim\n").unwrap();
+    let tmp = d.path().join("tmp");
+    std::fs::create_dir_all(&tmp).unwrap();
+    let env = seed::tool_dirs(home, env(&[]), tmp.clone());
+    let keys: Vec<&str> = env.iter().map(|(k, _)| k.as_str()).collect();
+    assert_eq!(keys, ["GH_CONFIG_DIR", "UV_TOOL_DIR", "UV_TOOL_BIN_DIR"]);
+    assert_eq!(
+        std::fs::read(tmp.join("gh/config.yml")).unwrap(),
+        b"editor: vim\n"
+    );
+    for sub in ["gh", "uv/tools", "uv/bin"] {
+        assert!(tmp.join(sub).is_dir(), "{sub}");
+    }
+}
+
 // @spec CLI-BASE-003
 #[test]
 fn base_003_uv_tool_dirs() {

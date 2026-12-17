@@ -235,6 +235,23 @@ mod mac {
         assert_ne!(c2.proxy_port(), port);
     }
 
+    // @spec MAC-SLOT-006
+    pub fn slot_006_temp_dir_emptied_at_session_end() {
+        let state = tempfile::tempdir().unwrap();
+        let dir = canon(state.path());
+        let outside = tempfile::tempdir().unwrap();
+        std::fs::write(outside.path().join("keep"), b"x").unwrap();
+        let a = slots::claim(&dir, 501, "n", &|_| true).unwrap();
+        let tmp = a.tmp_dir().to_path_buf();
+        std::fs::create_dir_all(tmp.join("gh")).unwrap();
+        std::fs::write(tmp.join("gh/config.yml"), b"x").unwrap();
+        std::os::unix::fs::symlink(outside.path(), tmp.join("link")).unwrap();
+        a.empty_tmp();
+        assert_eq!(std::fs::read_dir(&tmp).unwrap().count(), 0, "emptied");
+        assert!(tmp.is_dir(), "the dir itself stays (MAC-SLOT-005)");
+        assert!(outside.path().join("keep").exists(), "symlink not followed");
+    }
+
     // @spec MAC-SLOT-003
     pub fn slot_003_temp_dir_emptied_without_following_symlinks() {
         let state = tempfile::tempdir().unwrap();
@@ -1170,6 +1187,7 @@ mod mac {
             t!(slot_001_lowest_free_slot_and_lock_held),
             t!(slot_002_port_random_in_range_and_persisted),
             t!(slot_003_temp_dir_emptied_without_following_symlinks),
+            t!(slot_006_temp_dir_emptied_at_session_end),
             t!(slot_004_fallback_when_no_slot),
             t!(cache_001_002_lookup_verify_compile_store),
             t!(cache_002_apply_failure_recompiles),

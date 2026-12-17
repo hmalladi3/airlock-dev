@@ -794,8 +794,20 @@ fn bench_002_make_bench() {
             "bench/results/",
             ".json",
             "| ",
+            "\"version\"",
+            "\"commit\"",
+            "\"model\"",
+            "\"chip\"",
+            "hw.model",
         ],
     );
+    // Results are meant to be committed: no hostname, in the file name or the file.
+    for bad in ["uname -n", "hostname", "\"host\""] {
+        assert!(
+            !b.contains(bad),
+            "bench/run.sh records the host name: {bad}"
+        );
+    }
 }
 
 // @spec REL-BENCH-004

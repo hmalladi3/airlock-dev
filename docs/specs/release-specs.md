@@ -82,7 +82,7 @@ Terms used throughout:
 ## Benchmarks
 
 - [ ] **REL-BENCH-001**: The reference benchmark hardware shall be an Apple Silicon Mac on the latest macOS and an x86_64 Linux host on kernel ≥ 6.8, each recorded with exact model, CPU, memory and OS build in `docs/bench.md`.
-- [x] **REL-BENCH-002**: `make bench` shall measure, and print as a Markdown table and write as JSON to `bench/results/`:
+- [x] **REL-BENCH-002**: `make bench` shall measure, and print as a Markdown table and write as JSON to `bench/results/<os>-<arch>-<UTC time>.json`, together with the airlock version and commit, hardware model, chip and OS, and without the hostname or any home path:
   - pre-spawn setup: p50 and p95 of `setup_ns` from `session.end` (CLI-PERF-002), warm and cold;
   - end-to-end delta to the agent's `exec` (a tiny agent that prints the wall clock as it starts, launched through `airlock run` and directly), and the whole-session delta of `airlock run --non-interactive -- /usr/bin/true` over `/usr/bin/true`, p50 and p95;
   - the same command under Docker, and under a Lima VM (macOS) or Firecracker (Linux) when available;

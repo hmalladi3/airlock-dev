@@ -61,6 +61,13 @@ impl Claim {
             Claim::Fallback { .. } => None,
         }
     }
+    /// Empty the temp dir without following symlinks, keeping the dir (its path is in the cached
+    /// profile). Called when the session ends, while the slot is still held, so the next
+    /// claim's emptying finds nothing to remove. Best effort: the claim empties it again.
+    // @spec MAC-SLOT-006
+    pub fn empty_tmp(&self) {
+        let _ = empty_dir(self.tmp_dir());
+    }
     /// `TMPDIR` for the agent (MAC-SLOT-003).
     pub fn env(&self) -> Vec<(String, String)> {
         vec![("TMPDIR".into(), self.tmp_dir().display().to_string())]

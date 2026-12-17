@@ -1122,6 +1122,14 @@ pub fn run(args: RunArgs, env: SessionEnv) -> i32 {
     }
 
     // ── Threads may start from here. ──
+    // The per-session tool dirs are file-system creations nothing before the agent's environment
+    // needs, so they're made beside the proxy and guard start (CLI-PERF-002, CLI LLD § Budget).
+    let tool_dirs = {
+        let (h, e, t) = (home.clone(), snapshot.clone(), tmp_dir.clone());
+        std::thread::Builder::new()
+            .name("airlock-seed".into())
+            .spawn(move || seed::tool_dirs(h, e, t))
+    };
     if let Err(e) = mkdir_private(&sessions_dir) {
         return abort(
             &start,
@@ -1574,13 +1582,13 @@ pub fn run(args: RunArgs, env: SessionEnv) -> i32 {
             .map(|(k, v)| (EnvSource::Platform, k, v)),
     );
     contributions.push((EnvSource::Cli, crate::nest::VAR.into(), session_id.clone()));
-    let (k, v) = seed::gh_config(&home, &snapshot, &tmp_dir);
-    contributions.push((EnvSource::Cli, k, v));
-    contributions.extend(
-        seed::uv_tool_dirs(&tmp_dir)
-            .into_iter()
-            .map(|(k, v)| (EnvSource::Cli, k, v)),
-    );
+    // Joined before the environment is built; if the thread couldn't start or panicked, the same
+    // work runs here (both are safe to repeat).
+    let tool_dirs = tool_dirs
+        .ok()
+        .and_then(|h| h.join().ok())
+        .unwrap_or_else(|| seed::tool_dirs(home.clone(), snapshot.clone(), tmp_dir.clone()));
+    contributions.extend(tool_dirs.into_iter().map(|(k, v)| (EnvSource::Cli, k, v)));
     if let Some(c) = &claude
         && let Some((k, v)) = &c.set_env
     {
@@ -1880,6 +1888,9 @@ pub fn run(args: RunArgs, env: SessionEnv) -> i32 {
     let _ = sandbox_core::audit::store::prune(&sessions_dir, SystemTime::now(), set.retention);
     #[cfg(target_os = "linux")]
     let _ = std::fs::remove_dir_all(&tmp_dir);
+    // Emptied now, outside pre-spawn setup, so the next session's claim finds it empty.
+    #[cfg(target_os = "macos")]
+    claim.empty_tmp();
 
     // Summary and exit status.
     let seal_status = match seal.as_ref().map(|s| s.status) {
