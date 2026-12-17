@@ -78,6 +78,13 @@ providers' hosts. `airlock init` is optional: it proposes an `airlock.toml` for 
 asks `[y/N]` before writing it (`--yes` for scripts). To sandbox one MCP server from your MCP
 client, see [MCP servers](docs/guide.md#mcp-servers).
 
+To keep keys out of your shell environment, store them once instead (input is hidden):
+
+```sh
+airlock secret set github      # Keychain / Secret Service; used for github.com and api.github.com
+airlock secret set anthropic   # optional: an API key instead of the claude setup-token sign-in
+```
+
 ## Walk away
 
 ```sh

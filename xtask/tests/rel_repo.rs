@@ -929,6 +929,8 @@ fn repo_004_readme_order() {
         "airlock run -- claude",
         "airlock init",
         "--yes",
+        "airlock secret set github",
+        "airlock secret set anthropic",
         "## Walk away",
         "--non-interactive",
         "--dangerously-skip-permissions",
