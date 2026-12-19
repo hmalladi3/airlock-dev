@@ -5,6 +5,28 @@ All notable changes to this project are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project
 adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.1.2] - 2026-12-18
+
+### Added
+
+- The `registries` preset: package downloads from npm, yarn, PyPI, crates.io and the Go proxy,
+  network only. It applies with the agent preset, so installs don't prompt; `airlock init` writes
+  it into `extends`, and deleting it there makes every registry ask again. Publishing stays gated.
+
+### Fixed
+
+- The agent can reach the dev servers it starts (`uvicorn`, `vite`, `npm run dev`) at `localhost`
+  without listing their ports. airlock checks at connect time that the listener belongs to the
+  session, so services already running on your machine stay out of reach. On macOS this works for
+  clients that honor `HTTP_PROXY`; Go's `net/http` still needs `network.loopback_ports`.
+- The session summary lists loopback refusals with the `network.loopback_ports` fix, instead of
+  suggesting `network.allow`.
+
+### Changed
+
+- `airlock init` ends by saying to commit `airlock.toml` (it holds no secrets) and where personal
+  changes go.
+
 ## [0.1.1] - 2026-12-17
 
 ### Fixed
