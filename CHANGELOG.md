@@ -24,7 +24,9 @@ airlock is now **muzzle**. Same tool, new name: the binary is `muzzle`, the proj
    still says `source = "os-store:airlock/<name>"` keeps working, but on macOS it asks for your
    password every session, because airlock's Keychain items only trust the airlock binary.
 5. macOS: run `muzzle trust install` if you use `gh` or `go`, then remove the old certificate with
-   `airlock trust uninstall` before uninstalling airlock (`brew uninstall airlock-sh/tap/airlock`).
+   `airlock trust uninstall` before uninstalling airlock with `brew uninstall airlock` (Homebrew
+   moves the old `airlock-sh/tap` to `muzzle-sh/tap` on its next update, so the old tap name no
+   longer works).
 
 muzzle seals the old `~/.config/airlock`, `~/.local/state/airlock` and `~/.cache/airlock` from
 agents, so the old CA key and audit logs stay out of reach until you delete them.
