@@ -584,7 +584,8 @@ fn list_settings_are_unions() {
 #[test]
 fn unknown_deny_wins() {
     let w = World::new();
-    assert_eq!(merge_ok(&w, &[]).network.unknown, Unknown::Prompt);
+    // The default is deny; a layer opts into prompting (POL-MERGE-010).
+    assert_eq!(merge_ok(&w, &[]).network.unknown, Unknown::Deny);
     assert_eq!(
         merge_ok(&w, &[(User, "[network]\nunknown = \"prompt\"\n")])
             .network
@@ -1307,7 +1308,7 @@ fn policy_hash_covers_every_setting() {
     let h = |extra: &[(LayerKind, &str)]| merge_ok(&w, extra).policy_hash;
     let base_hash = h(&[]);
     for (k, t) in [
-        (User, "[network]\nunknown = \"deny\"\n"),
+        (User, "[network]\nunknown = \"prompt\"\n"),
         (User, "[ipc]\nposix_shm = true\n"),
         (User, "[network]\nloopback_ports = [3000]\n"),
         (User, "[gating]\nprotected_refs = [\"refs/heads/x\"]\n"),

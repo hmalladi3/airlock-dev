@@ -318,7 +318,9 @@ fn net_001_decision_rows() {
         deny_reason(&x.net("a.example.com").join().unwrap()),
         "not_allowlisted"
     );
-    no_prompt(&x);
+    // A notice may be drawn (GATE-NET-003), never a prompt.
+    std::thread::sleep(Duration::from_millis(50));
+    assert!(!x.text().contains("allow once"), "{}", x.text());
     // Row 4.
     let x = t_with(
         vec![],
@@ -1054,6 +1056,7 @@ fn push_012_session_approval_covers_the_repository() {
     let facts = Facts {
         graphql: None,
         push: vec![sandbox_core::gate::PushKind::ForeignRepo],
+        ..Facts::default()
     };
     let run = |r: Request| {
         let g = x.gate.clone();
@@ -1076,4 +1079,65 @@ fn push_012_session_approval_covers_the_repository() {
     x.shown(2);
     x.press(b"d");
     assert_eq!(deny_reason(&h.join().unwrap()), "user_cancelled");
+}
+
+// @spec GATE-NET-003
+#[test]
+fn net_003_unknown_host_denied_at_once_with_a_notice() {
+    let x = t_with(
+        vec![],
+        GateConfig {
+            unknown_deny: true,
+            toast: Duration::from_millis(300),
+            ..cfg()
+        },
+    );
+    let t0 = Instant::now();
+    let v = x.net("httpbin.org").join().unwrap();
+    assert!(
+        t0.elapsed() < Duration::from_millis(250),
+        "no wait for the developer"
+    );
+    let Verdict::Deny { reason, body } = &v else {
+        panic!("{v:?}")
+    };
+    assert_eq!(reason, "not_allowlisted");
+    for want in [
+        "httpbin.org",
+        "network.allow",
+        "network.unknown = \"prompt\"",
+    ] {
+        assert!(body.contains(want), "{want}: {body}");
+    }
+    // One notice for the host, drawn and taken down without input.
+    x.shown(1);
+    let t1 = Instant::now();
+    while !x.events().contains(&Ev::Close) {
+        assert!(t1.elapsed() < Duration::from_secs(3), "{:?}", x.events());
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    assert!(x.text().contains("denied httpbin.org"), "{}", x.text());
+    // The same host again: denied, no second notice. Another host: its own notice.
+    deny_reason(&x.net("httpbin.org").join().unwrap());
+    std::thread::sleep(Duration::from_millis(400));
+    assert_eq!(x.opens(), 1);
+    deny_reason(&x.net("example.org").join().unwrap());
+    x.shown(2);
+
+    // Unattended: no notice at all.
+    let y = t_with(
+        vec![],
+        GateConfig {
+            unknown_deny: true,
+            interactive: false,
+            toast: Duration::from_millis(300),
+            ..cfg()
+        },
+    );
+    assert_eq!(
+        deny_reason(&y.net("httpbin.org").join().unwrap()),
+        "not_allowlisted"
+    );
+    std::thread::sleep(Duration::from_millis(300));
+    assert_eq!(y.opens(), 0);
 }

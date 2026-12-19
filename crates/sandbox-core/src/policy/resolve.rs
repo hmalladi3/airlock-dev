@@ -281,7 +281,9 @@ pub fn merge_layers(
     let mut allow: Vec<Rule<DomainPattern>> = vec![];
     let mut ports: Vec<Rule<u16>> = vec![];
     let mut sockets: Vec<PathRule> = vec![];
-    let mut unknown = Unknown::Prompt;
+    // @spec POL-MERGE-010
+    let mut any_prompt = false;
+    let mut any_deny = false;
     let mut creds = vec![];
     let mut gates = vec![];
     let mut git_hosts: Vec<Rule<DomainPattern>> = vec![];
@@ -335,12 +337,10 @@ pub fn merge_layers(
                 sockets.push(p);
             }
         }
-        if l.network
-            .unknown
-            .as_ref()
-            .is_some_and(|u| u.value == Unknown::Deny)
-        {
-            unknown = Unknown::Deny;
+        match l.network.unknown.as_ref().map(|u| u.value) {
+            Some(Unknown::Deny) => any_deny = true,
+            Some(Unknown::Prompt) => any_prompt = true,
+            None => {}
         }
         for c in &l.credentials {
             merge_named(
@@ -484,7 +484,11 @@ pub fn merge_layers(
             allow,
             loopback_ports: ports,
             unix_sockets: sockets,
-            unknown,
+            unknown: if any_prompt && !any_deny {
+                Unknown::Prompt
+            } else {
+                Unknown::Deny
+            },
         },
         credentials: creds.into_iter().map(|(_, r)| r).collect(),
         gates: gates.into_iter().map(|(_, r)| r).collect(),

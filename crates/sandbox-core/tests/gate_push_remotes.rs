@@ -3,7 +3,9 @@
 use std::fs;
 
 use sandbox_core::gate::guard::project_remotes;
-use sandbox_core::gate::push::{RepoId, is_foreign, repo_from_request, repo_from_url};
+use sandbox_core::gate::push::{
+    RepoId, is_foreign, repo_from_api_path, repo_from_request, repo_from_url,
+};
 
 fn r(host: &str, path: &str) -> Option<RepoId> {
     Some(RepoId {
@@ -171,4 +173,26 @@ fn push_009_remotes_come_from_the_project_config() {
     // No repository: no remotes.
     let e = tempfile::tempdir().unwrap();
     assert!(project_remotes(e.path()).is_empty());
+}
+
+// @spec GATE-GQL-007
+#[test]
+fn gql_007_rest_paths_name_their_repository() {
+    for p in [
+        "/repos/acme/app/issues",
+        "/repos/Acme/App/pulls/3/comments",
+        "/repos/acme/app",
+        "/repos/acme/%61pp/issues",
+    ] {
+        assert_eq!(repo_from_api_path(p), r("github.com", "acme/app"), "{p}");
+    }
+    for p in [
+        "/user/repos",
+        "/repos/acme",
+        "/repos//app/issues",
+        "/gists",
+        "/graphql",
+    ] {
+        assert_eq!(repo_from_api_path(p), None, "{p}");
+    }
 }

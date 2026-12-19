@@ -639,6 +639,75 @@ fn auth_005_unpublished_peer_closed() {
     assert!(e.hooks.has_reason("client_unauthenticated"));
 }
 
+/// Ports published while the test runs.
+#[derive(Default)]
+struct PortSet(Mutex<Vec<u16>>);
+impl PeerPorts for PortSet {
+    fn is_published(&self, p: u16) -> bool {
+        self.0.lock().unwrap().contains(&p)
+    }
+}
+
+/// muzzle's own lookup is an ordinary intercepted request: it passes the peer check once its
+/// port is published, goes through the request hooks (gate and credential substitution), and
+/// its answer comes back; an unpublished lookup gets nothing.
+// @spec GATE-GQL-006
+#[test]
+fn gql_006_muzzles_own_lookup_goes_through_the_proxy() {
+    use egress::selfreq::{SelfRequest, post};
+    let ports = Arc::new(PortSet::default());
+    let e = start(Opts {
+        peer_ports: Some(ports.clone()),
+        ..Opts::default()
+    });
+    let seen = e.https_upstream("203.0.113.1", &["api.example.com"], &[]);
+    let req = SelfRequest {
+        host: "api.example.com",
+        path: "/graphql",
+        headers: vec![("Content-Type".into(), b"application/json".to_vec())],
+        body: br#"{"query":"query{nodes(ids:[\"R_1\"]){__typename}}"}"#.to_vec(),
+    };
+    let ca = e.ca.cert_der();
+    let out = post(
+        e.proxy.addr(),
+        TOKEN,
+        &ca,
+        &req,
+        Duration::from_secs(5),
+        &|p| ports.0.lock().unwrap().push(p),
+    )
+    .unwrap();
+    assert_eq!(out, (200, b"ok".to_vec()));
+    let reqs = e.hooks.requests.lock().unwrap();
+    assert!(
+        reqs.iter().any(|(r, _)| r.host == "api.example.com"
+            && r.target == "/graphql"
+            && r.method == "POST"),
+        "the lookup went through the request hooks"
+    );
+    drop(reqs);
+    assert!(
+        seen.heads
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|h| h.starts_with("POST /graphql "))
+    );
+
+    // Not published: the proxy closes the connection and the lookup fails.
+    assert!(
+        post(
+            e.proxy.addr(),
+            TOKEN,
+            &ca,
+            &req,
+            Duration::from_secs(5),
+            &|_| {}
+        )
+        .is_err()
+    );
+}
+
 // ---------------------------------------------------------------------------------------------
 // Requests
 

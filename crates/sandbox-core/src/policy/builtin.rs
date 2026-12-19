@@ -8,7 +8,7 @@ use std::path::Path;
 use super::parse::parse_layer;
 use super::{
     EnvSnapshot, LayerKind, LoadContext, Locations, Platform, PolicyError, PolicyLayer,
-    PolicyProvider, Provenance, Rule, Source, TrustClass, Unknown,
+    PolicyProvider, Provenance, Rule, Source, TrustClass,
 };
 
 /// Names of every compiled-in preset.
@@ -400,11 +400,8 @@ pub fn base_layer(
     layer.filesystem.write.push(rule("{tmp}".into()));
     layer.filesystem.deny = deny.into_iter().map(&mut rule).collect();
     layer.filesystem.deny_write = deny_write.into_iter().map(&mut rule).collect();
-    let unknown = rule(String::new());
-    layer.network.unknown = Some(Rule {
-        value: Unknown::Prompt,
-        prov: unknown.prov,
-    });
+    // `network.unknown` is left unset: it resolves to "deny" unless a layer asks for "prompt"
+    // (POL-MERGE-010).
 
     let mut creds = String::new();
     for (vars, body) in CATALOG {

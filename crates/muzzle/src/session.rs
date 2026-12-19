@@ -483,7 +483,22 @@ struct Hub {
     project_id: (u64, u64),
     trust_store: TrustStore,
     preset_hint: Option<String>,
+    /// muzzle's own route to GitHub for node lookups, set once the proxy runs (GATE-GQL-006).
+    nodes: std::sync::OnceLock<NodeLookup>,
+    /// Node owners already looked up this session.
+    node_owners: Mutex<std::collections::HashMap<String, crate::ghnodes::Owner>>,
 }
+
+/// How muzzle reaches its own proxy for a node lookup.
+struct NodeLookup {
+    proxy: std::net::SocketAddr,
+    token: String,
+    ca_der: Vec<u8>,
+    published: Option<Arc<PublishedPorts>>,
+}
+
+/// The longest a node lookup may take (GATE-GQL-006).
+const NODE_LOOKUP_TIMEOUT: Duration = Duration::from_secs(3);
 
 impl Hub {
     fn gate(&self) -> Option<Arc<Gate>> {
@@ -530,7 +545,111 @@ impl Hub {
                 _ => push.push(PushKind::ForeignRepo),
             }
         }
-        Facts { graphql, push }
+        // A GitHub REST write names its repository in the path (GATE-GQL-007).
+        // @spec GATE-GQL-007
+        if req.host == "api.github.com"
+            && ["POST", "PATCH", "PUT"]
+                .iter()
+                .any(|m| req.method.eq_ignore_ascii_case(m))
+            && let Some(r) = gate::push::repo_from_api_path(req.path())
+            && gate::push::is_foreign(&r, &self.remotes, &self.push_repos)
+        {
+            push.push(PushKind::ForeignRepo);
+        }
+        // @spec GATE-GQL-004, GATE-GQL-005
+        let routine = graphql == Some(gate::GraphqlOp::Mutation)
+            && req.host == "api.github.com"
+            && req.path() == "/graphql"
+            && gate::graphql::mutation_refs(req)
+                .is_some_and(|m| gate::graphql::is_routine(&m.fields) && self.on_project(&m.ids));
+        Facts {
+            graphql,
+            push,
+            routine,
+        }
+    }
+
+    /// Every ID is the project's repository or something in one, or a user or team; at least
+    /// one is in the project (GATE-GQL-004). Unknown IDs are looked up (GATE-GQL-006).
+    fn on_project(&self, ids: &[String]) -> bool {
+        use crate::ghnodes::Owner;
+        let missing: Vec<String> = {
+            let c = self.node_owners.lock().unwrap_or_else(|e| e.into_inner());
+            ids.iter()
+                .filter(|i| !c.contains_key(*i))
+                .cloned()
+                .collect()
+        };
+        if !missing.is_empty() {
+            let Some(found) = self.look_up(&missing) else {
+                return false;
+            };
+            self.node_owners
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .extend(found);
+        }
+        let c = self.node_owners.lock().unwrap_or_else(|e| e.into_inner());
+        let mut in_project = false;
+        for id in ids {
+            match c.get(id) {
+                Some(Owner::Actor) => {}
+                Some(Owner::Repo(nwo)) => {
+                    match gate::push::repo_from_api_path(&format!("/repos/{nwo}")) {
+                        Some(r) if !gate::push::is_foreign(&r, &self.remotes, &self.push_repos) => {
+                            in_project = true
+                        }
+                        _ => return false,
+                    }
+                }
+                _ => return false,
+            }
+        }
+        in_project
+    }
+
+    /// One read-only `nodes(ids:)` query through muzzle's own proxy, so the session's GitHub
+    /// credential is injected and the request is audited (GATE-GQL-006).
+    // @spec GATE-GQL-006
+    fn look_up(
+        &self,
+        ids: &[String],
+    ) -> Option<std::collections::HashMap<String, crate::ghnodes::Owner>> {
+        let n = self.nodes.get()?;
+        let req = egress::selfreq::SelfRequest {
+            host: "api.github.com",
+            path: "/graphql",
+            headers: vec![
+                ("Content-Type".into(), b"application/json".to_vec()),
+                ("User-Agent".into(), b"muzzle".to_vec()),
+            ],
+            body: crate::ghnodes::body(ids),
+        };
+        let port = Mutex::new(None);
+        let publish = |p: u16| {
+            if let Some(pp) = &n.published {
+                pp.0.lock().unwrap_or_else(|e| e.into_inner()).insert(p);
+            }
+            *port.lock().unwrap_or_else(|e| e.into_inner()) = Some(p);
+        };
+        let out = egress::selfreq::post(
+            n.proxy,
+            &n.token,
+            &n.ca_der,
+            &req,
+            NODE_LOOKUP_TIMEOUT,
+            &publish,
+        );
+        if let (Some(pp), Some(p)) = (
+            &n.published,
+            *port.lock().unwrap_or_else(|e| e.into_inner()),
+        ) {
+            pp.0.lock().unwrap_or_else(|e| e.into_inner()).remove(&p);
+        }
+        match out {
+            Ok((200, body)) => crate::ghnodes::parse(&body, ids),
+            _ => None,
+        }
     }
 }
 
@@ -1259,6 +1378,8 @@ pub fn run(args: RunArgs, env: SessionEnv) -> i32 {
         project_id,
         trust_store,
         preset_hint: preset_hint.clone(),
+        nodes: Default::default(),
+        node_owners: Default::default(),
     });
 
     // CA and trust files, before the sandbox so the trust dir grant exists (EGR-TRUST).
@@ -1556,6 +1677,12 @@ pub fn run(args: RunArgs, env: SessionEnv) -> i32 {
             );
         }
     };
+    let _ = hub.nodes.set(NodeLookup {
+        proxy: proxy.addr(),
+        token: token_value.clone(),
+        ca_der: ca.cert_der(),
+        published: cfg!(target_os = "linux").then(|| published.clone()),
+    });
 
     // Guard snapshot and watches.
     let review_globs: Vec<String> = policy

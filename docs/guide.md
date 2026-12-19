@@ -31,9 +31,9 @@ runs, recipes, presets, MCP servers, and the policy file. Every key of `muzzle.t
 
    The model API, git and the push to `agent/fix-typos` go through without a prompt, with the
    real token added only on the request to GitHub. If the agent tries to read `~/.ssh`, push to
-   `main` or force-push, it gets a denial naming the rule and carries on. `gh pr create` is
-   denied too until you
-   [allow pull requests](muzzle-toml.md#gate).
+   `main` or force-push, it gets a denial naming the rule and carries on. `gh pr create` on the
+   project's own repository goes through; a pull request, issue or comment on any other
+   repository is denied.
 4. **Review afterwards:** `muzzle sessions` lists runs, `muzzle replay last --denied` shows what
    was refused and why, and `muzzle verify last` checks the audit log wasn't altered.
 
@@ -57,13 +57,14 @@ stops:
 - built-in gate rules for high-risk actions: `git push --force`, deleting a branch by push, pushing
   to `main`, `master` or `release/**` (add more with `[gating] protected_refs`), pushing to a repo
   that isn't one of the project's remotes (add more with `[gating] push_repos`), and on GitHub:
-  deletes through the API, GraphQL mutations (most `gh` writes, such as `gh pr create`), creating
-  repos, changing repo settings, Actions secrets, access and gists;
+  deletes through the API, writes to repos that aren't the project's, GraphQL mutations other than
+  routine work on the project's repos (pull requests, comments, issues, labels, reviews: merging
+  and closing still ask), creating repos, changing repo settings, Actions secrets, access and gists;
 - writes to `.git/hooks` and code-running git config keys, which the guard quarantines or reverts
   (see [How it works](../README.md#how-it-works)).
 
 Add `[[gate]]` rules in your user config to gate more, or set a built-in rule's action to `allow`
-for work you want unattended agents to do, such as opening pull requests.
+for work you want unattended agents to do.
 
 **Troubleshooting:** `muzzle doctor` checks your setup, including whether each stored key can
 still be read (a source build that was rebuilt can't read keys stored by the old one: store them

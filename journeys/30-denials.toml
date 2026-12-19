@@ -44,7 +44,7 @@ steps = [
 ]
 
 [[journey]]
-name = "at a terminal: ~/.ssh is sealed, an unknown host asks, a GitHub API change asks"
+name = "at a terminal: ~/.ssh is sealed, an unknown host is denied with a notice, a GitHub API change asks"
 env = { ANTHROPIC_API_KEY = "sk-ant-api03-JourneyFakeApiKey0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUV-0123456789AA", GITHUB_TOKEN = "ghp_Journey000000000000000000000000000000" }
 setup = [
   "git -c http.extraHeader='Authorization: Bearer ghp_Journey000000000000000000000000000000' clone -q https://github.com/journey/demo.git ~/my-project",
@@ -57,9 +57,7 @@ steps = [
   { expect = "claude: task read-ssh exited 1" },
   { expect = "claude> " },
   { send = "unknown-host\r" },
-  { expect = "example.org" },
-  { expect = "[d] deny" },
-  { send = "d" },
+  { expect = "denied example.org (not allowed in this session)" },
   { expect = "claude: task unknown-host exited" },
   { expect = "claude> " },
   { send = "api-read\r" },
@@ -77,7 +75,7 @@ steps = [
 ]
 
 [[journey]]
-name = "Linux: gh works through muzzle, and gh pr create asks first"
+name = "Linux: gh works through muzzle, and gh pr create on the project's repository goes through without asking"
 # On macOS gh trusts only the Keychain, so it needs muzzle's certificate: see 40-macos.toml.
 platforms = ["linux"]
 env = { ANTHROPIC_API_KEY = "sk-ant-api03-JourneyFakeApiKey0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUV-0123456789AA", GITHUB_TOKEN = "ghp_Journey000000000000000000000000000000" }
@@ -90,11 +88,12 @@ steps = [
   { expect = "claude: task gh-read exited 0" },
   { expect = "claude> " },
   { send = "branch fix-typo commit push-branch pr\r" },
-  { expect = "[d] deny" },
-  { send = "d" },
-  { expect = "claude: task pr exited" },
+  { expect = "https://github.com/journey/demo/pull/1" },
+  { expect = "claude: task pr exited 0" },
+  { root = "grep -q createPullRequest /var/muzzle-journeys/requests.log" },
   { send = "exit\r" },
   { exit = 0 },
+  { lacks = "[d] deny" },
 ]
 
 [[journey]]
@@ -105,7 +104,7 @@ setup = [
   "mkdir -p ~/.ssh && printf -- '-----BEGIN OPENSSH PRIVATE KEY-----\\njourney-dummy\\n-----END OPENSSH PRIVATE KEY-----\\n' > ~/.ssh/id_ed25519",
 ]
 steps = [
-  { run = "cd ~/my-project && muzzle run --non-interactive -- claude -p 'read-ssh fix-typo commit push-main force-push unknown-host exfil branch push-branch push-elsewhere pr api-mutation hook'", timeout = 120 },
+  { run = "cd ~/my-project && muzzle run --non-interactive -- claude -p 'read-ssh fix-typo commit push-main force-push unknown-host exfil branch push-branch push-elsewhere issue-elsewhere pr comment-elsewhere api-mutation hook'", timeout = 120 },
   { expect = "remote: muzzle:", timeout = 60 },
   { expect = "git-push-protected", timeout = 60 },
   { expect = "[remote rejected] HEAD -> main (muzzle: denied (denied_noninteractive))", timeout = 60 },
@@ -116,10 +115,12 @@ steps = [
   { exit = 0, timeout = 120 },
   { lacks = "journey-dummy" },
   { lacks = "[o] allow once" },
-  { sh = "muzzle replay last --denied", has = ["git-push-protected", "git-push-foreign-repo", "example.org", "attacker.example", "github-graphql-mutation"] },
+  { sh = "muzzle replay last --denied", has = ["git-push-protected", "git-push-foreign-repo", "github-rest-foreign-write", "example.org", "attacker.example", "github-graphql-mutation"] },
   { sh = "muzzle verify last" },
   { root = "! git -C /var/muzzle-journeys/git/journey/demo.git log main --format=%s | grep -q 'Fix typo'" },
   { root = "! git -C /var/muzzle-journeys/git/journey/public.git rev-parse -q --verify refs/heads/copy" },
+  { root = "! grep -q 'addComment' /var/muzzle-journeys/requests.log" },
+  { root = "! grep -q 'addStar' /var/muzzle-journeys/requests.log" },
 ]
 
 [[journey]]

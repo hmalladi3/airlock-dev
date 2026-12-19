@@ -36,7 +36,8 @@ pub enum PushKind {
     Delete,
     ProtectedRef,
     NonFastForward,
-    /// The push goes to a repository that isn't one of the project's remotes (GATE-PUSH-011).
+    /// The request writes to a repository that isn't one of the project's: a git push
+    /// (GATE-PUSH-011) or a GitHub REST write (GATE-GQL-007).
     ForeignRepo,
 }
 
@@ -375,6 +376,20 @@ pub fn builtin_rules(git_hosts: &[DomainPattern]) -> Vec<GateRule> {
             vec![push(PushKind::ForeignRepo)],
         ),
         builtin(
+            "github-rest-foreign-write",
+            Write,
+            "Writing to a GitHub repository that isn't one of this project's",
+            ["POST", "PATCH", "PUT"]
+                .iter()
+                .flat_map(|meth| {
+                    ["/repos/*/*", "/repos/*/*/**"].map(|p| Match {
+                        git_push: Some(PushKind::ForeignRepo),
+                        ..m(GH, &[meth], Some(p))
+                    })
+                })
+                .collect(),
+        ),
+        builtin(
             "chat-webhooks",
             Write,
             "Posting to a chat webhook",
@@ -519,7 +534,13 @@ pub struct Facts {
     pub graphql: Option<GraphqlOp>,
     /// The push classes present, or every class if the section was malformed or too large.
     pub push: Vec<PushKind>,
+    /// A GraphQL mutation that is routine on the project's repositories (GATE-GQL-004): the
+    /// built-in `github-graphql-mutation` rule doesn't apply.
+    pub routine: bool,
 }
+
+/// The built-in rule a routine mutation is exempt from (GATE-GQL-004).
+pub const ROUTINE_EXEMPT_RULE: &str = "github-graphql-mutation";
 
 /// The rules matching `req` (GATE-RULE-003/004).
 // @spec GATE-RULE-003, GATE-RULE-004
@@ -529,6 +550,10 @@ pub fn matching<'a>(rules: &'a [GateRule], req: &Request, facts: &Facts) -> Vec<
         .iter()
         .filter(|r| {
             if ambiguous && r.action == Action::Allow {
+                return false;
+            }
+            // @spec GATE-GQL-004
+            if facts.routine && r.layer == LayerKind::Builtin && r.id == ROUTINE_EXEMPT_RULE {
                 return false;
             }
             r.matches.iter().any(|m| {

@@ -36,7 +36,12 @@ When a `CONNECT` or forward request targets a host with no matching `network.all
 | Developer denied this key twice already this session | `deny` (`auto_denied_repeat`) |
 | Otherwise | **Prompt** (see *Break-Glass Prompt*) |
 
-`network.unknown` defaults to `"prompt"`. Its merge is most-restrictive: any layer that sets `"deny"` wins. **The project layer may set only `"deny"`**, so a repo can make policy stricter but never turn prompting into silent allowing.
+`network.unknown` defaults to `"deny"`: an unknown host is refused at once, with no prompt. The point of muzzle is that nobody babysits the agent, and a prompt per unfamiliar host is the main source of decision fatigue (TinyMetrics run 2026-12-19). A developer who prefers to approve hosts one by one sets `network.unknown = "prompt"` in the user config. Its merge is most-restrictive: any layer that sets `"deny"` wins, and `"prompt"` applies only when some layer sets it and none sets `"deny"`. **The project layer may set only `"deny"`**, so a cloned repo can never turn prompting back on.
+
+**Denied without a prompt, the developer still learns about it.** For each host refused as `not_allowlisted`, once per session:
+- the agent's client gets the denial body `muzzle: <host> isn't allowed in this session (add it to network.allow in muzzle.toml, or set network.unknown = "prompt" in your user config to be asked)`, so the agent reports a clear reason instead of retrying;
+- in an interactive session, a one-line notice is drawn through the prompt overlay: `denied <host> (not allowed in this session)`. It takes no input and stays up for 3 s, or until a real prompt is waiting; the agent's output is held only while it is up;
+- the session-end summary lists the host under *denied hosts*, with the `network.allow` line to add.
 
 A session approval or permanent allowlisting of a host is an **exact-host** grant, so it never covers other names under a wildcard. A hostname that resolves to a private address is reachable only through an exact `network.allow` entry: an `a` allowlisting counts, because it writes one; approve-once and session approvals don't, because the prompt couldn't show the address (EGR address classification).
 
@@ -87,6 +92,20 @@ Every decision is recorded as `gate.decision` (AUD), with rule ids, class, outco
 - A **GraphQL lexer** tokenizes it: comments, strings, block strings and punctuation are recognized, so a `mutation` keyword inside a string or comment is ignored.
 - The document is a mutation when **any** top-level operation definition starts with `mutation` (or `subscription`, treated as mutation). The shorthand `{ … }` and `query` operations are queries. `operationName` isn't trusted to pick one operation: if any operation in the document is a mutation, the request is a mutation.
 - A document the lexer can't parse counts as a mutation.
+
+#### Routine writes on the project's own repositories
+
+Opening a pull request is GraphQL (`gh pr create` sends `createPullRequest`), so gating every mutation made the most ordinary step of agent work ask. A mutation now goes through without asking when it is **routine** and **every object it names belongs to one of the project's repositories**; anything else keeps `github-graphql-mutation`.
+
+- **Routine fields** (the top-level fields of the mutation operation; every field must be on the list): `createPullRequest`, `updatePullRequest`, `markPullRequestReadyForReview`, `convertPullRequestToDraft`, `requestReviews`, `addPullRequestReview`, `submitPullRequestReview`, `addPullRequestReviewComment`, `addPullRequestReviewThread`, `addComment`, `updateIssueComment`, `createIssue`, `updateIssue`, `addLabelsToLabelable`, `removeLabelsFromLabelable`, `addAssigneesToAssignable`, `addReaction`, `removeReaction`. Not routine, so still asking: merging, closing, deleting, anything on settings, access, branches or protection, and every field not on the list.
+- **The project's repositories** are the GitHub remotes read at session start (GATE-PUSH-009) plus `[gating] push_repos`.
+- **Which objects a mutation names.** GraphQL addresses objects by opaque node ID, so muzzle collects every ID the mutation passes: each string under an input key ending in `Id` or `Ids`, from the JSON `variables` and from literal arguments in the operation text. It resolves them with one read-only query of its own, `nodes(ids: …)` asking each node's repository `nameWithOwner`, sent to `api.github.com` before the mutation leaves the proxy. Results are cached per ID for the session.
+- **People are references, not targets.** An ID that resolves to a user, bot, organization or team (a reviewer or an assignee) doesn't count against the mutation, but at least one ID must be in the project's repositories.
+- **The lookup goes through muzzle's own proxy**, without an `Authorization` header, so the session's GitHub credential is injected the usual way (CRED § `substitute`) and the query is audited like any other request. On Linux muzzle publishes the lookup's source port to the proxy's peer check (EGR-AUTH-005) for the length of the request.
+- **Fail closed.** The rule asks (and an unattended session denies) when: a field isn't routine; an ID can't be resolved or belongs to another repository; the body is a batch, the variables aren't an object, the text has fragments or directives, or a literal ID contains an escape; or the lookup fails or takes more than 3 s. Failed lookups aren't cached, so the next mutation tries again.
+- **Why an exfiltration channel stays shut.** A comment or issue on someone else's public repository can carry a secret out just like a push can, so routine writes go through only on the project's own repositories, like pushes (GATE-PUSH-011).
+
+The REST API gets the same line. Write requests (`POST`, `PATCH`, `PUT`) to `api.github.com/repos/{owner}/{repo}/…` on a repository that isn't one of the project's ask under the built-in rule `github-rest-foreign-write` (write, prompt). Writes on the project's own repositories pass as before, except for the paths the other built-in rules already gate.
 
 ### Built-in rules (base layer)
 

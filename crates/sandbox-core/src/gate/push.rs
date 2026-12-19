@@ -653,3 +653,18 @@ pub fn is_foreign(target: &RepoId, remotes: &[RepoId], push_repos: &[String]) ->
         super::glob_match(&path, &target.path)
     })
 }
+
+/// The repository a GitHub REST path (`/repos/{owner}/{repo}[/…]`) names (GATE-GQL-007).
+// @spec GATE-GQL-007
+pub fn repo_from_api_path(raw_path: &str) -> Option<RepoId> {
+    let (path, _) = super::normalize_path(raw_path.split('?').next().unwrap_or(""));
+    let mut it = path.trim_start_matches('/').split('/');
+    if it.next()? != "repos" {
+        return None;
+    }
+    let (owner, name) = (it.next()?, it.next()?);
+    if owner.is_empty() || name.is_empty() {
+        return None;
+    }
+    repo("github.com", None, &format!("{owner}/{name}"))
+}

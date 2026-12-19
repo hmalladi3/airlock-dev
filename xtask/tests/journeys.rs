@@ -331,7 +331,9 @@ fn jour_006_the_journeys_cover_day_one() {
         );
     }
     // gh pr create itself, at a terminal and unattended.
-    assert!(any(&|t| t.contains("gh pr create asks")));
+    assert!(any(&|t| t.contains(
+        "gh pr create on the project's repository goes through"
+    )));
     assert!(any(
         &|t| t.contains("--non-interactive") && t.contains(" pr ")
     ));

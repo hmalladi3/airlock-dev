@@ -224,7 +224,7 @@ pub(crate) struct Rec<'a> {
 /// The `ring` provider (REL-DEP-001's approved crypto); rustls deprecates it only for lacking
 /// post-quantum key exchange.
 #[allow(deprecated)]
-fn ring_provider() -> Arc<rustls::crypto::CryptoProvider> {
+pub(crate) fn ring_provider() -> Arc<rustls::crypto::CryptoProvider> {
     Arc::new(rustls::crypto::ring::default_provider())
 }
 

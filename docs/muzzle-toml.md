@@ -105,7 +105,7 @@ deny = ["~/Documents"]
 | Key | Meaning |
 |---|---|
 | `allow` | Hosts the agent may reach: `host` exactly, or `*.host` for its subdomains (not the apex). Port 443 unless `:port` is given. |
-| `unknown` | `"prompt"` (default) asks about other hosts in an interactive session; `"deny"` refuses them. Without a terminal they are always refused. |
+| `unknown` | `"deny"` (default) refuses other hosts at once, shows a short notice at your terminal and lists them at the end of the session. `"prompt"` asks instead, in an interactive session; only your user config can set it. Without a terminal they are always refused. |
 | `loopback_ports` | TCP ports on 127.0.0.1 and ::1 the agent may connect to that something outside the session listens on, such as a database you run. The agent's own servers need no entry (below). |
 | `unix_sockets` | Unix socket paths the agent may connect to. |
 
@@ -129,6 +129,14 @@ unknown = "deny"
 loopback_ports = [3000]
 ```
 
+To be asked about unlisted hosts instead of having them refused:
+
+```toml
+# file: ~/.config/muzzle/config.toml
+[network]
+unknown = "prompt"
+```
+
 ### `[[gate]]`
 
 Rules for individual requests, on hosts muzzle inspects. `match` takes `host` (required) and
@@ -150,9 +158,17 @@ reason = "deploys go through CI"
 ```
 
 The built-in rules gate force-pushes, branch deletion by push, pushes to `main`, `master` and
-`release/**`, and on GitHub: REST deletes, GraphQL mutations, repo creation and settings, Actions
-secrets, access grants and gists. To loosen one, replace it by `id` in your user config. For
-example, to let unattended agents open pull requests, which `gh` does with a GraphQL mutation:
+`release/**`, pushes and REST writes to repos that aren't the project's, and on GitHub: REST
+deletes, GraphQL mutations, repo creation and settings, Actions secrets, access grants and gists.
+
+Routine GraphQL work on the project's own repositories doesn't ask: opening and editing pull
+requests, reviews, comments, issues, labels, assignees and reactions. muzzle checks which
+repository each object in the mutation belongs to with a read-only GitHub query of its own;
+merging, closing and anything it can't place still ask. The project's repositories are its git
+remotes plus `[gating] push_repos`.
+
+To loosen a rule, replace it by `id` in your user config. For example, to let unattended agents
+run any GitHub GraphQL mutation:
 
 ```toml
 # file: ~/.config/muzzle/config.toml
@@ -161,7 +177,7 @@ id = "github-graphql-mutation"
 match = { host = "api.github.com", path = "/graphql", graphql = "mutation" }
 class = "write"
 action = "allow"
-reason = "agents open pull requests"
+reason = "agents manage the repos"
 ```
 
 That allows every GitHub GraphQL mutation the token's scope permits, so pair it with a

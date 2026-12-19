@@ -35,6 +35,9 @@ agents, so the old CA key and audit logs stay out of reach until you delete them
   when unattended: an agent can no longer copy the code to another repo the token can write.
   Remotes are read when the session starts; approving for the session covers that repo.
   `[gating] push_repos` lists more repos that may be pushed to without asking.
+- REST writes (`POST`, `PATCH`, `PUT`) on `api.github.com/repos/{owner}/{repo}` of a repository
+  that isn't one of the project's ask first (`github-rest-foreign-write`), so an issue or comment
+  on someone else's repo can't carry data out.
 
 ### Fixed
 
@@ -52,6 +55,14 @@ agents, so the old CA key and audit logs stay out of reach until you delete them
 
 ### Changed
 
+- Hosts no preset, credential or `network.allow` lists are refused at once, with a short notice
+  at your terminal, instead of prompting: the agent keeps working and you aren't interrupted. The
+  session summary lists them. Set `network.unknown = "prompt"` in your user config to be asked
+  again; a project file can't set it.
+- Routine GitHub work on the project's own repositories no longer asks: `gh pr create`, editing
+  pull requests, reviews, comments, issues, labels, assignees and reactions. muzzle looks up which
+  repository each object in a GraphQL mutation belongs to, through its own proxy with the
+  session's token. Merges, closes, other repositories and anything it can't place still ask.
 - `muzzle init` ends by saying to commit `muzzle.toml` (it holds no secrets) and where personal
   changes go.
 - The startup line lists every applied preset (`presets claude-code, registries`), not just the

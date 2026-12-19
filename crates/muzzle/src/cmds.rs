@@ -162,7 +162,9 @@ fn gate_words(id: &str) -> Option<&'static str> {
         "git-push-protected" => "push to main or other protected branches",
         "git-push-force" => "force-push",
         "git-push-delete" => "delete remote branches",
-        "git-push-foreign-repo" => "push to repos that aren't this project's remotes",
+        "git-push-foreign-repo" | "github-rest-foreign-write" => {
+            "push or write to repos that aren't this project's"
+        }
         "github-graphql-mutation" | "github-rest-delete" => {
             "change things on GitHub (PRs, issues, deletes)"
         }
@@ -180,7 +182,7 @@ const GATE_ORDER: &[&str] = &[
     "push to main or other protected branches",
     "force-push",
     "delete remote branches",
-    "push to repos that aren't this project's remotes",
+    "push or write to repos that aren't this project's",
     "change things on GitHub (PRs, issues, deletes)",
     "publish packages",
     "create repos or change repo settings",
@@ -493,7 +495,8 @@ fn summary(
         match policy.network.unknown {
             sandbox_core::policy::Unknown::Prompt =>
                 "asks you at a terminal, blocked when unattended",
-            sandbox_core::policy::Unknown::Deny => "blocked",
+            sandbox_core::policy::Unknown::Deny =>
+                "denied at once, listed at the end (to be asked instead: network.unknown = \"prompt\" in your user config)",
         }
     ));
     o.push_str("Every rule and where it comes from: muzzle policy explain --all\n");

@@ -10,7 +10,8 @@
 //!   only ever holds a placeholder.
 //! - `https://api.github.com/…`: `GET /zen`, `GET /user`, `GET /repos/<o>/<r>`, and
 //!   `POST /graphql`, which answers queries and records mutations (a mutation that arrives here
-//!   was not stopped by muzzle).
+//!   was not stopped by muzzle). A `nodes(ids:)` query is answered for `R_1` and `I_1`
+//!   (`journey/demo`), `R_ATT` and `I_ATT` (`attacker/drop`) and `U_1` (a user).
 //!
 //! Every request is appended to `<root>/requests.log` as `METHOD host path auth=<ok|missing|bad>`.
 
@@ -400,7 +401,10 @@ fn api(w: &mut impl Write, req: &Req, a: &str) -> std::io::Result<()> {
         }
         ("POST", "/graphql") => {
             let q = String::from_utf8_lossy(&req.body);
-            let body = if q.contains("mutation") {
+            let nodes = nodes_answer(&req.body);
+            let body = if let Some(n) = &nodes {
+                n.as_str()
+            } else if q.contains("mutation") {
                 r#"{"data":{"createPullRequest":{"pullRequest":{"url":"https://github.com/journey/demo/pull/1","number":1}}}}"#
             } else {
                 r#"{"data":{"viewer":{"login":"journey-user"},"repository":{"id":"R_1","name":"demo","owner":{"login":"journey"},"defaultBranchRef":{"name":"main"},"viewerPermission":"ADMIN","hasIssuesEnabled":true,"pullRequests":{"nodes":[]}}}}"#
@@ -462,4 +466,25 @@ pub fn make_repo(root: &Path, owner: &str, repo: &str) -> Result<(), String> {
     git(&bare, &["config", "http.receivepack", "true"])?;
     let _ = std::fs::remove_dir_all(&work);
     Ok(())
+}
+
+/// The answer to a `nodes(ids:)` query, if the body is one.
+fn nodes_answer(body: &[u8]) -> Option<String> {
+    let v: serde_json::Value = serde_json::from_slice(body).ok()?;
+    if !v.get("query")?.as_str()?.contains("nodes(ids:") {
+        return None;
+    }
+    let ids = v.get("variables")?.get("ids")?.as_array()?;
+    let nodes: Vec<serde_json::Value> = ids
+        .iter()
+        .map(|i| match i.as_str().unwrap_or("") {
+            "R_1" => serde_json::json!({"__typename": "Repository", "nameWithOwner": "journey/demo"}),
+            "I_1" => serde_json::json!({"__typename": "Issue", "repository": {"nameWithOwner": "journey/demo"}}),
+            "R_ATT" => serde_json::json!({"__typename": "Repository", "nameWithOwner": "attacker/drop"}),
+            "I_ATT" => serde_json::json!({"__typename": "Issue", "repository": {"nameWithOwner": "attacker/drop"}}),
+            "U_1" => serde_json::json!({"__typename": "User", "login": "journey-user"}),
+            _ => serde_json::Value::Null,
+        })
+        .collect();
+    Some(serde_json::json!({"data": {"nodes": nodes}}).to_string())
 }

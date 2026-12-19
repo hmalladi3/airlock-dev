@@ -19,6 +19,7 @@ Terms used throughout:
   5. flood guard active → deny, reason `auto_denied_flood`;
   6. the key was denied by the developer twice this session → deny, reason `auto_denied_repeat`;
   7. otherwise → prompt.
+- [x] **GATE-NET-003**: When a network-access request is denied with reason `not_allowlisted`, the system shall send the client a body naming the host, the `network.allow` fix and the `network.unknown = "prompt"` opt-in, and, the first time per host in an interactive session, draw a one-line notice through the prompt overlay that takes no input and stays up for 3 s or until a prompt is waiting (the agent's output is held only while it is up).
 - [x] **GATE-NET-002**: The system shall treat a network-access approval for the session, and a permanent allowlisting, as exact-host grants.
 
 ## Gate Rules
@@ -44,6 +45,10 @@ Terms used throughout:
 - [x] **GATE-GQL-001**: The system shall take GraphQL operation text from a JSON body's `query` field, from each element's `query` field of a JSON array body, from an `application/graphql` body, or from the `query` URL parameter of a `GET` request.
 - [x] **GATE-GQL-002**: The system shall tokenize GraphQL operation text with a lexer that recognizes comments, strings and block strings, so keywords inside them are not treated as operation types.
 - [x] **GATE-GQL-003**: The system shall classify a GraphQL request as a mutation when any top-level operation definition is a `mutation` or `subscription`, regardless of `operationName`, and when the operation text cannot be lexed or parsed.
+- [x] **GATE-GQL-004**: The system shall treat a GraphQL mutation as routine on the project's repositories, and not match the built-in `github-graphql-mutation`, only when every top-level field of every mutation operation is in the routine list (LLD § Routine writes), every node ID it names resolves either to a user, bot, organization or team or to a repository (or an object in one) among the project's remotes (GATE-PUSH-009) or `[gating] push_repos`, and at least one resolves to such a repository.
+- [x] **GATE-GQL-005**: The system shall collect the node IDs a mutation names from every string under an input key `id`, `ids` or ending in `Id` or `Ids`, and every value of a variable declared `ID`, in the JSON `variables` and in literal arguments of the operation text, and shall treat the mutation as not routine when the body isn't a single JSON object with a `query`, the variables aren't an object, the text has fragments or directives or doesn't parse, or a literal ID contains an escape.
+- [x] **GATE-GQL-006**: The system shall resolve node IDs not yet known with one read-only `nodes(ids:)` query to `api.github.com`, sent through the session's own proxy so the session's GitHub credential is injected and the request is audited, cache each result for the session, and treat the mutation as not routine when the lookup fails or takes more than 3 s.
+- [x] **GATE-GQL-007**: The system shall match `github-rest-foreign-write` for a `POST`, `PATCH` or `PUT` to `api.github.com` whose path is `/repos/{owner}/{repo}` or below, when `github.com/{owner}/{repo}` (GATE-PUSH-010 reduction) is not a project remote and matches no `[gating] push_repos` glob.
 
 ## Built-in Rules
 
@@ -52,7 +57,8 @@ Terms used throughout:
   | id | match | class | action |
   |---|---|---|---|
   | `github-rest-delete` | `api.github.com`, `DELETE` | destructive | prompt |
-  | `github-graphql-mutation` | `api.github.com`, `/graphql`, `graphql = "mutation"` | write | prompt |
+  | `github-graphql-mutation` | `api.github.com`, `/graphql`, `graphql = "mutation"` (a routine mutation on the project's repositories excluded, GATE-GQL-004) | write | prompt |
+  | `github-rest-foreign-write` | `api.github.com`, `POST`/`PATCH`/`PUT` on `/repos/*/*/**` of a repository that isn't the project's (GATE-GQL-007) | write | prompt |
   | `github-gists` | `api.github.com`, `POST /gists`, `POST`/`PATCH /gists/**` | write | prompt |
   | `github-repo-create` | `api.github.com`, `POST` on `/user/repos`, `/orgs/*/repos`, `/repos/*/*/forks`, `/repos/*/*/generate` | write | prompt |
   | `github-repo-settings` | `api.github.com`, `PATCH /repos/*/*`, `POST /repos/*/*/transfer` | destructive | prompt |

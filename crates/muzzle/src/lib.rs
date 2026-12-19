@@ -8,6 +8,7 @@ pub mod args;
 pub mod cmds;
 mod dispatch;
 pub mod exit;
+mod ghnodes;
 pub mod hint;
 pub mod init;
 pub mod interactive;

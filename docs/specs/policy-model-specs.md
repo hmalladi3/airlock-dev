@@ -94,7 +94,7 @@ muzzle was released as airlock (0.1.x). Its files must never be silently ignored
 - [x] **POL-MERGE-007**: The system shall compute `policy_hash` as the SHA-256 of a canonical serialization of the resolved policy.
 - [x] **POL-MERGE-008**: The resolved policy shall not change during a session. Changes to any policy source made while a session runs shall not affect that session.
 - [x] **POL-MERGE-009**: The system shall merge `[gating] git_hosts`, `[gating] protected_refs`, `[gating] push_repos`, `[guard] review_paths` and `[env] pass` as the union across the layers that may declare them.
-- [x] **POL-MERGE-010**: The system shall resolve `network.unknown` to `"deny"` if any layer sets `"deny"`, and to `"prompt"` otherwise.
+- [x] **POL-MERGE-010**: The system shall resolve `network.unknown` to `"prompt"` only when some layer sets `"prompt"` and no layer sets `"deny"`, and to `"deny"` otherwise.
 - [x] **POL-MERGE-011**: The system shall resolve `[ipc] posix_shm` to `true` if any layer sets it to `true`, and to `false` otherwise.
 - [x] **POL-MERGE-013**: The system shall resolve `[terminal] new_ptys` to `true` if the user layer sets it to `true`, and to `false` otherwise.
 

@@ -17,7 +17,7 @@ use muzzle_cli::run::{self, Abort, Step, Steps};
 use muzzle_cli::seed::{self, SeedContent, Seeder};
 use muzzle_cli::{hint, nest, settings, version};
 use sandbox_core::policy::resolve::ResolveHooks;
-use sandbox_core::policy::{AuditSection, EnvSnapshot, Locations, Platform, Unknown, builtin};
+use sandbox_core::policy::{AuditSection, EnvSnapshot, Locations, Platform, builtin};
 use sandbox_core::proc::exit::AgentOutcome;
 
 fn a(v: &[&str]) -> Vec<OsString> {
@@ -865,10 +865,8 @@ fn base_001_layer() {
         "{reads:?}"
     );
     assert!(l.network.allow.is_empty());
-    assert_eq!(
-        l.network.unknown.as_ref().map(|r| r.value),
-        Some(Unknown::Prompt)
-    );
+    // POL-MERGE-010: the base layer leaves it unset, so it resolves to deny.
+    assert_eq!(l.network.unknown.as_ref().map(|r| r.value), None);
 }
 
 fn preset_lists(name: &str) -> (Vec<String>, Vec<String>, Vec<String>) {

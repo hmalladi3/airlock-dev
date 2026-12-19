@@ -34,9 +34,11 @@ No SDK, no code changes, no Docker, and no LLM guardrail that can be talked out 
   tokens are added on the way out to the hosts they're bound to and scrubbed from those hosts'
   responses. On GitHub, GitLab, Bitbucket, npm, PyPI and crates.io, any token muzzle didn't issue
   is refused, which closes "push the code to the attacker's repo with the attacker's token".
-- **Semantic API gating.** Reads go through. Destructive calls stop: GraphQL mutations
-  (`gh pr create`), repo deletion and settings, Actions secrets, package publishes, chat webhooks.
-  A prompt at your terminal, a readable HTTP 403 when you've walked away.
+- **Semantic API gating.** Reads go through, and so does routine work on the project's own
+  repositories (`gh pr create`, comments, labels): muzzle looks up which repository each GraphQL
+  mutation touches. Anything else stops: writes to other repos, merges, repo deletion and settings,
+  Actions secrets, package publishes, chat webhooks. A prompt at your terminal, a readable HTTP 403
+  when you've walked away.
 - **Namespace-free containment.** On Linux every `connect()` is trapped with seccomp user
   notification and made by the supervisor on a duplicate of the socket: no check-then-use race,
   and no need for unprivileged user namespaces or bubblewrap. On both OSes `~/.ssh`, `~/.aws`, the
@@ -113,16 +115,17 @@ behavior.
 | The agent tries to… | At your terminal | Unattended |
 |---|---|---|
 | read `~/.ssh`, `~/.aws`, `~/.config/gh`, the Keychain, browser profiles, or anything outside the project and its grants | denied by the kernel | denied by the kernel |
-| reach a host no preset, credential or `network.allow` lists | prompt | 403 |
+| reach a host no preset, credential or `network.allow` lists | denied, with a notice | 403 |
 | `git push --force`, push to `main` / `master` / `release/**`, delete a branch | prompt | 403 |
-| delete through the GitHub API, run a GraphQL mutation (`gh pr create`), create or reconfigure repos, set Actions secrets, publish a package, post to a chat webhook | prompt | 403 |
+| push, comment or open an issue on a repo that isn't the project's | prompt | 403 |
+| delete through the GitHub API, merge or close a pull request, any GitHub GraphQL mutation that isn't routine work on the project's repos, create or reconfigure repos, set Actions secrets, publish a package, post to a chat webhook | prompt | 403 |
 | plant a `.git/hooks` script or a code-running git config key | quarantined | quarantined |
 | open raw or UDP sockets, send its own DNS, `ping` | denied | denied |
 
 Prompts offer allow once, for the session, always, or deny. Routine work (model APIs, package
-registries, GitHub reads, feature-branch pushes) never prompts. Allow more hosts with
-`network.allow`, or set a built-in rule to `allow` for work you want done unattended, such as
-opening pull requests. `muzzle policy explain` shows what the agent can write, reach and use.
+registries, GitHub reads, feature-branch pushes, pull requests and comments on the project's own
+repos) never prompts, so you don't have to sit with the agent. Allow more hosts with
+`network.allow`, or set `network.unknown = "prompt"` in your user config to be asked about them. `muzzle policy explain` shows what the agent can write, reach and use.
 `ping` stays blocked, so check connectivity with `curl -sSI https://host/`.
 
 `muzzle.toml` is a stable contract you can commit: a `version = 1` file keeps its meaning in

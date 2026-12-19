@@ -90,6 +90,8 @@ pub struct GateConfig {
     pub input_guard: Duration,
     /// The session sigil (4 characters).
     pub sigil: String,
+    /// How long the notice for a denied unknown host stays up (GATE-NET-003; 3 s).
+    pub toast: Duration,
 }
 
 impl Default for GateConfig {
@@ -100,6 +102,7 @@ impl Default for GateConfig {
             prompt_timeout: Duration::from_secs(60),
             input_guard: Duration::from_millis(400),
             sigil: "K7QF".into(),
+            toast: Duration::from_secs(3),
         }
     }
 }
@@ -159,6 +162,10 @@ struct St {
     next: u64,
     /// CRED signals by host, shown in the next prompt for that host.
     signals: Vec<GateSignal>,
+    /// Notices for denied unknown hosts, waiting to be shown (GATE-NET-003).
+    toasts: VecDeque<String>,
+    /// Hosts that already had their notice this session.
+    toasted: HashSet<String>,
 }
 
 struct Inner {
@@ -417,7 +424,9 @@ impl Inner {
                     return;
                 }
                 if !st.suspended
-                    && (st.notice == Some(false) || (st.current.is_none() && !st.queue.is_empty()))
+                    && (st.notice == Some(false)
+                        || (st.current.is_none()
+                            && (!st.queue.is_empty() || !st.toasts.is_empty())))
                 {
                     break;
                 }
@@ -432,6 +441,13 @@ impl Inner {
                 self.cv.notify_all();
                 drop(st);
                 self.flood_notice();
+                continue;
+            }
+            if st.queue.is_empty()
+                && let Some(text) = st.toasts.pop_front()
+            {
+                drop(st);
+                self.toast(&text);
                 continue;
             }
             let id = st.queue.pop_front().expect("queued");
@@ -685,6 +701,26 @@ impl Inner {
         self.close_box(lines.len(), true);
     }
 
+    /// A notice that takes no input: up for `cfg.toast`, or until a prompt is waiting
+    /// (GATE-NET-003).
+    // @spec GATE-NET-003
+    fn toast(&self, text: &str) {
+        let lines = ui::frame(&self.cfg.sigil, &[text.to_string()]);
+        self.open_box(&lines);
+        let until = Instant::now() + self.cfg.toast;
+        let mut st = self.lock();
+        while Instant::now() < until && st.queue.is_empty() && !st.stop && !st.suspended {
+            let left = until.saturating_duration_since(Instant::now());
+            st = self
+                .cv
+                .wait_timeout(st, left.min(Duration::from_millis(100)))
+                .unwrap_or_else(|e| e.into_inner())
+                .0;
+        }
+        drop(st);
+        self.close_box(lines.len(), true);
+    }
+
     /// The flood notice, with `k` to keep prompting (GATE-Q-008/009).
     fn flood_notice(&self) {
         let body = vec![
@@ -798,11 +834,27 @@ impl Gate {
                 "audit_degraded",
             );
         }
+        // @spec GATE-NET-003
         if i.cfg.unknown_deny {
+            let entry = if d.port == 443 {
+                d.host.clone()
+            } else {
+                key.clone()
+            };
+            if i.cfg.interactive {
+                let mut st = i.lock();
+                if st.toasted.insert(entry.clone()) {
+                    st.toasts
+                        .push_back(format!("denied {entry} (not allowed in this session)"));
+                    i.cv.notify_all();
+                }
+            }
             return finish(
                 deny(
                     "not_allowlisted",
-                    format!("muzzle: {key} is not in network.allow (not_allowlisted)\n"),
+                    format!(
+                        "muzzle: {entry} isn't allowed in this session (not_allowlisted); to allow it, add \"{entry}\" to network.allow in muzzle.toml, or set network.unknown = \"prompt\" in your user config to be asked\n"
+                    ),
                 ),
                 "deny",
             );

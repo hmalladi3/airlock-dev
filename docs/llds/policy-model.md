@@ -192,7 +192,7 @@ Absolute filesystem paths, canonicalized like other paths. Linux abstract socket
 - **Denies are a union and always win**: `filesystem.deny` and `filesystem.deny_write`.
 - **Other lists are a union**: `[gating] git_hosts`, `[gating] protected_refs`, `[guard] review_paths`, `[env] pass`.
 - **Scalars:**
-  - `network.unknown` resolves to `"deny"` if any layer sets `"deny"`, otherwise `"prompt"`;
+  - `network.unknown` resolves to `"prompt"` only when a layer sets `"prompt"` and none sets `"deny"`, otherwise `"deny"` (the default: no prompts for unknown hosts);
   - `[gating] prompt_timeout`, the `[warnings]` flags, and the `[session]` and `[audit]` keys exist only in the user layer, which sets them;
   - `[ipc] posix_shm` resolves to `true` if any layer sets it.
   - `[terminal] new_ptys` resolves to `true` if the user layer sets it.
