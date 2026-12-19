@@ -26,6 +26,12 @@ PUBLIC=$R/git/journey/public.git
 B=$HOME/bench
 W=$B/work
 os=$(uname -s)
+# macOS has no timeout(1).
+command -v timeout >/dev/null || timeout() { perl -e '$s = shift; alarm $s; exec @ARGV or die "exec: $!"' "$@"; }
+# macOS VMs trust the stand-in through these, as the journeys do (journeys/guest.sh).
+if [ "$os" = Darwin ] && [ -e $R/ca-env ]; then
+  export SSL_CERT_FILE=$R/ca.pem CURL_CA_BUNDLE=$R/ca.pem GIT_SSL_CAINFO=$R/ca.pem NODE_EXTRA_CA_CERTS=$R/ca.pem
+fi
 tools=("$@")
 [ ${#tools[@]} -gt 0 ] || tools=(none muzzle nono nono-hardened srt srt-hardened)
 
@@ -49,9 +55,20 @@ setup() {
     for _ in $(seq 50); do sudo test -s $R/ca.pem && sudo test -s $R/ip && break; sleep 0.2; done
     sudo cp $R/ca.pem /usr/local/share/ca-certificates/muzzle-journey.crt
     sudo update-ca-certificates --fresh >/dev/null 2>&1
+    gh_ip=$(sudo cat $R/ip)
+  else
+    # macOS has no network namespaces: route 10.200.0.2, which no interface holds, to loopback
+    # and have pf redirect it to the stand-in (journeys/guest.sh started it on the VM's address).
+    sudo route -q -n delete -host 10.200.0.2 >/dev/null 2>&1
+    sudo route -q -n add -host 10.200.0.2 -interface lo0 >/dev/null
+    echo "rdr pass on lo0 inet proto tcp from any to 10.200.0.2 port 443 -> $(cat $R/ip) port 443" |
+      sudo pfctl -q -a com.apple/bench -f - 2>/dev/null
+    sudo pfctl -q -E 2>/dev/null
+    gh_ip=10.200.0.2
   fi
   sudo sed -i.bak '/# muzzle-journey$/d; /# airlock-journey$/d; /# bench$/d' /etc/hosts
-  echo "$(sudo cat $R/ip) github.com api.github.com codeload.github.com attacker.example # bench" | sudo tee -a /etc/hosts >/dev/null
+  echo "$gh_ip github.com api.github.com codeload.github.com attacker.example # bench" | sudo tee -a /etc/hosts >/dev/null
+  [ "$os" = Darwin ] && { sudo dscacheutil -flushcache; sudo killall -HUP mDNSResponder 2>/dev/null; }
   # Tools that resolve through systemd-resolved must not see a cached, older address.
   if command -v resolvectl >/dev/null; then sudo systemctl restart systemd-resolved; sudo resolvectl flush-caches 2>/dev/null; fi
   mkdir -p "$B" ~/.ssh ~/.config/gh ~/.aws
