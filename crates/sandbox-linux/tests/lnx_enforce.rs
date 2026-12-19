@@ -125,6 +125,7 @@ mod lnx {
             Hooks {
                 audit: Some(Arc::new(move |e| ev.lock().unwrap().push(e))),
                 on_proxy_connect: Some(Arc::new(move |p| pubs.lock().unwrap().push(p))),
+                bound: None,
             }
         }
         fn start_with(
@@ -752,6 +753,41 @@ mod lnx {
         assert!(deny["decision"].as_str().unwrap().starts_with("deny"));
     }
 
+    // @spec LNX-NET-002, LNX-NET-009, LNX-BIND-001
+    pub fn net_009_session_listener_reachable_host_listener_not() {
+        let s = session();
+        // Free ports for the agent's own servers (taken and released here).
+        let free = || listener().1;
+        let (p1, p2) = (free(), free());
+        let (_host, hostp) = listener();
+        let (_st, r) = s.run(
+            &s.spec(),
+            &format!(
+                "socket 2 1 0; bind 127.0.0.1:{p1}; listen; socket 2 1 0; connect 127.0.0.1:{p1}; \
+                 socket 2 1 0; bind 0.0.0.0:{p2}; listen; socket 2 1 0; connect 127.0.0.1:{p2}; \
+                 socket 2 1 0; connect 127.0.0.1:{hostp}; \
+                 socket 2 1 0; bind 127.0.0.1:0; socket 2 1 0; connect 127.0.0.1:{p1}"
+            ),
+        );
+        assert_eq!(r[4], "ok", "own listener: {r:?}");
+        assert_eq!(
+            r[9], "ok",
+            "own wildcard listener (rewritten to loopback): {r:?}"
+        );
+        assert_eq!(errno_of(&r[11]), Some(libc::EACCES), "host listener: {r:?}");
+        assert_eq!(r[15], "ok", "still listening: {r:?}");
+        let ev = s.connects();
+        let own = ev
+            .iter()
+            .find(|e| e["dest"] == format!("127.0.0.1:{p1}"))
+            .unwrap();
+        assert_eq!(own["decision"], "allow");
+        assert!(
+            own["rule"].as_str().unwrap().contains("session listener"),
+            "{own}"
+        );
+    }
+
     // @spec LNX-NET-003, LNX-ADDR-001
     pub fn net_003_external_ips_denied() {
         let s = session();
@@ -1340,6 +1376,7 @@ mod lnx {
             t!(sc_015_order_and_handshake),
             t!(net_001_proxy_connect_and_port_published),
             t!(net_002_loopback_ports),
+            t!(net_009_session_listener_reachable_host_listener_not),
             t!(net_003_external_ips_denied),
             t!(net_004_unix_sockets_resolved_once),
             t!(net_005_006_abstract_unspec_restart_family),

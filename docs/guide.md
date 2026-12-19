@@ -43,13 +43,15 @@ Presets and the allowlist decide what goes through silently. A project's `airloc
 
 ```toml
 version = 1
-extends = ["claude-code", "rust"]      # also "python", "node", "go"
+extends = ["claude-code", "registries", "rust"]   # also "python", "node", "go"
 [network]
 allow = ["api.example.com"]            # extra hosts your agent and build need
 ```
 
-With that, the model API, crates.io, GitHub reads, pushes to feature branches, and
-`api.example.com` all work with no prompts. What still stops:
+With that, the model API, package downloads, GitHub reads, pushes to feature branches, the dev
+servers the agent starts, and `api.example.com` all work with no prompts. Commit the file: it is the
+project's shared policy and holds no secrets; personal changes go in your user config. What still
+stops:
 
 - a host that isn't allowed by a preset, the credential catalog or `network.allow`;
 - built-in gate rules for high-risk actions: `git push --force`, deleting a branch by push, pushing
@@ -64,7 +66,9 @@ for work you want unattended agents to do, such as opening pull requests.
 
 **Troubleshooting:** `airlock doctor` checks your setup, including whether each stored key can
 still be read (a source build that was rebuilt can't read keys stored by the old one: store them
-again with `airlock secret set <name>`). `ping` doesn't work inside a session: raw ICMP is blocked, like any traffic
+again with `airlock secret set <name>`). Install toolchains (`uv`, `node`, `go`) before the session,
+not from inside it: `brew install` and other installs into system or Homebrew directories fail by
+design, because a binary the agent planted there would run later outside airlock. `ping` doesn't work inside a session: raw ICMP is blocked, like any traffic
 that bypasses the proxy. Check connectivity with `curl -sSI https://host/` instead.
 
 ## Unattended runs and multiple agents
@@ -176,6 +180,7 @@ Share your setup or ask for a preset in
 | `node` | read nvm/volta/fnm installs, write the npm, yarn and pnpm caches; the npm and yarn registries |
 | `python` | read pyenv and uv Pythons, write the pip and uv caches; pypi.org and files.pythonhosted.org |
 | `go` | write the module and build caches; proxy.golang.org and sum.golang.org |
+| `registries` | no files; downloads from npm, yarn, PyPI, crates.io and the Go proxy. Applied with the agent preset, so installs don't prompt. Publishing stays gated. Delete it from `extends` to make every registry ask |
 
 No preset lets the agent create new ptys. Tools that spawn their own (pexpect, node-pty, `script`,
 some agents' interactive sub-shells) need `[terminal] new_ptys = true` in your user config, which

@@ -192,10 +192,14 @@ fn init_004_toolchains() {
     );
     assert_eq!(o.code, 0, "{}", o.output);
     let f = file(&b);
-    assert!(
-        f.contains("\"claude-code\"") && f.contains("\"rust\""),
-        "{f}"
-    );
+    let t: toml::Table = f.parse().unwrap();
+    let ext: Vec<&str> = t["extends"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|v| v.as_str().unwrap())
+        .collect();
+    assert_eq!(ext, ["claude-code", "registries", "rust"], "{f}");
 }
 
 // @spec CLI-INIT-005
@@ -491,4 +495,28 @@ fn init_014_python_shm() {
         &mut P::default(),
     );
     assert!(!o.output.contains("posix_shm"));
+}
+
+// @spec CLI-INIT-010
+#[test]
+fn init_010_commit_convention_line() {
+    let b = setup();
+    let e = ienv(&b, &[], false);
+    let o = init::run(
+        &args(Some("claude-code"), true, false),
+        &e,
+        &mut P::default(),
+    );
+    assert_eq!(o.code, 0, "{}", o.output);
+    let user_cfg = e.config_dir.join("config.toml");
+    let rel = user_cfg
+        .strip_prefix(&e.home)
+        .map(|r| format!("~/{}", r.display()))
+        .unwrap_or_else(|_| user_cfg.display().to_string());
+    let line = o
+        .output
+        .lines()
+        .find(|l| l.contains("Commit airlock.toml"))
+        .unwrap_or_else(|| panic!("no convention line:\n{}", o.output));
+    assert!(line.contains("no secrets") && line.contains(&rel), "{line}");
 }

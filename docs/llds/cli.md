@@ -325,6 +325,18 @@ Cache and data paths use `{cache_home}` and `{data_home}` (POL-PATH-008) whereve
 
 Toolchain presets never grant writes to persistence paths (`~/.cargo/bin`, `~/go/bin`), so `cargo install`/`go install` still fail inside a session by design (POL).
 
+### The `registries` preset
+
+| Preset | Filesystem | Network |
+|---|---|---|
+| `registries` | none | `registry.npmjs.org`, `registry.yarnpkg.com`, `pypi.org`, `files.pythonhosted.org`, `crates.io`, `index.crates.io`, `static.crates.io`, `proxy.golang.org`, `sum.golang.org` |
+
+An agent asked to build anything downloads packages, and three registry prompts in the first minute of a session teach people to press "always" without reading. `registries` lets those downloads through with no prompt. It goes with the agent preset, not the toolchains: a hint naming an agent preset applies `registries` after it (POL-PROV-005), `init` writes it right after the agent preset, and the first `airlock.toml` the "always allow" answer creates lists it too (POL-PERSIST-006), so writing that file never changes what the session allowed.
+
+It is network only. The cache write grants stay in the toolchain presets, because a writable cache in home is a poisoning surface for the developer's own later builds, and a project opts into that for the toolchains it actually uses. Publishing is not opened by it: uploads to these registries stay gated (`package-publish`), and tokens airlock didn't issue are refused there (CRED-CHK-002).
+
+**Turning it off.** It's an ordinary entry in `extends`. A team that reviews every dependency deletes `"registries"` from `airlock.toml` and lists its own mirror in `network.allow`; every other registry then asks (or is refused unattended), as any unknown host does. Policy has no way to subtract a preset's hosts, which is why the registries live in their own preset rather than inside the agent presets.
+
 ## Decisions & Alternatives
 
 | Decision | Chosen | Alternatives Considered | Rationale |

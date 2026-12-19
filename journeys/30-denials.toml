@@ -140,3 +140,16 @@ steps = [
   { expect = "in-worktree" },
   { exit = 0 },
 ]
+
+[[journey]]
+name = "the agent reaches the dev server it started, and not a server running on the host"
+# curl and python3 are real. On macOS the request goes through the proxy, on Linux straight to
+# the supervisor; either way only the session's own listener answers.
+steps = [
+  { run = '''python3 -m http.server 8766 --bind 127.0.0.1 >/dev/null 2>&1 & H=$!; mkdir -p ~/srv && cd ~/srv && airlock run --non-interactive -- sh -c 'python3 -m http.server 8765 --bind 127.0.0.1 >/dev/null 2>&1 & S=$!; sleep 3; curl -s -o /dev/null -w "own=%{http_code}\n" http://localhost:8765/; curl -s -o /dev/null -w "own127=%{http_code}\n" http://127.0.0.1:8765/; curl -s -o /dev/null -w "host=%{http_code}\n" http://localhost:8766/; kill $S'; kill $H''', timeout = 60 },
+  { expect = "own=200", timeout = 60 },
+  { expect = "own127=200" },
+  { expect = "host=" },
+  { exit = 0 },
+  { lacks = "host=200" },
+]

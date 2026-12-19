@@ -112,6 +112,7 @@ All paths are POL canonical forms, for example `/private/tmp`, not `/tmp`. Every
   - `(remote unix-socket (subpath <write grant>))` for each write grant
 
   TCP only, never `remote ip`, because `remote ip` also matches UDP.
+- **Loopback to the agent's own servers:** the profile can't name ports chosen at run time (MAC-SLOT-005), so it allows only the proxy and `network.loopback_ports`. Proxy-aware clients reach the agent's own servers through the proxy instead (`NO_PROXY` is empty on macOS, EGR). The proxy asks this layer whether a port is session-listened: some process holds a listening socket on it, read fresh with `proc_pidinfo` (tracked processes first, then all, so a server forked a moment ago isn't missed), and `sandbox_check` against the slot marker confirms that process is inside this session's sandbox (MAC-NET-006). Membership is the kernel's answer, not the tracker's.
 - **Bind and inbound:** `(local tcp "localhost:*")` and `(local unix-socket (subpath <write grant>))`. Seatbelt can't stop a wildcard bind (Platform Differences).
 - **DNS denies:** no `mach-lookup` for `com.apple.dnssd.service` or `com.apple.SystemConfiguration.DNSConfiguration`, and an explicit deny on the `/private/var/run/mDNSResponder` socket. `localhost` resolves through `/etc/hosts` (verified). External names fail, so the proxy resolves them.
 

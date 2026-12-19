@@ -867,7 +867,23 @@ fn preset_hint_applies_only_without_project_file() {
     let mut ctx = w.ctx();
     ctx.preset_hint = Some("codex".into());
     let p = resolve(&w, &ctx, vec![Box::new(BuiltinProvider)]).unwrap();
-    assert_eq!(p.presets, ["codex"]);
+    assert_eq!(
+        p.presets,
+        ["codex", "registries"],
+        "an agent hint brings registries"
+    );
+    assert!(
+        p.network
+            .allow
+            .iter()
+            .any(|r| r.value.host == "files.pythonhosted.org"),
+        "registries' hosts apply"
+    );
+    // A toolchain hint (--preset node) is applied alone.
+    let mut tctx = w.ctx();
+    tctx.preset_hint = Some("node".into());
+    let p = resolve(&w, &tctx, vec![Box::new(BuiltinProvider)]).unwrap();
+    assert_eq!(p.presets, ["node"]);
 
     w.write_project_file("[network]\nallow = [\"x.example\"]\n");
     let p = resolve(&w, &ctx, vec![Box::new(BuiltinProvider)]).unwrap();
@@ -888,7 +904,7 @@ fn preset_hint_applies_only_without_project_file() {
             .iter()
             .map(|r| r.value.as_str())
             .collect::<Vec<_>>(),
-        ["codex"]
+        ["codex", "registries"]
     );
 }
 
@@ -1403,7 +1419,7 @@ fn hint_and_explicit_extends_both_apply_once() {
     .unwrap();
     assert_eq!(
         p.presets,
-        ["claude-code", "node"],
+        ["claude-code", "registries", "node"],
         "a preset applies once, in first-listed order"
     );
 }

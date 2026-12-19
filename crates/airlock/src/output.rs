@@ -164,6 +164,8 @@ pub struct SummaryInput {
     pub injections: u64,
     /// Denied hosts with their counts, most-denied first.
     pub denied_hosts: Vec<(String, u64)>,
+    /// Refused loopback destinations (`host:port`) with their counts (EGR-REQ-010).
+    pub denied_loopback: Vec<(String, u64)>,
     /// Denied gated actions (`METHOD host/path (rule ids)`) with their counts.
     pub denied_actions: Vec<(String, u64)>,
     pub foreign_hints: Vec<String>,
@@ -209,6 +211,12 @@ pub fn summary(s: &SummaryInput, quiet: bool) -> Option<String> {
     if !s.denied_hosts.is_empty() {
         o.push_str("  denied hosts (to allow one, add it to network.allow in airlock.toml):\n");
         for (h, n) in s.denied_hosts.iter().take(5) {
+            o.push_str(&format!("    {h} ({n})\n"));
+        }
+    }
+    if !s.denied_loopback.is_empty() {
+        o.push_str("  denied loopback (nothing in this session listened there; to reach a service on your machine, add the port to network.loopback_ports):\n");
+        for (h, n) in s.denied_loopback.iter().take(5) {
             o.push_str(&format!("    {h} ({n})\n"));
         }
     }

@@ -605,9 +605,16 @@ fn creating_file_records_the_preset_hint() {
     let mut p = Persist::new(None);
     p.add("a.example", Some("claude-code")).unwrap();
     let parsed: toml::Table = p.file().parse().unwrap();
+    let ext: Vec<&str> = parsed["extends"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|v| v.as_str().unwrap())
+        .collect();
     assert_eq!(
-        parsed["extends"].as_array().unwrap()[0].as_str(),
-        Some("claude-code")
+        ext,
+        ["claude-code", "registries"],
+        "what the hint applied, in order"
     );
 
     // Editing an existing file doesn't add extends.

@@ -178,6 +178,7 @@ struct Counts {
     injections: AtomicU64,
     prompts: Mutex<HashMap<String, u64>>,
     denied_hosts: Mutex<HashMap<String, u64>>,
+    denied_loopback: Mutex<HashMap<String, u64>>,
     /// Denied gated actions (`METHOD host/path (rule ids)`), in first-seen order.
     denied_actions: Mutex<Vec<(String, u64)>>,
     /// Requests whose gate denial was counted as an action; their `net.request` deny that
@@ -200,6 +201,15 @@ impl Counts {
                 }
                 Some("deny") => {
                     self.denied.fetch_add(1, Ordering::Relaxed);
+                    if field(d, "reason") == "loopback_not_session_listener" {
+                        *self
+                            .denied_loopback
+                            .lock()
+                            .unwrap_or_else(|e| e.into_inner())
+                            .entry(field(d, "dest").to_string())
+                            .or_default() += 1;
+                        return;
+                    }
                     let key = (
                         field(d, "method").to_string(),
                         field(d, "host").to_string(),
@@ -668,6 +678,37 @@ impl egress::auth::PeerPorts for PublishedPorts {
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .contains(&port)
+    }
+}
+
+/// The proxy's loopback answers (EGR-REQ-010): `network.loopback_ports`, and the platform's
+/// session-listened check (LNX-NET-009, MAC-NET-006).
+struct SessionLoopback {
+    listed: Vec<u16>,
+    #[cfg(target_os = "linux")]
+    bound: Arc<sandbox_linux::notify::BoundSockets>,
+    #[cfg(target_os = "macos")]
+    marker: PathBuf,
+    /// The tracked processes, refreshed by the supervision loop: scanned first.
+    #[cfg(target_os = "macos")]
+    tracked: Mutex<Vec<sandbox_core::proc::Pid>>,
+}
+impl egress::proxy::Loopback for SessionLoopback {
+    fn listed(&self, port: u16) -> bool {
+        self.listed.contains(&port)
+    }
+    fn session_listened(&self, port: u16) -> bool {
+        #[cfg(target_os = "linux")]
+        return self.bound.listening(port);
+        #[cfg(target_os = "macos")]
+        {
+            let hint = self
+                .tracked
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .clone();
+            sandbox_macos::track::session_listens(port, &hint, &self.marker)
+        }
     }
 }
 
@@ -1315,6 +1356,20 @@ pub fn run(args: RunArgs, env: SessionEnv) -> i32 {
         spec.read.push(exe);
     }
     let published = Arc::new(PublishedPorts::default());
+    let loopback = Arc::new(SessionLoopback {
+        listed: policy
+            .network
+            .loopback_ports
+            .iter()
+            .map(|r| r.value)
+            .collect(),
+        #[cfg(target_os = "linux")]
+        bound: Arc::default(),
+        #[cfg(target_os = "macos")]
+        marker: claim.marker().to_path_buf(),
+        #[cfg(target_os = "macos")]
+        tracked: Mutex::new(vec![]),
+    });
 
     #[cfg(target_os = "linux")]
     let (mut sandbox, applied) = {
@@ -1328,6 +1383,7 @@ pub fn run(args: RunArgs, env: SessionEnv) -> i32 {
             on_proxy_connect: Some(Arc::new(move |port| {
                 p.0.lock().unwrap_or_else(|e| e.into_inner()).insert(port);
             })),
+            bound: Some(loopback.bound.clone()),
         };
         match sandbox_linux::sandbox::LinuxSandbox::prepare(&spec, &layers, hooks) {
             Ok(x) => x,
@@ -1473,6 +1529,7 @@ pub fn run(args: RunArgs, env: SessionEnv) -> i32 {
         } else {
             None
         },
+        loopback: Some(loopback.clone() as Arc<dyn egress::proxy::Loopback>),
         // @spec EGR-MODE-002
         peek_timeout: egress::mode::PEEK_TIMEOUT,
     };
@@ -1549,6 +1606,8 @@ pub fn run(args: RunArgs, env: SessionEnv) -> i32 {
         &trust_dir,
         &snapshot,
         &git_rewrites,
+        // macOS: loopback HTTP goes through the proxy, which reaches the agent's own servers.
+        cfg!(target_os = "macos"),
     );
     let removed: Vec<OsString> = proxy_env
         .iter()
@@ -1801,7 +1860,10 @@ pub fn run(args: RunArgs, env: SessionEnv) -> i32 {
             }
         }
         #[cfg(target_os = "macos")]
-        let _ = tracker.poll(Duration::from_millis(if relay.is_some() { 0 } else { 10 }));
+        {
+            let _ = tracker.poll(Duration::from_millis(if relay.is_some() { 0 } else { 10 }));
+            *loopback.tracked.lock().unwrap_or_else(|e| e.into_inner()) = tracker.tracked();
+        }
         let sig = waiter.as_mut().and_then(|w| {
             w.next(Duration::from_millis(if relay.is_some() { 0 } else { 10 }))
                 .ok()
@@ -1920,6 +1982,14 @@ pub fn run(args: RunArgs, env: SessionEnv) -> i32 {
         .map(|(k, v)| (k.clone(), *v))
         .collect();
     denied_hosts.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(&b.0)));
+    let mut denied_loopback: Vec<(String, u64)> = counts
+        .denied_loopback
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .iter()
+        .map(|(k, v)| (k.clone(), *v))
+        .collect();
+    denied_loopback.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(&b.0)));
     let mut prompts: Vec<(String, u64)> = counts
         .prompts
         .lock()
@@ -1948,6 +2018,7 @@ pub fn run(args: RunArgs, env: SessionEnv) -> i32 {
         prompts,
         injections: counts.injections.load(Ordering::Relaxed),
         denied_hosts,
+        denied_loopback,
         denied_actions: counts
             .denied_actions
             .lock()

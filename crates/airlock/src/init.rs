@@ -275,12 +275,15 @@ pub fn run(args: &InitArgs, env: &InitEnv, prompter: &mut dyn Prompter) -> InitO
 
     // 3. Toolchains.
     let toolchains = detect_toolchains(root);
-    let mut extends: Vec<&str> = agent.iter().map(String::as_str).collect();
-    extends.extend(
-        toolchains
-            .iter()
-            .filter(|t| !agent.as_deref().is_some_and(|a| a == **t)),
-    );
+    let mut extends: Vec<&str> = agent
+        .as_deref()
+        .map(builtin::hint_presets)
+        .unwrap_or_default();
+    for t in toolchains {
+        if !extends.contains(&t) {
+            extends.push(t);
+        }
+    }
     let content = proposal(&extends);
 
     // 4. Show.
@@ -359,6 +362,11 @@ pub fn run(args: &InitArgs, env: &InitEnv, prompter: &mut dyn Prompter) -> InitO
         return fail(format!("{out}airlock: cannot write airlock.toml: {why}\n"));
     }
     out.push_str(&format!("Wrote {}.\n", root.join("airlock.toml").display()));
+    // @spec CLI-INIT-010
+    out.push_str(&format!(
+        "Commit airlock.toml: it is this project's shared policy and holds no secrets. Personal changes go in {}.\n",
+        crate::cmds::tilde(&env.config_dir.join("config.toml"), &env.home)
+    ));
 
     // 6. Credential walkthrough.
     let loc = env.locations();

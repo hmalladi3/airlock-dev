@@ -70,9 +70,10 @@ allow = ["api.example.com"]
 ### `extends`
 
 Presets: `claude-code`, `codex`, `cursor-agent` (an agent's config dirs, API hosts and credential
-binding), and `rust`, `node`, `python`, `go` (a toolchain's installs, caches and registries).
-`airlock run` applies the agent preset by itself for `claude`, `codex` and `cursor-agent`;
-`airlock init` adds toolchain presets from `Cargo.toml`, `package.json`, `pyproject.toml` and
+binding), `rust`, `node`, `python`, `go` (a toolchain's installs, caches and registries), and
+`registries` (package downloads from npm, PyPI, crates.io and the Go proxy; network only).
+`airlock run` applies the agent preset by itself for `claude`, `codex` and `cursor-agent`, with
+`registries` after it; `airlock init` writes both, then adds toolchain presets from `Cargo.toml`, `package.json`, `pyproject.toml` and
 `go.mod`. Unknown names are errors.
 
 ### `[filesystem]`
@@ -105,12 +106,20 @@ deny = ["~/Documents"]
 |---|---|
 | `allow` | Hosts the agent may reach: `host` exactly, or `*.host` for its subdomains (not the apex). Port 443 unless `:port` is given. |
 | `unknown` | `"prompt"` (default) asks about other hosts in an interactive session; `"deny"` refuses them. Without a terminal they are always refused. |
-| `loopback_ports` | TCP ports on 127.0.0.1 and ::1 the agent may connect to directly, such as a dev server. |
+| `loopback_ports` | TCP ports on 127.0.0.1 and ::1 the agent may connect to that something outside the session listens on, such as a database you run. The agent's own servers need no entry (below). |
 | `unix_sockets` | Unix socket paths the agent may connect to. |
 
 The agent has no other route out: it can't open its own sockets or send its own DNS queries.
 Loopback, link-local, cloud-metadata and private (RFC 1918) addresses are refused unless your user
 config allows one exactly.
+
+A server the agent starts in the session (`uvicorn`, `vite`, `npm run dev`) is reachable at
+`localhost` with no entry: airlock checks at connect time that the port's listener belongs to the
+session, so a service on your machine on the same port is never reached that way. On macOS this
+works for clients that honor `HTTP_PROXY`, such as curl, Python's `urllib` and recent Node's
+`fetch`; a client that never proxies loopback, such as Go's `net/http`, needs the port in
+`loopback_ports`. Anything else on
+loopback is refused with a message naming `loopback_ports`.
 
 ```toml
 # file: airlock.toml

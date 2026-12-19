@@ -199,7 +199,7 @@ fn named(items: &[String], max: usize) -> String {
     }
 }
 
-fn tilde(p: &Path, home: &Path) -> String {
+pub(crate) fn tilde(p: &Path, home: &Path) -> String {
     match p.strip_prefix(home) {
         Ok(r) if r.as_os_str().is_empty() => "~".into(),
         Ok(r) => format!("~/{}", r.display()),

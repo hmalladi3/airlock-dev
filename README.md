@@ -73,8 +73,9 @@ airlock run -- npx -y @modelcontextprotocol/server-filesystem .   # an MCP serve
 Presets for `claude`, `codex` and `cursor-agent` apply by themselves, and API keys already in your
 environment (`ANTHROPIC_API_KEY`, `OPENAI_API_KEY`, `GITHUB_TOKEN`, …) are bound to their
 providers' hosts. `airlock init` is optional: it proposes an `airlock.toml` for your toolchains and
-asks `[y/N]` before writing it (`--yes` for scripts). To sandbox one MCP server from your MCP
-client, see [MCP servers](docs/guide.md#mcp-servers).
+asks `[y/N]` before writing it (`--yes` for scripts). Commit `airlock.toml`: it is the project's
+shared policy and holds no secrets. Personal changes go in `~/.config/airlock/config.toml`. To
+sandbox one MCP server from your MCP client, see [MCP servers](docs/guide.md#mcp-servers).
 
 To keep keys out of your shell environment, store them once instead (input is hidden):
 
@@ -144,7 +145,8 @@ airlock run -- claude
   reach. On macOS, a deny-by-default Seatbelt profile generated from the policy. The agent writes
   only the project, its declared caches and a private temp dir.
 - **Egress.** The proxy resolves names itself and refuses private and loopback destinations unless
-  the policy allows them.
+  the policy allows them. The agent reaches the dev servers it starts itself; services already
+  running on your machine stay out of reach.
 - **Credentials.** Real secrets stay in airlock's process, read from your environment, a file or
   the OS secret store (`airlock secret set`). The proxy terminates TLS for bound hosts only.
 - **Guard.** Git hooks and config keys that would run code outside the sandbox are quarantined or

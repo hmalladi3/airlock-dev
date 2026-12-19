@@ -139,7 +139,8 @@ authenticate client (token; Linux: published peer port)
 
 - A `CONNECT` or forward-request host is normalized like policy patterns: lowercase, IDNA → punycode, trailing dot stripped. A host that fails normalization gets `400`.
 - An IP-literal target must match an IP-literal allow entry exactly. A hostname allow entry never covers an IP-literal request.
-- A target in a form POL bans in every layer, i.e. a loopback, link-local, metadata or unspecified IP literal, is denied with `403` (`destination_address_blocked`) without consulting GATE.
+- A target in a form POL bans in every layer, i.e. a link-local, metadata or unspecified IP literal, is denied with `403` (`destination_address_blocked`) without consulting GATE.
+- A loopback target (the name `localhost`, or a loopback IP literal) is the agent's own dev server, not the outside world. It skips the allowlist and GATE's network-access decision, and is allowed only when the port is in `network.loopback_ports` or the platform reports a session process listening on it (LNX-NET-009, MAC-NET-006). The session-listened check runs again after the connect, so a listener that a host process swapped in during the connect is never reached. Anything else on loopback: `403` (`loopback_not_session_listener`), naming the port and `network.loopback_ports`. This is how macOS clients reach the agent's own servers: Seatbelt can't decide per connection, so loopback HTTP is routed through the proxy instead (`NO_PROXY` below).
 - No allow entry and no GATE approval: `403` with header `X-Airlock-Denied: <reason>`, and a one-line plain-text body naming the host and how to allow it (`airlock.toml` `network.allow`).
 
 ## DNS Resolution and Destination Checks
@@ -321,8 +322,8 @@ EGR contributes these variables (PROC-SPAWN-009). Inherited values of the same v
 | Variable | Value |
 |---|---|
 | `HTTP_PROXY`, `HTTPS_PROXY`, `ALL_PROXY`, and lowercase `http_proxy`, `https_proxy`, `all_proxy` | `http://airlock:<token>@127.0.0.1:<port>` |
-| `NO_PROXY`, `no_proxy` | `localhost,127.0.0.1,::1`. Loopback goes direct, where the kernel enforces `network.loopback_ports`. Inherited entries apply to airlock's upstream side only. |
-| `npm_config_proxy`, `npm_config_https_proxy`, `npm_config_noproxy` | the proxy URL; the loopback list. npm reads its own config keys, and a project `.npmrc` would otherwise override the variables. |
+| `NO_PROXY`, `no_proxy` | Linux: `localhost,127.0.0.1,::1`; loopback goes direct, where the supervisor allows `network.loopback_ports` and session-listened ports. macOS: empty, so proxy-aware clients send loopback HTTP to the proxy, which reaches session-listened ports (Seatbelt's profile is fixed for the session and can't). Clients that never proxy loopback (Go's `net/http`) still need `network.loopback_ports` on macOS. Inherited entries apply to airlock's upstream side only. |
+| `npm_config_proxy`, `npm_config_https_proxy`, `npm_config_noproxy` | the proxy URL; the `NO_PROXY` value. npm reads its own config keys, and a project `.npmrc` would otherwise override the variables. |
 | `YARN_HTTP_PROXY`, `YARN_HTTPS_PROXY` | the proxy URL (Yarn Berry ignores the standard variables) |
 | `CARGO_HTTP_PROXY` | the proxy URL (overrides `http.proxy` in a project's `.cargo/config.toml`) |
 | `PIP_PROXY` | the proxy URL (overrides `proxy` in pip's config files) |
@@ -389,7 +390,7 @@ For every **exact** hostname in `network.allow` (wildcards excluded), EGR append
 | Destination checks | Block loopback, metadata, link-local, multicast; private ranges only for exact-host allows | Block private too; allow private for any allow | Stops rebinding into local services and metadata. Wildcards can't reach the intranet, while named corporate hosts still work. |
 | Always-intercepted hosts | Code-and-package hosts | Only bound or gated hosts | Lets CRED catch pushes and publishes with an attacker's credentials. Costs Keychain-only clients a `trust install` on macOS. |
 | axios-style `https://` forward | Originate TLS upstream; same pipeline | Reject with `400` | Common in MCP servers. Only the loopback hop is plaintext. |
-| `NO_PROXY` for the agent | Fixed to loopback | Inherit the user's | Inherited exclusions only produce kernel-denied direct connects. |
+| `NO_PROXY` for the agent | Fixed: loopback on Linux, empty on macOS | Inherit the user's | Inherited exclusions only produce kernel-denied direct connects. Empty on macOS lets the proxy reach the agent's own servers, which the static profile can't. |
 | Unknown domains | Delegate to GATE (prompt or deny) before any DNS lookup; private results after a prompt approval are refused | Resolve first, so the prompt can show private addresses; always deny | The brief's break-glass requirement. Resolving a name the policy may refuse is itself an exfiltration channel through DNS labels. |
 | HTTP/3 / QUIC | Not supported (UDP denied by the kernel) | — | Clients fall back to TCP. |
 

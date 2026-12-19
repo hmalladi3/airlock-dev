@@ -216,7 +216,11 @@ impl PolicyWriter<'_> {
             None => {
                 let mut t = String::new();
                 if let Some(h) = &self.preset_hint {
-                    t.push_str(&format!("extends = [{}]\n\n", Value::from(h.as_str())));
+                    let list: Vec<String> = super::builtin::hint_presets(h)
+                        .into_iter()
+                        .map(|p| Value::from(p).to_string())
+                        .collect();
+                    t.push_str(&format!("extends = [{}]\n\n", list.join(", ")));
                 }
                 t.push_str(&format!("[network]\nallow = [{}]\n", Value::from(host)));
                 t

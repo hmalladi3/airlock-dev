@@ -26,7 +26,7 @@ Terms used throughout:
 - [x] **POL-PROV-002**: The default provider list shall be, in order: built-in base, presets, managed signed file (only when configured), user config file, project file.
 - [x] **POL-PROV-003**: If any provider returns an error while loading, then the system shall abort session start.
 - [x] **POL-PROV-004**: The system shall record provenance for every rule in the resolved policy: provider id, source path or URI, and line and column.
-- [x] **POL-PROV-005**: Where no project `airlock.toml` exists and the CLI supplies a preset hint, the system shall apply that preset as though the built-in base layer had listed it in `extends`.
+- [x] **POL-PROV-005**: Where no project `airlock.toml` exists and the CLI supplies a preset hint, the system shall apply that preset, followed by `registries` when the hint is an agent preset (CLI-PRE-009), as though the built-in base layer had listed them in `extends`.
 - [x] **POL-PROV-006**: Session options (`--non-interactive`, `--unsafe-no-kernel-sandbox`) shall not be represented in the resolved policy and shall not contribute to `policy_hash`.
 - [x] **POL-PROV-007**: The built-in base layer shall contain a credential-catalog entry (CRED) only when that entry's source environment variable is present in airlock's launching environment.
 
@@ -147,7 +147,7 @@ Terms used throughout:
   5. `fsync` the directory.
 - [x] **POL-PERSIST-004**: When editing an existing `airlock.toml`, the system shall preserve existing comments, key order, formatting and line endings (LF or CRLF) outside the changed entry, whether `network.allow` is in a `[network]` table, a multi-line array or an inline table.
 - [x] **POL-PERSIST-005**: After writing `airlock.toml`, the system shall replace the project's trust entry with the new content's hash and snapshot, and record a `policy.persisted` audit event.
-- [x] **POL-PERSIST-006**: When the writer creates `airlock.toml` during a session that applied a preset hint, the new file shall contain `extends` listing that preset.
+- [x] **POL-PERSIST-006**: When the writer creates `airlock.toml` during a session that applied a preset hint, the new file shall contain `extends` listing the presets the hint applied (POL-PROV-005), in the same order.
 
 ## Performance
 

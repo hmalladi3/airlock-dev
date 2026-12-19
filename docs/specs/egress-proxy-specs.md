@@ -53,7 +53,8 @@ Terms used throughout:
 - [x] **EGR-REQ-003**: When an allowed absolute-form `https://` request is received, the system shall originate TLS to the upstream with full verification (EGR-TLS-004) and process the request as an intercepted request.
 - [x] **EGR-REQ-004**: The system shall normalize each target host by lowercasing, IDNA-to-punycode conversion and trailing-dot removal, and shall respond `400` if normalization fails.
 - [x] **EGR-REQ-005**: The system shall match an IP-literal target only against IP-literal allow entries.
-- [x] **EGR-REQ-006**: If a target is a loopback, link-local, cloud-metadata or unspecified IP literal, then the system shall respond `403` with reason `destination_address_blocked` without consulting GATE.
+- [x] **EGR-REQ-006**: If a target is a link-local, cloud-metadata or unspecified IP literal, then the system shall respond `403` with reason `destination_address_blocked` without consulting GATE.
+- [x] **EGR-REQ-010**: When a target is the name `localhost` or a loopback IP literal, the system shall connect to the loopback address only if the port is listed in `network.loopback_ports` or the platform reports it session-listened (LNX-NET-009, MAC-NET-006), without consulting GATE's network-access decision. It shall repeat the session-listened check after connecting and, if it then fails, close the connection and refuse the request. Otherwise it shall respond `403` with reason `loopback_not_session_listener` and a body naming the port and `network.loopback_ports`.
 - [x] **EGR-REQ-007**: When a target matches no `network.allow` entry and no session approval, the system shall call GATE's network-access decision with the host, port, requesting process where known, whether a credential placeholder was seen, and, for an IP-literal target, whether it is a private address.
 - [x] **EGR-REQ-008**: When a request is denied for lack of an allow entry or approval, the system shall respond `403` with header `X-Airlock-Denied: <reason>` and a one-line body naming the host and the `network.allow` setting that would allow it.
 - [x] **EGR-REQ-009**: The system shall record a `net.request` for every `CONNECT` and forward request, and for every intercepted request, including mode (`tunnel`, `intercept` or `forward`), whether it was chained through a corporate proxy, and the decision.
@@ -152,8 +153,8 @@ Terms used throughout:
 ## Agent Environment
 
 - [x] **EGR-ENV-001**: The system shall set `HTTP_PROXY`, `HTTPS_PROXY`, `ALL_PROXY`, `http_proxy`, `https_proxy` and `all_proxy` in the agent's environment to `http://airlock:<token>@127.0.0.1:<port>`.
-- [x] **EGR-ENV-002**: The system shall set `NO_PROXY` and `no_proxy` in the agent's environment to `localhost,127.0.0.1,::1`.
-- [x] **EGR-ENV-003**: The system shall set `npm_config_proxy`, `npm_config_https_proxy`, `YARN_HTTP_PROXY`, `YARN_HTTPS_PROXY`, `CARGO_HTTP_PROXY` and `PIP_PROXY` to the proxy URL, `npm_config_noproxy` to the loopback list, and `NODE_USE_ENV_PROXY` to `1`.
+- [x] **EGR-ENV-002**: The system shall set `NO_PROXY` and `no_proxy` in the agent's environment to `localhost,127.0.0.1,::1` on Linux, and to the empty string on macOS so that proxy-aware clients send loopback HTTP to the proxy (EGR-REQ-010).
+- [x] **EGR-ENV-003**: The system shall set `npm_config_proxy`, `npm_config_https_proxy`, `YARN_HTTP_PROXY`, `YARN_HTTPS_PROXY`, `CARGO_HTTP_PROXY` and `PIP_PROXY` to the proxy URL, `npm_config_noproxy` to the `NO_PROXY` value, and `NODE_USE_ENV_PROXY` to `1`.
 - [x] **EGR-ENV-004**: The system shall set `SSL_CERT_FILE`, `REQUESTS_CA_BUNDLE`, `CURL_CA_BUNDLE`, `PIP_CERT`, `GIT_SSL_CAINFO`, `CARGO_HTTP_CAINFO`, `AWS_CA_BUNDLE`, `NIX_SSL_CERT_FILE`, `DENO_CERT` and `HEX_CACERTS_PATH` to the trust dir's `bundle.pem`, set `NODE_EXTRA_CA_CERTS` to `extra.pem`, and remove `SSL_CERT_DIR`.
 - [x] **EGR-ENV-005**: The system shall append its `GIT_CONFIG_KEY_<n>`/`GIT_CONFIG_VALUE_<n>` entries after any inherited entries without renumbering them, update `GIT_CONFIG_COUNT`, and include `http.proxy` set to the proxy URL.
 

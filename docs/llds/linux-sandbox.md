@@ -199,7 +199,7 @@ A symlink swapped after resolution can't redirect the connection.
 | Destination | Allowed when |
 |---|---|
 | Proxy loopback address and port | Always. The supervisor publishes the connecting socket's local port to EGR. |
-| Other loopback TCP | The port is in `network.loopback_ports` (POL). |
+| Other loopback TCP | The port is in `network.loopback_ports` (POL), or is **session-listened**: `/proc/net/tcp{,6}` shows a listening socket on it whose inode a session `bind` recorded. Checked again after the connect; if a host process took the port in between, the connection is shut down and the caller gets `-ECONNREFUSED`. This lets the agent `curl` the server it just started without listing the port. |
 | Non-loopback IP | **Never.** All external traffic goes through the proxy. |
 | Unix socket path | The canonical path is in `network.unix_sockets`, or lies under a `write` grant. |
 | Abstract unix socket | **Never**: no macOS equivalent, and host services listen there (X11, D-Bus). |
@@ -211,7 +211,7 @@ A symlink swapped after resolution can't redirect the connection.
 
 | Call | Behavior |
 |---|---|
-| `bind` to a loopback IP | Performed on the duplicate as given. The port is recorded as session-bound (audit and PROC). |
+| `bind` to a loopback IP | Performed on the duplicate as given. The port and the socket's inode are recorded as session-bound (audit, PROC, and the session-listened check). |
 | `bind` to `0.0.0.0` | **Rewritten** to `127.0.0.1`, same port. |
 | `bind` to `::` | **Rewritten** to `::1` when `IPV6_V6ONLY` is set on the socket. Otherwise to `::ffff:127.0.0.1`, so the many clients that hard-code `127.0.0.1` keep working. |
 | `bind` to another non-loopback IP | Denied (`-EADDRNOTAVAIL`). |

@@ -527,6 +527,7 @@ fn summary_input() -> SummaryInput {
         prompts: vec![("allowed_once".into(), 2), ("denied".into(), 1)],
         injections: 33,
         denied_hosts: (1..=7).map(|i| (format!("h{i}.example"), 10 - i)).collect(),
+        denied_loopback: vec![("localhost:5432".into(), 2)],
         denied_actions: vec![(
             "DELETE api.github.com/repos/a/b (github-rest-delete)".into(),
             1,
@@ -548,6 +549,7 @@ fn out_004_quiet() {
         denied: 0,
         prompts: vec![],
         denied_hosts: vec![],
+        denied_loopback: vec![],
         denied_actions: vec![],
         foreign_hints: vec![],
         guard_items: 0,
@@ -580,6 +582,7 @@ fn out_005_unsafe_banner() {
         denied: 0,
         prompts: vec![],
         denied_hosts: vec![],
+        denied_loopback: vec![],
         denied_actions: vec![],
         foreign_hints: vec![],
         guard_items: 0,
@@ -627,6 +630,26 @@ fn sum_001_summary() {
         assert!(s.contains(want), "{want}:\n{s}");
     }
     assert!(!s.contains("h6.example"), "at most 5 hosts");
+    // Loopback refusals point at network.loopback_ports, apart from the network.allow list.
+    let lo = s
+        .lines()
+        .position(|l| l.contains("network.loopback_ports"))
+        .unwrap_or_else(|| panic!("loopback fix line:\n{s}"));
+    assert!(
+        s.lines()
+            .nth(lo + 1)
+            .unwrap()
+            .contains("localhost:5432 (2)"),
+        "{s}"
+    );
+    let hosts = s.lines().position(|l| l.contains("network.allow")).unwrap();
+    assert!(
+        !s.lines()
+            .skip(hosts)
+            .take(6)
+            .any(|l| l.contains("localhost")),
+        "not under the network.allow fix:\n{s}"
+    );
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -906,7 +929,7 @@ fn pre_007_agent_presets_read_node_install_trees() {
     }
 }
 
-// @spec CLI-PRE-001
+// @spec CLI-PRE-001, CLI-PRE-009
 #[test]
 fn pre_001_presets() {
     let go_cache = if cfg!(target_os = "macos") {
@@ -981,6 +1004,22 @@ fn pre_001_presets() {
             &["~/go/pkg/mod", "~/go/pkg/sumdb", go_cache],
             &["proxy.golang.org", "sum.golang.org"],
         ),
+        (
+            "registries",
+            &[],
+            &[],
+            &[
+                "registry.npmjs.org",
+                "registry.yarnpkg.com",
+                "pypi.org",
+                "files.pythonhosted.org",
+                "crates.io",
+                "index.crates.io",
+                "static.crates.io",
+                "proxy.golang.org",
+                "sum.golang.org",
+            ],
+        ),
     ];
     for (name, r, w, n) in table {
         let (gr, gw, gn) = preset_lists(name);
@@ -1007,7 +1046,8 @@ fn pre_001_presets() {
             "rust",
             "node",
             "python",
-            "go"
+            "go",
+            "registries"
         ]
     );
 }

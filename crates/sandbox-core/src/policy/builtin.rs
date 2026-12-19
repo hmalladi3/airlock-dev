@@ -20,7 +20,20 @@ pub const PRESET_NAMES: &[&str] = &[
     "node",
     "python",
     "go",
+    "registries",
 ];
+
+/// The agent presets: a hint naming one also applies `registries` (POL-PROV-005).
+pub const AGENT_PRESETS: &[&str] = &["claude-code", "codex", "cursor-agent"];
+
+/// The presets a preset hint applies, in order (POL-PROV-005, POL-PERSIST-006, CLI-INIT-004).
+pub fn hint_presets(hint: &str) -> Vec<&str> {
+    if AGENT_PRESETS.contains(&hint) {
+        vec![hint, "registries"]
+    } else {
+        vec![hint]
+    }
+}
 
 // The Node install trees (CLI LLD, CLI-PRE-007) are spelled out in both agent presets: npm
 // global installs under a per-user Node manager live there, interpreter included.
@@ -84,6 +97,19 @@ write = ["{cache_home}/pip", "{cache_home}/uv"]
 allow = ["pypi.org", "files.pythonhosted.org"]
 "#;
 
+// Package downloads, network only: no cache write grants (the toolchain presets add those).
+// Publishing stays gated (package-publish) and foreign tokens stay refused (CRED-CHK-002).
+// @spec CLI-PRE-009
+const REGISTRIES: &str = r#"
+[network]
+allow = [
+    "registry.npmjs.org", "registry.yarnpkg.com",
+    "pypi.org", "files.pythonhosted.org",
+    "crates.io", "index.crates.io", "static.crates.io",
+    "proxy.golang.org", "sum.golang.org",
+]
+"#;
+
 const GO_MACOS: &str = r#"
 [filesystem]
 write = ["~/go/pkg/mod", "~/go/pkg/sumdb", "~/Library/Caches/go-build"]
@@ -110,6 +136,7 @@ pub fn preset_source(name: &str) -> Option<&'static str> {
         "python" => PYTHON,
         "go" if cfg!(target_os = "macos") => GO_MACOS,
         "go" => GO_LINUX,
+        "registries" => REGISTRIES,
         _ => return None,
     })
 }
@@ -349,7 +376,9 @@ pub fn base_layer(
                 ),
             });
         }
-        layer.extends.push(rule(h.to_string()));
+        for p in hint_presets(h) {
+            layer.extends.push(rule(p.to_string()));
+        }
     }
     let mut deny = protected_paths(platform);
     deny.push(lossy(&loc.config_dir));

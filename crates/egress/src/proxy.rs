@@ -51,6 +51,14 @@ impl Dialer for Direct {
     }
 }
 
+/// Which loopback ports the agent may reach through the proxy (EGR-REQ-010).
+pub trait Loopback: Send + Sync {
+    /// `network.loopback_ports` lists the port.
+    fn listed(&self, port: u16) -> bool;
+    /// A session process is listening on the port right now (LNX-NET-009, MAC-NET-006).
+    fn session_listened(&self, port: u16) -> bool;
+}
+
 /// Rewrites intercepted response bytes (CRED's scrubber). Called with an empty slice at the end
 /// of the body to flush what it holds back.
 pub type Scrubber = Box<dyn FnMut(&[u8]) -> Vec<u8> + Send>;
@@ -97,6 +105,8 @@ pub struct ProxyConfig {
     pub dialer: Arc<dyn Dialer>,
     /// Linux: the connect supervisor's published ports.
     pub peer_ports: Option<Arc<dyn PeerPorts>>,
+    /// The platform's loopback answers; `None` reaches nothing on loopback.
+    pub loopback: Option<Arc<dyn Loopback>>,
     /// How long to wait for a `CONNECT` client's first bytes: [`mode::PEEK_TIMEOUT`] (10 s,
     /// EGR-MODE-002) in sessions; tests shorten it.
     pub peek_timeout: Duration,
@@ -129,6 +139,7 @@ pub(crate) struct Shared {
     dns_cfg: DnsConfig,
     dialer: Arc<dyn Dialer>,
     peer_ports: Option<Arc<dyn PeerPorts>>,
+    loopback: Option<Arc<dyn Loopback>>,
     pub(crate) hooks: Arc<dyn ProxyHooks>,
     resolver: OnceLock<Resolver>,
     leaves: OnceLock<LeafCache>,
@@ -167,11 +178,36 @@ fn refusal(status: u16, reason: &str, body: String) -> Refusal {
     }
 }
 
+/// The addresses of a loopback target (`localhost`, or a loopback literal), if it is one.
+fn loopback_target(host: &Host) -> Option<Vec<IpAddr>> {
+    match host {
+        Host::Name(n) if n == "localhost" => Some(vec![
+            IpAddr::V4(std::net::Ipv4Addr::LOCALHOST),
+            IpAddr::V6(std::net::Ipv6Addr::LOCALHOST),
+        ]),
+        Host::Ip(ip) if ip.to_canonical().is_loopback() => Some(vec![ip.to_canonical()]),
+        _ => None,
+    }
+}
+
+fn loopback_refusal(hs: &str, port: u16) -> Refusal {
+    refusal(
+        403,
+        "loopback_not_session_listener",
+        format!(
+            "airlock: nothing started in this session is listening on {}; to reach a service outside the session, add {port} to network.loopback_ports",
+            hostport(hs, port)
+        ),
+    )
+}
+
 /// How a destination is reached.
 struct Route {
     /// The checked addresses; `None` when chaining by hostname.
     addrs: Option<Vec<IpAddr>>,
     via: Option<ProxyUrl>,
+    /// Allowed only as session-listened: check again once connected (EGR-REQ-010).
+    recheck: bool,
 }
 
 /// What `net.request` records about a request.
@@ -344,6 +380,9 @@ impl Shared {
                 ),
             )
         };
+        if let Some(addrs) = loopback_target(host) {
+            return self.admit_loopback(&hs, port, addrs);
+        }
         if let Host::Ip(ip) = host
             && addr::literal_blocked(*ip)
         {
@@ -461,7 +500,27 @@ impl Shared {
             }
             None => None,
         };
-        Ok(Route { addrs, via })
+        Ok(Route {
+            addrs,
+            via,
+            recheck: false,
+        })
+    }
+
+    /// The agent's own servers and `network.loopback_ports`: never through an upstream proxy,
+    /// never via GATE's network-access decision (EGR-REQ-010).
+    // @spec EGR-REQ-010
+    fn admit_loopback(&self, hs: &str, port: u16, addrs: Vec<IpAddr>) -> Result<Route, Refusal> {
+        let lb = self.loopback.as_deref();
+        let listed = lb.is_some_and(|l| l.listed(port));
+        if !listed && !lb.is_some_and(|l| l.session_listened(port)) {
+            return Err(loopback_refusal(hs, port));
+        }
+        Ok(Route {
+            addrs: Some(addrs),
+            via: None,
+            recheck: !listed,
+        })
     }
 
     // Upstream connections ---------------------------------------------------------------------
@@ -495,13 +554,24 @@ impl Shared {
         let hs = host.as_str();
         let Some(p) = &route.via else {
             let addrs = route.addrs.as_deref().unwrap_or(&[]);
-            return self.dial_addrs(addrs, port).map_err(|e| {
+            let s = self.dial_addrs(addrs, port).map_err(|e| {
                 refusal(
                     502,
                     "upstream_connect_failed",
                     format!("airlock: can't connect to {}: {e}", hostport(&hs, port)),
                 )
-            });
+            })?;
+            // The listener checked before the connect may have been replaced during it.
+            if route.recheck
+                && !self
+                    .loopback
+                    .as_deref()
+                    .is_some_and(|l| l.session_listened(port))
+            {
+                let _ = s.shutdown(Shutdown::Both);
+                return Err(loopback_refusal(&hs, port));
+            }
+            return Ok(s);
         };
         let unreachable = |e: String| {
             refusal(
@@ -1085,6 +1155,7 @@ impl Proxy {
             dns_cfg: cfg.dns,
             dialer: cfg.dialer,
             peer_ports: cfg.peer_ports,
+            loopback: cfg.loopback,
             hooks,
             resolver: OnceLock::new(),
             leaves: OnceLock::new(),

@@ -64,6 +64,7 @@ Terms used throughout:
 - [x] **MAC-NET-003**: The profile shall allow `network-bind` and `network-inbound` only for `(local tcp "localhost:*")` and for unix sockets under `write` grants.
 - [x] **MAC-NET-004**: The profile shall not allow `mach-lookup` of `com.apple.dnssd.service` or `com.apple.SystemConfiguration.DNSConfiguration`, and shall deny access to `/private/var/run/mDNSResponder`.
 - [x] **MAC-NET-005**: The profile shall never use the `remote ip` filter.
+- [x] **MAC-NET-006**: The system shall report a loopback port as session-listened only while a process inside the session's sandbox (`sandbox_check` against the slot marker, as in PROC-STOP-006) holds a listening TCP socket on that port, read at the time of the check rather than from the sampled ledger (PROC-TRACK-006).
 
 ## Profile: Escape Channels (regression)
 

@@ -26,7 +26,9 @@ mod mac {
     use sandbox_macos::profile::{Host, SlotValues, generate};
     use sandbox_macos::sandbox::MacSandbox;
     use sandbox_macos::slots::{self, Claim};
-    use sandbox_macos::track::{MacTracker, slot_marked, start_time_us, verify_for_signal};
+    use sandbox_macos::track::{
+        MacTracker, session_listens, slot_marked, start_time_us, verify_for_signal,
+    };
     use sha2::{Digest, Sha256};
 
     fn c(s: impl AsRef<[u8]>) -> CString {
@@ -1032,6 +1034,41 @@ mod mac {
         assert_eq!(Some(e.start_us), start_time_us(agent).or(Some(e.start_us)));
     }
 
+    // @spec MAC-NET-006
+    pub fn net_006_session_listened_fresh_and_sandboxed_only() {
+        let s = session();
+        let (agent, out) = s.start(
+            &s.spec(),
+            "socket 2 1 0; bind 127.0.0.1:0; listen; name; sleep 2500",
+        );
+        let t0 = Instant::now();
+        let port: u16 = loop {
+            let r = read_results(&out);
+            if r.len() > 3 {
+                break r[3].rsplit(':').next().unwrap().parse().unwrap();
+            }
+            assert!(t0.elapsed() < Duration::from_secs(5), "{r:?}");
+            std::thread::sleep(Duration::from_millis(20));
+        };
+        let marker = s.claim.marker();
+        // No tracker and no hint: read fresh, found through the all-processes pass.
+        let own = session_listens(port, &[], marker);
+        let hinted = session_listens(port, &[agent], marker);
+        // A host (unsandboxed) listener is never the session's.
+        let host = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let hostp = host.local_addr().unwrap().port();
+        let foreign = session_listens(hostp, &[agent], marker);
+        unsafe { libc::kill(agent, libc::SIGKILL) };
+        wait(agent);
+        assert!(own, "the agent's own listener on {port}");
+        assert!(hinted);
+        assert!(!foreign, "host listener on {hostp}");
+        assert!(
+            !session_listens(port, &[], marker),
+            "gone once the agent exits"
+        );
+    }
+
     // @spec PROC-STOP-006
     pub fn stop_006_verify_start_time_or_marker() {
         let s = session();
@@ -1215,6 +1252,7 @@ mod mac {
             t!(track_004_esrch_is_exit),
             t!(track_005_fork_bursts_coalesced),
             t!(track_006_listener_ledger),
+            t!(net_006_session_listened_fresh_and_sandboxed_only),
             t!(stop_006_verify_start_time_or_marker),
             t!(stop_007_sweep_kills_marked_escapes_only),
             t!(perf_001_warm_cache_under_500_us).with_ignored_flag(true),

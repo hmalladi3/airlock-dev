@@ -354,6 +354,7 @@ fn start(scrub: bool) -> Env {
             dns: DnsConfig::default(),
             dialer: dial.clone(),
             peer_ports: None,
+            loopback: None,
             peek_timeout: egress::mode::PEEK_TIMEOUT,
         },
         hooks.clone(),

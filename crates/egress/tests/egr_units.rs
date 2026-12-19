@@ -1201,6 +1201,7 @@ fn env_001_003_proxy_vars() {
         Path::new("/c/trust"),
         &env(&[("HTTPS_PROXY", "http://corp:1")]),
         &[],
+        false,
     ));
     let url = "http://airlock:tok@127.0.0.1:41000";
     for k in [
@@ -1225,6 +1226,22 @@ fn env_001_003_proxy_vars() {
     assert_eq!(m["NODE_USE_ENV_PROXY"].as_deref(), Some("1"));
 }
 
+// @spec EGR-ENV-002, EGR-ENV-003
+#[test]
+fn env_002_loopback_via_proxy_empties_no_proxy() {
+    let m = as_map(egress::env::agent_env(
+        "tok",
+        41000,
+        Path::new("/c/trust"),
+        &env(&[("NO_PROXY", "localhost,.corp")]),
+        &[],
+        true,
+    ));
+    for k in ["NO_PROXY", "no_proxy", "npm_config_noproxy"] {
+        assert_eq!(m[k].as_deref(), Some(""), "{k}");
+    }
+}
+
 // @spec EGR-ENV-004
 #[test]
 fn env_004_trust_vars() {
@@ -1234,6 +1251,7 @@ fn env_004_trust_vars() {
         Path::new("/c/trust"),
         &env(&[("SSL_CERT_DIR", "/x")]),
         &[],
+        false,
     ));
     for k in [
         "SSL_CERT_FILE",
@@ -1276,6 +1294,7 @@ fn env_005_git_config() {
         Path::new("/t"),
         &inherited,
         &extra,
+        false,
     ));
     assert_eq!(m["GIT_CONFIG_COUNT"].as_deref(), Some("4"));
     assert!(
@@ -1298,6 +1317,7 @@ fn env_005_git_config() {
         Path::new("/t"),
         &env(&[]),
         &[],
+        false,
     ));
     assert_eq!(
         (
