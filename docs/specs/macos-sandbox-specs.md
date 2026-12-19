@@ -72,7 +72,7 @@ Terms used throughout:
 - [x] **MAC-ESC-002**: A sandboxed `launchctl submit` or `launchctl bootstrap` shall neither create a launchd job nor cause its command to run.
 - [x] **MAC-ESC-003**: A sandboxed process shall be unable to create a hard link to a protected path.
 - [x] **MAC-ESC-004**: A sandboxed process shall be unable to write preferences to any domain.
-- [x] **MAC-ESC-005**: A sandboxed process shall be unable to signal a process sandboxed by a different airlock session.
+- [x] **MAC-ESC-005**: A sandboxed process shall be unable to signal a process sandboxed by a different muzzle session.
 
 ## Documented Gaps
 

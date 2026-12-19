@@ -411,7 +411,7 @@ fn user_may_replace_builtin_catalog_entry() {
     let env = EnvSnapshot::from_pairs([("GITHUB_TOKEN", "ghp_x")]);
     let mut b = base_layer(&w.loc, Platform::host(), &env, None).unwrap();
     b.kind = Some(Builtin);
-    let user = w.layer(User, "[[credentials]]\nname = \"github\"\nsource = \"os-store:airlock/github\"\ndestinations = [\"github.com\"]\n");
+    let user = w.layer(User, "[[credentials]]\nname = \"github\"\nsource = \"os-store:muzzle/github\"\ndestinations = [\"github.com\"]\n");
     let p = merge_layers(&[b, user], &w.ctx()).unwrap();
     let gh: Vec<_> = p
         .credentials
@@ -419,7 +419,7 @@ fn user_may_replace_builtin_catalog_entry() {
         .filter(|c| c.value.name == "github")
         .collect();
     assert_eq!(gh.len(), 1);
-    assert_eq!(gh[0].value.source, "os-store:airlock/github");
+    assert_eq!(gh[0].value.source, "os-store:muzzle/github");
 }
 
 // @spec POL-MERGE-003
@@ -685,7 +685,7 @@ fn protected_list() {
 
 // @spec POL-PROT-002, POL-PROT-004
 #[test]
-fn airlock_dirs_in_base_layer() {
+fn muzzle_dirs_in_base_layer() {
     let w = World::new();
     let b = base(&w);
     let has = |list: &[sandbox_core::policy::Rule<String>], p: &Path| {
@@ -804,7 +804,7 @@ fn default_provider_order() {
             .collect()
     };
     assert_eq!(ids(&w), ["builtin", "user-file", "project-file"]);
-    w.write_user_config("[managed]\npath = \"/etc/airlock/bundle.toml\"\npubkey = \"RWQ\"\n");
+    w.write_user_config("[managed]\npath = \"/etc/muzzle/bundle.toml\"\npubkey = \"RWQ\"\n");
     assert_eq!(ids(&w), ["builtin", "managed", "user-file", "project-file"]);
 }
 
@@ -889,7 +889,7 @@ fn preset_hint_applies_only_without_project_file() {
     let p = resolve(&w, &ctx, vec![Box::new(BuiltinProvider)]).unwrap();
     assert!(
         p.presets.is_empty(),
-        "hint must be ignored when airlock.toml exists"
+        "hint must be ignored when muzzle.toml exists"
     );
 
     let b = base_layer(
@@ -1557,11 +1557,63 @@ fn project_symlink_into_persistence_path_cannot_be_written() {
     );
 }
 
-/// CI's hosted runners and kernel VMs aren't the reference hardware: `AIRLOCK_PERF_RELAX=N`
+/// CI's hosted runners and kernel VMs aren't the reference hardware: `MUZZLE_PERF_RELAX=N`
 /// multiplies the budgets (CI sets 3, as for `make bench-check`, REL-BENCH-004).
 fn relax() -> u32 {
-    std::env::var("AIRLOCK_PERF_RELAX")
+    std::env::var("MUZZLE_PERF_RELAX")
         .ok()
         .and_then(|v| v.parse().ok())
         .unwrap_or(1)
+}
+
+// ------------------------------------------------------------------ POL-LEG
+
+// @spec POL-LEG-001
+#[test]
+fn leg_001_legacy_dirs_sealed() {
+    let w = World::new();
+    let b = base(&w);
+    for d in [&w.loc.config_dir, &w.loc.state_dir, &w.loc.cache_dir] {
+        let legacy = d.with_file_name("airlock");
+        assert!(
+            b.filesystem
+                .deny
+                .iter()
+                .any(|r| Path::new(&r.value) == legacy),
+            "{} must be protected: it holds the old CA key, placeholder key and audit logs",
+            legacy.display()
+        );
+    }
+}
+
+// @spec POL-LEG-003
+#[test]
+fn leg_003_legacy_user_config_refused_until_moved() {
+    let w = World::new();
+    let old = w.loc.config_dir.with_file_name("airlock");
+    fs::create_dir_all(&old).unwrap();
+    fs::write(
+        old.join("config.toml"),
+        "[network]\nallow = [\"a.example\"]\n",
+    )
+    .unwrap();
+    let providers = || -> Vec<Box<dyn PolicyProvider>> {
+        vec![
+            Box::new(BuiltinProvider),
+            Box::new(sandbox_core::policy::providers::UserFileProvider),
+        ]
+    };
+    let e = resolve(&w, &w.ctx(), providers()).unwrap_err();
+    assert_eq!(e.spec, "POL-LEG-003");
+    let new = w.loc.config_dir.join("config.toml");
+    assert!(
+        e.message
+            .contains(&old.join("config.toml").display().to_string())
+            && e.message.contains(&new.display().to_string()),
+        "{}",
+        e.message
+    );
+    // Once the new file exists, the old one is ignored.
+    w.write_user_config("[network]\nallow = [\"b.example\"]\n");
+    resolve(&w, &w.ctx(), providers()).unwrap();
 }

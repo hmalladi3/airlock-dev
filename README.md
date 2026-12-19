@@ -1,17 +1,17 @@
 <div align="center">
 
-# airlock
+# muzzle
 
 **Run autonomous coding agents unattended, in parallel, without trusting them.**
 
 <a href="LICENSE"><img src="https://img.shields.io/badge/license-Apache--2.0-blue" alt="License: Apache-2.0"></a>
-<a href="https://github.com/airlock-sh/airlock/actions/workflows/ci.yml"><img src="https://github.com/airlock-sh/airlock/actions/workflows/ci.yml/badge.svg" alt="CI"></a>
-<a href="https://github.com/airlock-sh/airlock/releases/latest"><img src="https://img.shields.io/github/v/release/airlock-sh/airlock?color=success" alt="Latest release"></a>
+<a href="https://github.com/muzzle-sh/muzzle/actions/workflows/ci.yml"><img src="https://github.com/muzzle-sh/muzzle/actions/workflows/ci.yml/badge.svg" alt="CI"></a>
+<a href="https://github.com/muzzle-sh/muzzle/releases/latest"><img src="https://img.shields.io/github/v/release/muzzle-sh/muzzle?color=success" alt="Latest release"></a>
 <a href="#install"><img src="https://img.shields.io/badge/platforms-macOS%2013%2B%20%7C%20Linux%205.13%2B-555" alt="macOS 13+ and Linux 5.13+"></a>
 <a href="#install"><img src="https://img.shields.io/badge/releases-signed%20%26%20notarized-success" alt="Signed and notarized releases"></a>
 
 <a href="docs/guide.md"><img src="https://img.shields.io/badge/docs-guide-blue?style=for-the-badge" alt="Guide"></a>
-<a href="https://github.com/airlock-sh/airlock/discussions"><img src="https://img.shields.io/badge/chat-GitHub%20Discussions-7289da?style=for-the-badge&logo=github" alt="GitHub Discussions"></a>
+<a href="https://github.com/muzzle-sh/muzzle/discussions"><img src="https://img.shields.io/badge/chat-GitHub%20Discussions-7289da?style=for-the-badge&logo=github" alt="GitHub Discussions"></a>
 <a href="SECURITY.md"><img src="https://img.shields.io/badge/security-threat%20model-orange?style=for-the-badge" alt="Security policy"></a>
 
 </div>
@@ -20,7 +20,7 @@
 API tokens, and your permission to push to `main`. One prompt injection or bad command away from a
 leaked key or a force-pushed branch, so you watch them, a few at a time.
 
-**airlock controls what the agent does on the wire.** `airlock run -- <any-command>` sends the
+**muzzle controls what the agent does on the wire.** `muzzle run -- <any-command>` sends the
 agent, and everything it spawns, through an L7 proxy that reads git's push protocol and the API
 calls it makes, holds the real credentials, and writes every decision to a hash-chained audit log.
 OS containment (Landlock + seccomp on Linux, Seatbelt on macOS) makes that proxy the only way out.
@@ -30,9 +30,9 @@ No SDK, no code changes, no Docker, and no LLM guardrail that can be talked out 
   with a reader that verifies every object's hash, so force pushes, branch deletions and pushes to
   `main` are caught whichever client sends them: no git wrapper to route around, no faked
   fast-forward.
-- **Foreign-credential refusal.** The agent holds only placeholders (`airlock_github_…`); real
+- **Foreign-credential refusal.** The agent holds only placeholders (`muzzle_github_…`); real
   tokens are added on the way out to the hosts they're bound to and scrubbed from those hosts'
-  responses. On GitHub, GitLab, Bitbucket, npm, PyPI and crates.io, any token airlock didn't issue
+  responses. On GitHub, GitLab, Bitbucket, npm, PyPI and crates.io, any token muzzle didn't issue
   is refused, which closes "push the code to the attacker's repo with the attacker's token".
 - **Semantic API gating.** Reads go through. Destructive calls stop: GraphQL mutations
   (`gh pr create`), repo deletion and settings, Actions secrets, package publishes, chat webhooks.
@@ -50,60 +50,60 @@ with [`demo/record.sh`](demo/record.sh), no API keys needed.
 ## Quickstart
 
 ```sh
-brew install airlock-sh/tap/airlock
+brew install muzzle-sh/tap/muzzle
 cd my-project
-airlock run -- claude
+muzzle run -- claude
 ```
 
 That's it. The first run asks once whether to sign Claude in (it runs `claude setup-token` and
 keeps the token out of the agent's reach) and, on macOS if you use `gh` or `go`, whether to trust
-airlock's certificate. `airlock setup` asks both ahead of time.
+muzzle's certificate. `muzzle setup` asks both ahead of time.
 
-Put `airlock run --` in front of whatever you run today, `airlock run -- <any-command>`:
+Put `muzzle run --` in front of whatever you run today, `muzzle run -- <any-command>`:
 
 ```sh
-airlock run -- claude                    # Claude Code
-airlock run -- codex                     # Codex
-airlock run -- cursor-agent              # Cursor Agent
-airlock run -- openclaw                  # OpenClaw, or any other CLI agent
-airlock run -- python my_agent.py        # your own agent or orchestrator
-airlock run -- npx -y @modelcontextprotocol/server-filesystem .   # an MCP server
+muzzle run -- claude                    # Claude Code
+muzzle run -- codex                     # Codex
+muzzle run -- cursor-agent              # Cursor Agent
+muzzle run -- openclaw                  # OpenClaw, or any other CLI agent
+muzzle run -- python my_agent.py        # your own agent or orchestrator
+muzzle run -- npx -y @modelcontextprotocol/server-filesystem .   # an MCP server
 ```
 
 Presets for `claude`, `codex` and `cursor-agent` apply by themselves, and API keys already in your
 environment (`ANTHROPIC_API_KEY`, `OPENAI_API_KEY`, `GITHUB_TOKEN`, …) are bound to their
-providers' hosts. `airlock init` is optional: it proposes an `airlock.toml` for your toolchains and
-asks `[y/N]` before writing it (`--yes` for scripts). Commit `airlock.toml`: it is the project's
-shared policy and holds no secrets. Personal changes go in `~/.config/airlock/config.toml`. To
+providers' hosts. `muzzle init` is optional: it proposes an `muzzle.toml` for your toolchains and
+asks `[y/N]` before writing it (`--yes` for scripts). Commit `muzzle.toml`: it is the project's
+shared policy and holds no secrets. Personal changes go in `~/.config/muzzle/config.toml`. To
 sandbox one MCP server from your MCP client, see [MCP servers](docs/guide.md#mcp-servers).
 
 To keep keys out of your shell environment, store them once instead (input is hidden):
 
 ```sh
-airlock secret set github      # Keychain / Secret Service; used for github.com and api.github.com
-airlock secret set anthropic   # optional: an API key instead of the claude setup-token sign-in
+muzzle secret set github      # Keychain / Secret Service; used for github.com and api.github.com
+muzzle secret set anthropic   # optional: an API key instead of the claude setup-token sign-in
 ```
 
 ## Walk away
 
 ```sh
 git switch -c agent/fix-typos
-airlock run --non-interactive -- claude --dangerously-skip-permissions \
+muzzle run --non-interactive -- claude --dangerously-skip-permissions \
   -p "Fix the typos in README.md, commit, and push this branch with git push -u origin HEAD"
 ```
 
 The model API, git and the push to `agent/fix-typos` go through untouched; the real GitHub token
 is added only on the way out. With nobody at the terminal, anything that would prompt is denied at
-once with an HTTP 403 naming the rule, the agent carries on, and airlock exits with its status.
+once with an HTTP 403 naming the rule, the agent carries on, and muzzle exits with its status.
 Then review:
 
 ```sh
-airlock sessions                  # every run: id, start, seal, exit, dir, command
-airlock replay last --denied      # what was refused, and why
-airlock verify last               # the audit log wasn't altered
+muzzle sessions                  # every run: id, start, seal, exit, dir, command
+muzzle replay last --denied      # what was refused, and why
+muzzle verify last               # the audit log wasn't altered
 ```
 
-Each `airlock run` is its own session with its own sandbox, proxy, placeholders and log, so run as
+Each `muzzle run` is its own session with its own sandbox, proxy, placeholders and log, so run as
 many as you like in parallel. The [guide](docs/guide.md) has copy-paste recipes for parallel agents
 on `git worktree`s, a `claude-safe` alias and an agent in GitHub Actions, plus the full unattended
 behavior.
@@ -122,17 +122,17 @@ behavior.
 Prompts offer allow once, for the session, always, or deny. Routine work (model APIs, package
 registries, GitHub reads, feature-branch pushes) never prompts. Allow more hosts with
 `network.allow`, or set a built-in rule to `allow` for work you want done unattended, such as
-opening pull requests. `airlock policy explain` shows what the agent can write, reach and use.
+opening pull requests. `muzzle policy explain` shows what the agent can write, reach and use.
 `ping` stays blocked, so check connectivity with `curl -sSI https://host/`.
 
-`airlock.toml` is a stable contract you can commit: a `version = 1` file keeps its meaning in
+`muzzle.toml` is a stable contract you can commit: a `version = 1` file keeps its meaning in
 every 0.x and 1.x release, and keys are only ever added. Every key is in
-[docs/airlock-toml.md](docs/airlock-toml.md).
+[docs/muzzle-toml.md](docs/muzzle-toml.md).
 
 ## How it works
 
 ```
-airlock run -- claude
+muzzle run -- claude
  ├─ kernel sandbox ─ claude, its sub-agents, MCP servers, builds
  │    (Landlock + seccomp / Seatbelt: deny by default; the project and its grants only)
  │                     │ the only route out
@@ -147,11 +147,11 @@ airlock run -- claude
 - **Egress.** The proxy resolves names itself and refuses private and loopback destinations unless
   the policy allows them. The agent reaches the dev servers it starts itself; services already
   running on your machine stay out of reach.
-- **Credentials.** Real secrets stay in airlock's process, read from your environment, a file or
-  the OS secret store (`airlock secret set`). The proxy terminates TLS for bound hosts only.
+- **Credentials.** Real secrets stay in muzzle's process, read from your environment, a file or
+  the OS secret store (`muzzle secret set`). The proxy terminates TLS for bound hosts only.
 - **Guard.** Git hooks and config keys that would run code outside the sandbox are quarantined or
-  reverted; `airlock guard review` restores what you want.
-- **Audit.** `airlock replay` shows a session, `airlock verify` checks its chain, `airlock export`
+  reverted; `muzzle guard review` restores what you want.
+- **Audit.** `muzzle replay` shows a session, `muzzle verify` checks its chain, `muzzle export`
   writes it with secrets redacted.
 
 Setup costs under 1.5 ms, and the proxy well under a millisecond per request (`make bench` on
@@ -160,14 +160,14 @@ v0.1.1, [result file](bench/results/published/macos-arm64.json); method in
 
 | | macOS 15.6, Apple M4 | Bar |
 |---|---|---|
-| airlock's pre-spawn setup, p50 / p95 | 1.45 / 1.74 ms | p50 < 1.5 ms |
+| muzzle's pre-spawn setup, p50 / p95 | 1.45 / 1.74 ms | p50 < 1.5 ms |
 | Launch until the agent execs, over launching it directly, p50 | 5.32 ms | published |
 | Added latency per proxied request, p99 (tunnel / intercept / with credential swap and scrub) | 0.00 / 0.02 / 0.14 ms | < 1 ms |
-| Idle rss of the airlock process | 6.5 MB | < 15 MB |
+| Idle rss of the muzzle process | 6.5 MB | < 15 MB |
 
 ## Threat model
 
-airlock defends against a prompt-injected or rogue agent, and everything it starts, acting with
+muzzle defends against a prompt-injected or rogue agent, and everything it starts, acting with
 your uid inside the session. It does not defend against root or kernel compromise, against you, or
 against processes outside the session. See [SECURITY.md](SECURITY.md).
 
@@ -177,7 +177,7 @@ against processes outside the session. See [SECURITY.md](SECURITY.md).
   address, so a process may accept connections from the LAN on a port it binds. Outbound traffic
   stays confined to the proxy and the allowed loopback ports.
 - **macOS: sandboxed processes can read the environment of other processes owned by the same
-  user** (`KERN_PROCARGS2`). airlock zeroes secrets in its own environment and never puts real
+  user** (`KERN_PROCARGS2`). muzzle zeroes secrets in its own environment and never puts real
   credentials in the agent's; other programs you run may keep secrets in theirs.
 - **Linux: other processes' command lines are visible** in `/proc`, as to any user running `ps`;
   their environment and memory are not.
@@ -187,11 +187,11 @@ against processes outside the session. See [SECURITY.md](SECURITY.md).
 - **The guard acts after the write**, leaving a short window in which a program outside the session
   could run a planted hook.
 - **Blocked file access isn't in the audit log yet.** The kernel enforces it, but
-  `airlock replay --denied` lists only network, proxy and gate denials in v0.1.
+  `muzzle replay --denied` lists only network, proxy and gate denials in v0.1.
 - **New ptys are off by default** (pexpect, node-pty, `script`), since allowing them lets the agent
   open your other terminals. `[terminal] new_ptys = true` in your user config turns them on.
 - **Keychain-only clients** (such as Claude Code's subscription login) can't reach the Keychain
-  from inside the sandbox; the first run's token sign-in or `airlock secret set` covers them.
+  from inside the sandbox; the first run's token sign-in or `muzzle secret set` covers them.
 
 ## Install
 
@@ -199,24 +199,24 @@ Every method installs the same single static binary:
 
 ```sh
 # Homebrew (macOS and Linux)
-brew install airlock-sh/tap/airlock
+brew install muzzle-sh/tap/muzzle
 
 # Install script: any Linux distro or macOS, verifies the release signature, installs to
 # ~/.local/bin without sudo
-curl -fsSL https://github.com/airlock-sh/airlock/releases/latest/download/install.sh | sh
+curl -fsSL https://github.com/muzzle-sh/muzzle/releases/latest/download/install.sh | sh
 
 # Debian / Ubuntu, Fedora / RHEL / openSUSE: download the package from the latest release
-sudo apt install ./airlock_<version>-1_amd64.deb        # or _arm64.deb
-sudo dnf install ./airlock-<version>-1.x86_64.rpm       # or .aarch64.rpm
+sudo apt install ./muzzle_<version>-1_amd64.deb        # or _arm64.deb
+sudo dnf install ./muzzle-<version>-1.x86_64.rpm       # or .aarch64.rpm
 
 # Arch, EndeavourOS, Manjaro (AUR)
-yay -S airlock-bin
+yay -S muzzle-bin
 
 # Nix / NixOS
-nix run github:airlock-sh/airlock                # or: nix profile install github:airlock-sh/airlock
+nix run github:muzzle-sh/muzzle                # or: nix profile install github:muzzle-sh/muzzle
 
 # From source (Rust 1.99+, as pinned in rust-toolchain.toml; unsigned)
-cargo install --locked --git https://github.com/airlock-sh/airlock airlock
+cargo install --locked --git https://github.com/muzzle-sh/muzzle muzzle
 ```
 
 Releases are signed with minisign (`SHA256SUMS` covers every archive and package), and macOS
@@ -228,11 +228,11 @@ RWQPK9JExNrr0XsBYeGQqKxCU9Xaeo9lfepqIqFWG8vg47Stpfw5Pi0/
 
 Verify with `minisign -Vm SHA256SUMS -P RWQPK9JExNrr0XsBYeGQqKxCU9Xaeo9lfepqIqFWG8vg47Stpfw5Pi0/`.
 macOS needs 13 or newer (CI tests 15 and 26). Linux needs kernel 5.13 or newer for Landlock (CI
-tests 5.13 through the latest stable). `airlock doctor` reports what your system supports.
+tests 5.13 through the latest stable). `muzzle doctor` reports what your system supports.
 
 ## Extending
 
-airlock reads policy and writes audit through two traits in `sandbox-core`: `PolicyProvider` and
+muzzle reads policy and writes audit through two traits in `sandbox-core`: `PolicyProvider` and
 `AuditSink`, with local-file implementations in v1. The trait API is unstable before 1.0; see
 [CONTRIBUTING.md](CONTRIBUTING.md).
 

@@ -1,5 +1,5 @@
 #!/bin/sh
-# Build the official public repository (github.com/airlock-sh/airlock) from this development
+# Build the official public repository (github.com/muzzle-sh/muzzle) from this development
 # repository's committed HEAD.
 #
 #   scripts/export-official.sh <dest>                a new repo: one fresh commit, no history
@@ -18,7 +18,7 @@ git -C "$repo" diff --quiet HEAD || { echo "export: uncommitted changes; commit 
 version=$(sed -n 's/^version = "\(.*\)"/\1/p' "$repo/Cargo.toml" | head -1)
 if [ -e "$dest" ]; then
     [ -n "$message" ] || { echo "export: $dest exists; give a commit message to update it" >&2; exit 1; }
-    [ "$(git -C "$dest" remote get-url origin 2>/dev/null)" = git@github.com:airlock-sh/airlock.git ] \
+    [ "$(git -C "$dest" remote get-url origin 2>/dev/null)" = git@github.com:muzzle-sh/muzzle.git ] \
         || { echo "export: $dest is not the official repository" >&2; exit 1; }
     [ -z "$(git -C "$dest" status --porcelain)" ] || { echo "export: $dest has uncommitted changes" >&2; exit 1; }
 fi
@@ -70,7 +70,7 @@ else
     cd "$real_dest"
     git init -q -b main
     git add -A
-    as_maintainer commit -q -m "airlock v$version"
-    git remote add origin git@github.com:airlock-sh/airlock.git
+    as_maintainer commit -q -m "muzzle v$version"
+    git remote add origin git@github.com:muzzle-sh/muzzle.git
 fi
-echo "exported airlock v$version to $real_dest ($(git ls-files | wc -l | tr -d ' ') files, commit $(git rev-parse --short HEAD))"
+echo "exported muzzle v$version to $real_dest ($(git ls-files | wc -l | tr -d ' ') files, commit $(git rev-parse --short HEAD))"

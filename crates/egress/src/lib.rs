@@ -1,6 +1,6 @@
 //! The egress proxy (EGR): listener and client authentication, strict HTTP/1.1 handling, the
 //! allowlist and destination checks, DNS, tunnel vs interception, upstream connections and the
-//! corporate proxy, the airlock CA and trust files, and the agent's proxy environment.
+//! corporate proxy, the muzzle CA and trust files, and the agent's proxy environment.
 
 pub mod addr;
 pub mod auth;

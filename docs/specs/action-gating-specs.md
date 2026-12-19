@@ -3,7 +3,7 @@
 **LLD:** `docs/llds/action-gating.md` · **Prefix:** `GATE`
 
 Terms used throughout:
-- **Interactive**: as defined by CLI-INT-001 (stdin is a terminal, stdout is a terminal, airlock is in the terminal's foreground process group at start, and `--non-interactive` is not set).
+- **Interactive**: as defined by CLI-INT-001 (stdin is a terminal, stdout is a terminal, muzzle is in the terminal's foreground process group at start, and `--non-interactive` is not set).
 - **Evaluated request**: an intercepted request, a TLS-originated `https://` forward request, or a plain-HTTP forward request (EGR).
 - **Session key**: for a network-access prompt, `host:port`; for an action prompt, the matched rule ids, `host:port`, method and concrete path, plus, for a git push, the repository path and the set of refs pushed.
 - **Overlay**: the prompt drawn through PROC's pause/overlay/resume operations (PROC-PTY-003).
@@ -80,7 +80,7 @@ Terms used throughout:
 ## Prompt Presentation
 
 - [x] **GATE-UI-001**: When opening a prompt, the system shall pause agent output (PROC-PTY-003), take the overlay, discard pending terminal input with `tcflush(TCIFLUSH)`, save the cursor, reset graphic attributes, show the cursor, and disable mouse reporting and bracketed paste.
-- [x] **GATE-UI-002**: The prompt shall show the session sigil (4 random characters, also printed in airlock's startup line), the requesting process where known, the host and port, and for action prompts the class, method, concrete path, matched rule ids and each rule's reason.
+- [x] **GATE-UI-002**: The prompt shall show the session sigil (4 random characters, also printed in muzzle's startup line), the requesting process where known, the host and port, and for action prompts the class, method, concrete path, matched rule ids and each rule's reason.
 - [x] **GATE-UI-003**: When the target is a private IP literal, the prompt shall state that it is a private network address and show it.
 - [x] **GATE-UI-004**: The system shall display every host, path, process name and reason in a prompt with control, bidi and zero-width characters escaped, and truncate hosts beyond 253 characters, paths beyond 120 and reasons beyond 160 with a middle ellipsis.
 - [x] **GATE-UI-005**: The system shall prefix each displayed rule reason with the layer that supplied it: `[builtin]`, `[preset]`, `[managed]`, `[user]` or `[project]`.
@@ -107,7 +107,7 @@ Terms used throughout:
 - [x] **GATE-Q-003**: When a queued request's client connection closes, the system shall drop that waiter, and remove the queued prompt with outcome `cancelled` if no waiters remain. A shown prompt shall stay until decided.
 - [x] **GATE-Q-004**: When the session becomes degraded, the system shall resolve every queued and shown prompt as deny with reason `audit_degraded` and close the overlay (AUD-FAIL-003).
 - [x] **GATE-Q-005**: When shutdown begins or the agent exits, the system shall resolve every queued and shown prompt as deny with reason `shutdown` and close the overlay before PROC restores the terminal.
-- [x] **GATE-Q-006**: When airlock receives `SIGTSTP` while a prompt is shown, the system shall close the overlay and return the prompt to the head of the queue. On `SIGCONT`, it shall redraw it with a fresh timeout and a fresh input guard (GATE-UI-006).
+- [x] **GATE-Q-006**: When muzzle receives `SIGTSTP` while a prompt is shown, the system shall close the overlay and return the prompt to the head of the queue. On `SIGCONT`, it shall redraw it with a fresh timeout and a fresh input guard (GATE-UI-006).
 - [x] **GATE-Q-007**: When the developer has denied the same session key twice in a session, the system shall deny later requests with that key without prompting, with reason `auto_denied_repeat`.
 - [x] **GATE-Q-008**: When more than 10 prompts have been shown within 60 s, the system shall deny everything that would prompt for the next 5 minutes with reason `auto_denied_flood`, and show one notice offering `k` to keep prompting. Deduplicated and auto-denied requests shall not count as shown prompts.
 - [x] **GATE-Q-009**: When the developer presses `k` on the flood notice after the input guard, the system shall end the auto-deny period and record `gate.decision` with outcome `flood_override`.
@@ -132,12 +132,12 @@ Terms used throughout:
 - [x] **GATE-GRD-010**: When a guarded config file changes so that a dangerous key differs from the snapshot, the system shall rewrite the file with the dangerous keys restored to their snapshot values. It shall keep other changes and formatting, write through an exclusively created `config.lock`, retried for up to 1 s and then bypassed, and rename into place. It shall record `guard.revert` with the key names.
 - [x] **GATE-GRD-011**: When the `{project}/.git` entry changes identity or its `gitdir:` target changes, the system shall re-resolve `<gitdir>`, open new directory handles, re-arm watches, and guard the new gitdir against an empty baseline: quarantine every hook and revert every dangerous key to absent. It shall record `guard.revert` with reason `gitdir_changed`.
 - [x] **GATE-GRD-012**: When shutdown begins, the system shall compare every guarded file with its snapshot and apply GATE-GRD-009 and GATE-GRD-010 before PROC restores the terminal.
-- [x] **GATE-GRD-013**: At session start, when `<state dir>/guard/` holds unresolved quarantine items (GATE-GRD-018) from a session with no seal, the system shall print their count and the `airlock guard review <session>` command.
+- [x] **GATE-GRD-013**: At session start, when `<state dir>/guard/` holds unresolved quarantine items (GATE-GRD-018) from a session with no seal, the system shall print their count and the `muzzle guard review <session>` command.
 - [x] **GATE-GRD-014**: When an interactive session ends with quarantined hooks, reverted keys, or changed review files, the system shall show a review overlay listing each item with a sanitized diff:
   - quarantined and reverted items default to staying blocked, and `r` followed by `Enter` restores the agent's version, recorded as `guard.restored`;
   - review files default to kept, and `v` followed by `Enter` reverts to the snapshot;
   - the system shall record each item's outcome in `guard.review`.
-- [x] **GATE-GRD-015**: When a non-interactive session ends with guard items, the system shall print their counts and `airlock guard review <session>` to stderr, keep blocked items blocked, and record `guard.review` with outcome `deferred_noninteractive`.
+- [x] **GATE-GRD-015**: When a non-interactive session ends with guard items, the system shall print their counts and `muzzle guard review <session>` to stderr, keep blocked items blocked, and record `guard.review` with outcome `deferred_noninteractive`.
 - [x] **GATE-GRD-016**: While the session is degraded, the system shall continue quarantining and reverting.
 - [x] **GATE-GRD-017**: The system shall record the project directory's device, inode and path as the `project` record of the session's guard snapshot. For each quarantined hook and each reverted config file, it shall store the agent's version in the session's quarantine directory and append a `quarantine/manifest` record with its number, kind (`hook`, `link` or `config`), original mode, stored file name and path relative to `{project}`.
 - [x] **GATE-GRD-018**: When a review decides a quarantined item (`restored` or `kept_blocked`), the system shall append its number and outcome to `quarantine/resolved`. The system shall treat an item as unresolved when it is the latest manifest record for its path and has no `resolved` line.

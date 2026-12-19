@@ -328,12 +328,12 @@ fn lossy(p: &Path) -> String {
 }
 
 /// Build the base layer: base grants, protected and persistence paths including the resolved
-/// airlock dirs (POL-PROT-002, POL-PROT-004), the active catalog entries (POL-PROV-007) and the
+/// muzzle dirs (POL-PROT-002, POL-PROT-004), the active catalog entries (POL-PROV-007) and the
 /// preset hint as an implicit `extends` (POL-PROV-005).
 ///
 /// The fixed content is built directly rather than parsed, to stay inside the resolution budget
 /// (POL-PERF-001); each rule gets its own provenance line in `builtin:base`.
-// @spec POL-PROT-002, POL-PROT-004, POL-PROV-005, POL-PROV-007, CLI-BASE-001
+// @spec POL-PROT-002, POL-PROT-004, POL-PROV-005, POL-PROV-007, CLI-BASE-001, POL-LEG-001
 pub fn base_layer(
     loc: &Locations,
     platform: Platform,
@@ -383,6 +383,8 @@ pub fn base_layer(
     let mut deny = protected_paths(platform);
     deny.push(lossy(&loc.config_dir));
     deny.push(lossy(&loc.state_dir));
+    // The old name's dirs hold the old CA key, the placeholder key and audit logs (POL-LEG-001).
+    deny.extend(loc.legacy_dirs().iter().map(|d| lossy(d)));
     let mut deny_write = persistence_paths(platform);
     deny_write.push(lossy(&loc.cache_dir));
     dedup(&mut deny);
@@ -443,7 +445,7 @@ impl PolicyProvider for BuiltinProvider {
     // @spec POL-PROV-002, POL-PROV-005
     fn load(&self, ctx: &LoadContext) -> Result<Vec<PolicyLayer>, PolicyError> {
         let has_project_file =
-            std::fs::symlink_metadata(ctx.project_root.join("airlock.toml")).is_ok();
+            std::fs::symlink_metadata(ctx.project_root.join("muzzle.toml")).is_ok();
         let hint = if has_project_file {
             None
         } else {

@@ -269,7 +269,7 @@ impl Inner {
             return Res {
                 verdict: deny(
                     "shutdown",
-                    format!("airlock: {what} denied: the session is ending (shutdown)\n"),
+                    format!("muzzle: {what} denied: the session is ending (shutdown)\n"),
                 ),
                 outcome: "shutdown",
             };
@@ -301,7 +301,7 @@ impl Inner {
                 verdict: deny(
                     "auto_denied_flood",
                     format!(
-                        "airlock: {what} denied: too many requests needing approval; auto-denying for 5 min (auto_denied_flood)\n"
+                        "muzzle: {what} denied: too many requests needing approval; auto-denying for 5 min (auto_denied_flood)\n"
                     ),
                 ),
                 outcome: "auto_denied_flood",
@@ -312,7 +312,7 @@ impl Inner {
                 verdict: deny(
                     "auto_denied_repeat",
                     format!(
-                        "airlock: {what} denied: you denied it twice this session (auto_denied_repeat)\n"
+                        "muzzle: {what} denied: you denied it twice this session (auto_denied_repeat)\n"
                     ),
                 ),
                 outcome: "auto_denied_repeat",
@@ -336,7 +336,7 @@ impl Inner {
                         verdict: deny(
                             "prompt_queue_full",
                             format!(
-                                "airlock: {what} denied: too many prompts are waiting (prompt_queue_full)\n"
+                                "muzzle: {what} denied: too many prompts are waiting (prompt_queue_full)\n"
                             ),
                         ),
                         outcome: "prompt_queue_full",
@@ -390,7 +390,7 @@ impl Inner {
     }
 
     fn degraded_body(&self, what: &str) -> String {
-        format!("airlock: {what} denied: the audit log is unavailable (audit_degraded)\n")
+        format!("muzzle: {what} denied: the audit log is unavailable (audit_degraded)\n")
     }
 
     /// Resolve every queued prompt (the shown one is resolved by the worker).
@@ -399,7 +399,7 @@ impl Inner {
         for id in queued {
             if let Some(e) = st.entries.get_mut(&id) {
                 e.res = Some(Res {
-                    verdict: deny(reason, format!("airlock: request denied ({reason})\n")),
+                    verdict: deny(reason, format!("muzzle: request denied ({reason})\n")),
                     outcome: reason,
                 });
             }
@@ -503,7 +503,7 @@ impl Inner {
                 Res {
                     verdict: deny(
                         "shutdown",
-                        "airlock: request denied: the session is ending (shutdown)\n".into(),
+                        "muzzle: request denied: the session is ending (shutdown)\n".into(),
                     ),
                     outcome: "shutdown",
                 },
@@ -587,7 +587,7 @@ impl Inner {
                         verdict: deny(
                             "timeout",
                             format!(
-                                "airlock: {}:{} was not approved in time (timeout)\n",
+                                "muzzle: {}:{} was not approved in time (timeout)\n",
                                 view.host, view.port
                             ),
                         ),
@@ -632,7 +632,7 @@ impl Inner {
                             verdict: deny(
                                 "user_cancelled",
                                 format!(
-                                    "airlock: {}:{} was denied by the developer (user_cancelled)\n",
+                                    "muzzle: {}:{} was denied by the developer (user_cancelled)\n",
                                     view.host, view.port
                                 ),
                             ),
@@ -753,7 +753,7 @@ impl Gate {
         });
         let w = inner.clone();
         std::thread::Builder::new()
-            .name("airlock-gate-prompt".into())
+            .name("muzzle-gate-prompt".into())
             .spawn(move || w.worker())
             .expect("spawn the prompt thread");
         Gate { inner }
@@ -802,7 +802,7 @@ impl Gate {
             return finish(
                 deny(
                     "not_allowlisted",
-                    format!("airlock: {key} is not in network.allow (not_allowlisted)\n"),
+                    format!("muzzle: {key} is not in network.allow (not_allowlisted)\n"),
                 ),
                 "deny",
             );
@@ -812,7 +812,7 @@ impl Gate {
         }
         if !i.cfg.interactive {
             let body = format!(
-                "airlock: {key} is not in network.allow and this session is non-interactive (denied_noninteractive); add \"{}\" to network.allow in airlock.toml to allow it\n",
+                "muzzle: {key} is not in network.allow and this session is non-interactive (denied_noninteractive); add \"{}\" to network.allow in muzzle.toml to allow it\n",
                 if d.port == 443 {
                     d.host.clone()
                 } else {
@@ -880,7 +880,7 @@ impl Gate {
                     .find(|r| r.action == Action::Deny)
                     .expect("a deny rule");
                 let body = format!(
-                    "airlock: {what} denied by gate rule {} ({}): {}\n",
+                    "muzzle: {what} denied by gate rule {} ({}): {}\n",
                     r.id,
                     layer_name(r.layer),
                     ui::sanitize(&r.reason, ui::REASON_CAP)
@@ -919,7 +919,7 @@ impl Gate {
         }
         if !i.cfg.interactive {
             let body = format!(
-                "airlock: {what} needs approval under gate rule {} and this session is non-interactive (denied_noninteractive); set its action to \"allow\" in a [[gate]] entry of your user config to allow it\n",
+                "muzzle: {what} needs approval under gate rule {} and this session is non-interactive (denied_noninteractive); set its action to \"allow\" in a [[gate]] entry of your user config to allow it\n",
                 ids.join(", ")
             );
             return finish(deny("denied_noninteractive", body), "denied_noninteractive");

@@ -17,8 +17,8 @@ fn host() -> Host {
 fn slot() -> SlotValues {
     SlotValues {
         proxy_port: 51234,
-        tmp_dir: "/Users/u/.local/state/airlock/slots/3/tmp".into(),
-        marker: "/Users/u/.local/state/airlock/slots/3/marker-abcd".into(),
+        tmp_dir: "/Users/u/.local/state/muzzle/slots/3/tmp".into(),
+        marker: "/Users/u/.local/state/muzzle/slots/3/marker-abcd".into(),
     }
 }
 
@@ -590,14 +590,14 @@ fn fs_005_trailing_explicit_denies() {
 fn fs_005_slot_grants_follow_the_state_dir_deny() {
     // The real session protects the whole state dir (POL-PROT-002), which holds the slot dir.
     let s = SandboxSpec {
-        deny: vec!["/Users/u/.local/state/airlock".into()],
+        deny: vec!["/Users/u/.local/state/muzzle".into()],
         ..Default::default()
     };
     let f = forms(&generate(&s, &slot(), &host()).text);
     let deny = f
         .iter()
         .position(|x| {
-            x == "(deny file-read* file-write* (subpath \"/Users/u/.local/state/airlock\"))"
+            x == "(deny file-read* file-write* (subpath \"/Users/u/.local/state/muzzle\"))"
         })
         .expect("state dir deny");
     let tmp = f

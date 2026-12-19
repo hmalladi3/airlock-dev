@@ -7,7 +7,7 @@ use sandbox_core::policy::EnvSnapshot;
 pub const LOOPBACK_NO_PROXY: &str = "localhost,127.0.0.1,::1";
 
 pub fn proxy_url(token: &str, port: u16) -> String {
-    format!("http://airlock:{token}@127.0.0.1:{port}")
+    format!("http://muzzle:{token}@127.0.0.1:{port}")
 }
 
 const PROXY_VARS: &[&str] = &[

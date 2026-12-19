@@ -195,7 +195,7 @@ fn loopback_refusal(hs: &str, port: u16) -> Refusal {
         403,
         "loopback_not_session_listener",
         format!(
-            "airlock: nothing started in this session is listening on {}; to reach a service outside the session, add {port} to network.loopback_ports",
+            "muzzle: nothing started in this session is listening on {}; to reach a service outside the session, add {port} to network.loopback_ports",
             hostport(hs, port)
         ),
     )
@@ -257,7 +257,7 @@ fn has_token(h: &[(String, Vec<u8>)], name: &str, token: &str) -> bool {
 }
 
 fn error_response(r: &Refusal, close: bool) -> Vec<u8> {
-    let mut extra = vec![("X-Airlock-Denied", r.reason.as_str())];
+    let mut extra = vec![("X-Muzzle-Denied", r.reason.as_str())];
     if close {
         extra.push(("Connection", "close"));
     }
@@ -375,7 +375,7 @@ impl Shared {
                 403,
                 "destination_address_blocked",
                 format!(
-                    "airlock: {} resolves only to addresses airlock never connects to",
+                    "muzzle: {} resolves only to addresses muzzle never connects to",
                     hostport(&hs, port)
                 ),
             )
@@ -426,7 +426,7 @@ impl Shared {
                         403,
                         &reason,
                         format!(
-                            "airlock: {} is not allowed; add \"{entry}\" to network.allow to allow it",
+                            "muzzle: {} is not allowed; add \"{entry}\" to network.allow to allow it",
                             hostport(&hs, port)
                         ),
                     ));
@@ -445,21 +445,21 @@ impl Shared {
                 return Err(refusal(
                     503,
                     "dns_busy",
-                    format!("airlock: too many DNS lookups in flight; retry {hs}"),
+                    format!("muzzle: too many DNS lookups in flight; retry {hs}"),
                 ));
             }
             (None, Err(DnsError::Timeout)) => {
                 return Err(refusal(
                     502,
                     "dns_timeout",
-                    format!("airlock: DNS lookup for {hs} timed out"),
+                    format!("muzzle: DNS lookup for {hs} timed out"),
                 ));
             }
             (None, Err(DnsError::Failed(e))) => {
                 return Err(refusal(
                     502,
                     "dns_failed",
-                    format!("airlock: can't resolve {hs}: {e}"),
+                    format!("muzzle: can't resolve {hs}: {e}"),
                 ));
             }
         };
@@ -488,7 +488,7 @@ impl Shared {
                                     403,
                                     "private_address_needs_allow",
                                     format!(
-                                        "airlock: {} resolves to a private network address ({ip}); add \"{entry}\" to network.allow to reach it",
+                                        "muzzle: {} resolves to a private network address ({ip}); add \"{entry}\" to network.allow to reach it",
                                         hostport(&hs, port)
                                     ),
                                 )
@@ -558,7 +558,7 @@ impl Shared {
                 refusal(
                     502,
                     "upstream_connect_failed",
-                    format!("airlock: can't connect to {}: {e}", hostport(&hs, port)),
+                    format!("muzzle: can't connect to {}: {e}", hostport(&hs, port)),
                 )
             })?;
             // The listener checked before the connect may have been replaced during it.
@@ -578,7 +578,7 @@ impl Shared {
                 502,
                 "upstream_proxy_unreachable",
                 format!(
-                    "airlock: can't reach the upstream proxy {}: {e}",
+                    "muzzle: can't reach the upstream proxy {}: {e}",
                     hostport(&p.host, p.port)
                 ),
             )
@@ -610,7 +610,7 @@ impl Shared {
                     502,
                     "upstream_proxy_malformed",
                     format!(
-                        "airlock: the upstream proxy {} sent no valid response to CONNECT",
+                        "muzzle: the upstream proxy {} sent no valid response to CONNECT",
                         hostport(&p.host, p.port)
                     ),
                 ));
@@ -622,7 +622,7 @@ impl Shared {
                 502,
                 "upstream_proxy_auth",
                 format!(
-                    "airlock: the upstream proxy {} requires an authentication scheme other than Basic",
+                    "muzzle: the upstream proxy {} requires an authentication scheme other than Basic",
                     hostport(&p.host, p.port)
                 ),
             )),
@@ -630,7 +630,7 @@ impl Shared {
                 502,
                 "upstream_proxy_refused",
                 format!(
-                    "airlock: the upstream proxy refused CONNECT {} ({st})",
+                    "muzzle: the upstream proxy refused CONNECT {} ({st})",
                     hostport(&hs, port)
                 ),
             )),
@@ -671,7 +671,7 @@ impl Shared {
     ) -> Result<Box<rustls::StreamOwned<rustls::ClientConnection, TcpStream>>, Refusal> {
         let hs = host.as_str();
         let fail = |reason: &str, e: String| {
-            refusal(502, reason, format!("airlock: TLS to {hs} failed: {e}"))
+            refusal(502, reason, format!("muzzle: TLS to {hs} failed: {e}"))
         };
         let mut cfg = (*self
             .tls_base()
@@ -1168,7 +1168,7 @@ impl Proxy {
         });
         let s2 = sh.clone();
         std::thread::Builder::new()
-            .name("airlock-proxy".into())
+            .name("muzzle-proxy".into())
             .spawn(move || accept_loop(s2, listener, rd))?;
         Ok(Proxy {
             sh,
@@ -1258,7 +1258,7 @@ fn accept_loop(sh: Arc<Shared>, l: TcpListener, wake: OwnedFd) {
                     let guard = sh.register(&c);
                     let s2 = sh.clone();
                     let spawned = std::thread::Builder::new()
-                        .name("airlock-proxy-conn".into())
+                        .name("muzzle-proxy-conn".into())
                         .spawn(move || {
                             let _g = guard;
                             handle(&s2, _g.id, c, peer);
@@ -1290,7 +1290,7 @@ fn accept_loop(sh: Arc<Shared>, l: TcpListener, wake: OwnedFd) {
                     let guard = sh.register(&c);
                     let s2 = sh.clone();
                     let _ = std::thread::Builder::new()
-                        .name("airlock-proxy-conn".into())
+                        .name("muzzle-proxy-conn".into())
                         .spawn(move || {
                             let _g = guard;
                             handle(&s2, _g.id, c, peer);
@@ -1343,11 +1343,7 @@ fn serve_client(
             Err(_) => {
                 sh.record(&NO_HOST, "deny", Some("malformed_request"));
                 let _ = c.write_all(&error_response(
-                    &refusal(
-                        400,
-                        "malformed_request",
-                        "airlock: malformed request".into(),
-                    ),
+                    &refusal(400, "malformed_request", "muzzle: malformed request".into()),
                     true,
                 ));
                 return;
@@ -1363,7 +1359,7 @@ fn serve_client(
             AuthResult::Missing => {
                 let _ = c.write_all(&http1::response(
                     407,
-                    &[("Proxy-Authenticate", "Basic realm=\"airlock\"")],
+                    &[("Proxy-Authenticate", "Basic realm=\"muzzle\"")],
                     "",
                 ));
                 if framing != Framing::None {
@@ -1377,7 +1373,7 @@ fn serve_client(
                     let _ = c.write_all(&http1::response(
                         407,
                         &[
-                            ("Proxy-Authenticate", "Basic realm=\"airlock\""),
+                            ("Proxy-Authenticate", "Basic realm=\"muzzle\""),
                             ("Connection", "close"),
                         ],
                         "",
@@ -1392,8 +1388,7 @@ fn serve_client(
                 &refusal(
                     503,
                     "audit_degraded",
-                    "airlock: the session audit log is degraded; network access is suspended"
-                        .into(),
+                    "muzzle: the session audit log is degraded; network access is suspended".into(),
                 ),
                 true,
             ));
@@ -1403,7 +1398,7 @@ fn serve_client(
             Ok(t) => t,
             Err(_) => {
                 sh.record(&rec0, "deny", Some("malformed_request"));
-                let _ = c.write_all(&error_response(&refusal(400, "malformed_request", "airlock: the proxy accepts CONNECT and absolute-form http:// and https:// requests".into()), true));
+                let _ = c.write_all(&error_response(&refusal(400, "malformed_request", "muzzle: the proxy accepts CONNECT and absolute-form http:// and https:// requests".into()), true));
                 return;
             }
         };
@@ -1442,7 +1437,7 @@ fn close_gracefully(c: &TcpStream) {
 fn invalid_host(sh: &Shared, method: &str, c: &mut dyn Write) {
     sh.record(&Rec { method, ..NO_HOST }, "deny", Some("invalid_host"));
     let _ = c.write_all(&error_response(
-        &refusal(400, "invalid_host", "airlock: invalid host name".into()),
+        &refusal(400, "invalid_host", "muzzle: invalid host name".into()),
         true,
     ));
 }
@@ -1591,7 +1586,7 @@ fn untrusted_alert(e: &std::io::Error) -> bool {
     )
 }
 
-/// Terminate the client's TLS with an airlock leaf and process its requests (EGR-TLS).
+/// Terminate the client's TLS with a muzzle leaf and process its requests (EGR-TLS).
 // @spec EGR-TLS-003, EGR-TLS-007
 #[allow(clippy::too_many_arguments)]
 fn intercept(
@@ -1713,11 +1708,7 @@ fn intercept(
             Err(_) => {
                 sh.record(&rec, "deny", Some("malformed_request"));
                 let _ = t.write_all(&error_response(
-                    &refusal(
-                        400,
-                        "malformed_request",
-                        "airlock: malformed request".into(),
-                    ),
+                    &refusal(400, "malformed_request", "muzzle: malformed request".into()),
                     true,
                 ));
                 return;
@@ -1740,7 +1731,7 @@ fn intercept(
                 &refusal(
                     421,
                     "host_mismatch",
-                    format!("airlock: this connection is for {}", hostport(&hs, port)),
+                    format!("muzzle: this connection is for {}", hostport(&hs, port)),
                 ),
                 framing != Framing::None,
             ));
@@ -1755,8 +1746,7 @@ fn intercept(
                 &refusal(
                     503,
                     "audit_degraded",
-                    "airlock: the session audit log is degraded; network access is suspended"
-                        .into(),
+                    "muzzle: the session audit log is degraded; network access is suspended".into(),
                 ),
                 true,
             ));
@@ -1868,7 +1858,7 @@ fn forward(
                 &refusal(
                     400,
                     "host_mismatch",
-                    "airlock: the Host header doesn't match the request target".into(),
+                    "muzzle: the Host header doesn't match the request target".into(),
                 ),
                 "deny",
             );
@@ -2098,7 +2088,7 @@ fn exchange(
                         &refusal(
                             400,
                             "malformed_request",
-                            "airlock: malformed request body".into(),
+                            "muzzle: malformed request body".into(),
                         ),
                         true,
                     ));
@@ -2153,7 +2143,7 @@ fn exchange(
                 };
                 let close = !finished || client_close;
                 let mut extra = vec![
-                    ("X-Airlock-Denied", reason.as_str()),
+                    ("X-Muzzle-Denied", reason.as_str()),
                     ("Cache-Control", "no-cache"),
                 ];
                 if close {
@@ -2201,7 +2191,7 @@ fn exchange(
                 502,
                 reason,
                 format!(
-                    "airlock: the upstream connection to {} failed",
+                    "muzzle: the upstream connection to {} failed",
                     hostport(&hs, ctx.port)
                 ),
             ),
@@ -2298,7 +2288,7 @@ fn exchange(
                     &refusal(
                         502,
                         reason,
-                        format!("airlock: can't scrub the response from {hs}"),
+                        format!("muzzle: can't scrub the response from {hs}"),
                     ),
                     true,
                 ));

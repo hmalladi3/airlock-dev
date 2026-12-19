@@ -433,7 +433,7 @@ fn ch_002_004_always_allow_needs_enter_and_persists() {
     // Refused: approve once, and a second overlay with the reason and diff.
     let x = t();
     *x.hooks.refuse.lock().unwrap() = Some(PersistRefusal {
-        reason: "airlock.toml changed since it was trusted".into(),
+        reason: "muzzle.toml changed since it was trusted".into(),
         diff: "+allow = [\"evil\"]".into(),
     });
     let h = x.net("p.example.com");

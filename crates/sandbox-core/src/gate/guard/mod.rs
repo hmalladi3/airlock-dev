@@ -702,7 +702,7 @@ pub struct Guard {
     degraded: AtomicBool,
 }
 
-const WATCH_NOTICE: &str = "airlock: project guard: file watching is unavailable; checking guarded files every second instead";
+const WATCH_NOTICE: &str = "muzzle: project guard: file watching is unavailable; checking guarded files every second instead";
 
 fn lock(st: &Mutex<St>) -> MutexGuard<'_, St> {
     st.lock().unwrap_or_else(|e| e.into_inner())
@@ -868,7 +868,7 @@ impl Guard {
             let (st, hooks, stop) = (st.clone(), hooks.clone(), stop.clone());
             let wake = wake_r.as_raw_fd();
             std::thread::Builder::new()
-                .name("airlock-guard".into())
+                .name("muzzle-guard".into())
                 .spawn(move || watcher(st, hooks, stop, mode, wake))?
         };
         Ok(Guard {
@@ -1121,7 +1121,7 @@ impl Guard {
         }
         let keys: usize = r.reverted.iter().map(|(_, k)| k.len()).sum();
         format!(
-            "airlock: project guard: {} hook(s) quarantined, {keys} git config key(s) reverted, {} review file(s) changed; blocked items stay blocked. Review with: airlock guard review {}\n",
+            "muzzle: project guard: {} hook(s) quarantined, {keys} git config key(s) reverted, {} review file(s) changed; blocked items stay blocked. Review with: muzzle guard review {}\n",
             r.quarantined.len(),
             r.review_changed.len(),
             self.session
@@ -1469,10 +1469,10 @@ pub fn leftovers_message(items: &[(String, usize)]) -> Option<String> {
     let total: usize = items.iter().map(|(_, n)| n).sum();
     let cmds: Vec<String> = items
         .iter()
-        .map(|(s, _)| format!("airlock guard review {s}"))
+        .map(|(s, _)| format!("muzzle guard review {s}"))
         .collect();
     Some(format!(
-        "airlock: {total} quarantined item(s) from sessions that ended without a seal; review with: {}",
+        "muzzle: {total} quarantined item(s) from sessions that ended without a seal; review with: {}",
         cmds.join("; ")
     ))
 }

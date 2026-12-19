@@ -131,9 +131,9 @@ pub fn run(args: &[String]) -> i32 {
     }
 }
 
-/// Where `journeys/` is: `AIRLOCK_REPO` in a VM (the binary was built elsewhere), else the repo.
+/// Where `journeys/` is: `MUZZLE_REPO` in a VM (the binary was built elsewhere), else the repo.
 fn journey_root() -> std::path::PathBuf {
-    std::env::var_os("AIRLOCK_REPO").map_or_else(repo, std::path::PathBuf::from)
+    std::env::var_os("MUZZLE_REPO").map_or_else(repo, std::path::PathBuf::from)
 }
 
 /// Serve the stand-in GitHub on `<private ip>:443` (REL-JOUR-004); writes `<root>/ca.pem` and

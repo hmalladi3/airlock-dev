@@ -459,7 +459,7 @@ impl Env {
         let (status, _) = read_status(&mut c);
         (status, c)
     }
-    /// TLS through an established CONNECT, trusting the airlock CA.
+    /// TLS through an established CONNECT, trusting the muzzle CA.
     fn tls(
         &self,
         c: TcpStream,
@@ -484,7 +484,7 @@ impl Env {
 fn auth(token: &str) -> String {
     format!(
         "Basic {}",
-        base64::engine::general_purpose::STANDARD.encode(format!("airlock:{token}"))
+        base64::engine::general_purpose::STANDARD.encode(format!("muzzle:{token}"))
     )
 }
 
@@ -595,7 +595,7 @@ fn auth_002_challenge_keeps_connection() {
     let (st, head) = read_status(&mut c);
     assert_eq!(st, 407);
     assert!(
-        head.contains("Proxy-Authenticate: Basic realm=\"airlock\""),
+        head.contains("Proxy-Authenticate: Basic realm=\"muzzle\""),
         "{head}"
     );
     let up = e.https_upstream("203.0.113.2", &["tunnel.example.com"], &[]);
@@ -977,7 +977,7 @@ fn req_007_008_unknown_host_goes_to_gate() {
     write!(c, "GET http://other.example.com/ HTTP/1.1\r\nHost: other.example.com\r\nProxy-Authorization: {}\r\n\r\n", auth(TOKEN)).unwrap();
     let (st, head, body) = read_response(&mut c);
     assert_eq!(st, 403);
-    assert!(head.contains("X-Airlock-Denied: not_allowlisted"), "{head}");
+    assert!(head.contains("X-Muzzle-Denied: not_allowlisted"), "{head}");
     let body = String::from_utf8(body).unwrap();
     assert!(
         body.contains("other.example.com")
@@ -1125,7 +1125,7 @@ fn dst_003_004_private_after_prompt_approval() {
         let (st, head, body) = read_response(&mut c);
         assert_eq!(st, 403, "{g:?}");
         assert!(
-            head.contains("X-Airlock-Denied: private_address_needs_allow"),
+            head.contains("X-Muzzle-Denied: private_address_needs_allow"),
             "{head}"
         );
         let body = String::from_utf8(body).unwrap();
@@ -1391,8 +1391,8 @@ fn tls_003_intercept_and_alpn() {
     assert!(
         x.issuer()
             .to_string()
-            .contains("airlock local interception CA"),
-        "an airlock leaf"
+            .contains("muzzle local interception CA"),
+        "a muzzle leaf"
     );
     assert_eq!(
         e.hooks.requests.lock().unwrap()[0].1,
@@ -1431,7 +1431,7 @@ fn tls_007_client_untrusted() {
     let e = start(Opts::default());
     let _up = e.https_upstream("203.0.113.1", &["api.example.com"], &[]);
     let (_, c) = e.connect("api.example.com:443");
-    // A client that doesn't trust the airlock CA.
+    // A client that doesn't trust the muzzle CA.
     let mut roots = rustls::RootCertStore::empty();
     roots
         .add(CertificateDer::from(e.up_ca.ca.der().to_vec()))
@@ -1624,10 +1624,10 @@ fn perf_002_added_latency() {
     panic!("added p99 over 1 ms in every round (direct, proxied): {rounds:?}");
 }
 
-/// CI's hosted runners aren't the reference hardware: `AIRLOCK_PERF_RELAX=N` multiplies the
+/// CI's hosted runners aren't the reference hardware: `MUZZLE_PERF_RELAX=N` multiplies the
 /// budgets (CI sets 3, as for `make bench-check`, REL-BENCH-004).
 fn relax(d: Duration) -> Duration {
-    d * std::env::var("AIRLOCK_PERF_RELAX")
+    d * std::env::var("MUZZLE_PERF_RELAX")
         .ok()
         .and_then(|v| v.parse().ok())
         .unwrap_or(1u32)

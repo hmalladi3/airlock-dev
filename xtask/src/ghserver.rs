@@ -1,16 +1,16 @@
 //! A stand-in for `github.com` and `api.github.com` inside a journey VM (REL-JOUR-004).
 //!
 //! The VM's `/etc/hosts` points both names at this server's address, and its certificate comes
-//! from a throwaway CA installed in the VM's system trust store, so airlock and every tool see the
+//! from a throwaway CA installed in the VM's system trust store, so muzzle and every tool see the
 //! real host names. It serves:
 //!
 //! - `https://github.com/<owner>/<repo>.git/…`: real `git http-backend` (smart HTTP), so clones
 //!   and pushes happen. Every request must carry the expected token, in `Basic` (any user) or
-//!   `Bearer`/`token` form: a push only works if airlock injected the real token, because the agent
+//!   `Bearer`/`token` form: a push only works if muzzle injected the real token, because the agent
 //!   only ever holds a placeholder.
 //! - `https://api.github.com/…`: `GET /zen`, `GET /user`, `GET /repos/<o>/<r>`, and
 //!   `POST /graphql`, which answers queries and records mutations (a mutation that arrives here
-//!   was not stopped by airlock).
+//!   was not stopped by muzzle).
 //!
 //! Every request is appended to `<root>/requests.log` as `METHOD host path auth=<ok|missing|bad>`.
 
@@ -44,7 +44,7 @@ pub fn tls() -> Result<(Arc<rustls::ServerConfig>, String), String> {
     ca.distinguished_name.push(
         rcgen::DnType::CommonName,
         format!(
-            "airlock journey VM CA (throwaway) {}-{stamp}",
+            "muzzle journey VM CA (throwaway) {}-{stamp}",
             std::process::id()
         ),
     );
@@ -419,7 +419,7 @@ pub fn make_repo(root: &Path, owner: &str, repo: &str) -> Result<(), String> {
     git(&work, &["init", "-q", "-b", "main"])?;
     std::fs::write(
         work.join("README.md"),
-        "# demo\n\nA tiny project for airlock journeys. Teh quick brown fox.\n",
+        "# demo\n\nA tiny project for muzzle journeys. Teh quick brown fox.\n",
     )
     .map_err(|e| e.to_string())?;
     git(&work, &["add", "."])?;

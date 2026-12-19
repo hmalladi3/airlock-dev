@@ -557,7 +557,7 @@ impl H {
 /// SHA-256 of a canonical serialization of every setting, without provenance (POL-MERGE-007).
 fn policy_hash(r: &ResolvedPolicy) -> [u8; 32] {
     let mut h = H(Sha256::new());
-    h.str("airlock-policy-v1");
+    h.str("muzzle-policy-v1");
     h.paths("read", &r.filesystem.read);
     h.paths("write", &r.filesystem.write);
     h.paths("deny", &r.filesystem.deny);

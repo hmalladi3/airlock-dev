@@ -476,7 +476,7 @@ impl Supervisor {
             let (l, sh) = (listener.clone(), shared.clone());
             threads.push(
                 std::thread::Builder::new()
-                    .name(format!("airlock-notify-{i}"))
+                    .name(format!("muzzle-notify-{i}"))
                     .spawn(move || serve(&l, &sh))?,
             );
         }

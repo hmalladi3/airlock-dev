@@ -255,14 +255,14 @@ fn jour_005_failure_shows_the_step_and_the_screen() {
             timeout: Duration::from_secs(1),
         },
         "timed out",
-        "airlock: session …\nNot logged in\n\n",
+        "muzzle: session …\nNot logged in\n\n",
     );
     assert!(
         t.starts_with("step 4 (expect \"Sign in now?\"): timed out\n"),
         "{t}"
     );
     assert!(
-        t.contains("----- screen -----\nairlock: session …\nNot logged in\n------------------"),
+        t.contains("----- screen -----\nmuzzle: session …\nNot logged in\n------------------"),
         "{t}"
     );
 }
@@ -289,15 +289,12 @@ fn jour_006_the_journeys_cover_day_one() {
     let any = |pred: &dyn Fn(&str) -> bool| text.iter().any(|t| pred(t));
     // The README quickstart as written.
     assert!(any(
-        &|t| t.contains("quickstart") && t.contains("airlock run -- claude")
+        &|t| t.contains("quickstart") && t.contains("muzzle run -- claude")
     ));
     // Each answer at the first-run and init prompts.
     for (prompt, answers) in [
         ("Sign in now?", &["\\r", "Y\\r", "n\\r", "\\u{3}"][..]),
-        (
-            "Write airlock.toml?",
-            &["\\r", "y\\r", "n\\r", "\\u{3}"][..],
-        ),
+        ("Write muzzle.toml?", &["\\r", "y\\r", "n\\r", "\\u{3}"][..]),
     ] {
         for a in answers {
             assert!(
@@ -310,8 +307,8 @@ fn jour_006_the_journeys_cover_day_one() {
     assert!(any(&|t| t.contains("--non-interactive")));
     assert!(any(&|t| t.contains("</dev/null")));
     for state in [
-        "airlock.toml: none",
-        "airlock.toml: trusted",
+        "muzzle.toml: none",
+        "muzzle.toml: trusted",
         "pending review",
     ] {
         assert!(any(&|t| t.contains(state)), "{state}");
@@ -339,7 +336,7 @@ fn jour_006_the_journeys_cover_day_one() {
         &|t| t.contains("--non-interactive") && t.contains(" pr ")
     ));
     // A rebuilt binary, a worktree, a nested run, a narrow terminal.
-    assert!(any(&|t| t.contains("airlock-rebuilt")));
+    assert!(any(&|t| t.contains("muzzle-rebuilt")));
     assert!(any(&|t| t.contains("worktree")));
     assert!(any(&|t| t.contains("nested")));
     assert!(any(&|t| t.contains("cols: 60")));

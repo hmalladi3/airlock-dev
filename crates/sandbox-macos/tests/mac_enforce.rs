@@ -2,7 +2,7 @@
 //! cache, base operations, filesystem and network rules, escape-channel regressions, and the
 //! macOS tracking back-end (PROC-TRACK-003…006, PROC-STOP-006/007).
 //!
-//! Agents are this binary re-executed as a probe (`airlock-testkit`), one test at a time on the
+//! Agents are this binary re-executed as a probe (`muzzle-testkit`), one test at a time on the
 //! main thread.
 
 #[cfg(target_os = "macos")]
@@ -12,7 +12,7 @@ mod mac {
     use std::path::{Path, PathBuf};
     use std::time::{Duration, Instant, SystemTime};
 
-    use airlock_testkit::{Trial, probe_argv, read_results};
+    use muzzle_testkit::{Trial, probe_argv, read_results};
     use sandbox_core::proc::Pid;
     use sandbox_core::proc::lifecycle::{
         CleanupReport, Phase, ShutdownConfig, ShutdownHooks, shutdown,
@@ -93,7 +93,7 @@ mod mac {
         }
         /// A spec that lets the probe run: its binary dir readable, the scratch dir writable.
         fn spec(&self) -> SandboxSpec {
-            let exe_dir = canon(airlock_testkit::self_exe().parent().unwrap());
+            let exe_dir = canon(muzzle_testkit::self_exe().parent().unwrap());
             SandboxSpec {
                 read: vec![exe_dir],
                 write: vec![self.scratch.clone()],
@@ -147,8 +147,8 @@ mod mac {
             program: argv[0].clone(),
             argv,
             env: vec![
-                c("AIRLOCK_PROBE=1"),
-                c(format!("AIRLOCK_PROBE_OUT={}", out.display())),
+                c("MUZZLE_PROBE=1"),
+                c(format!("MUZZLE_PROBE_OUT={}", out.display())),
             ],
             cwd: None,
         }
@@ -613,7 +613,7 @@ mod mac {
 
     // @spec MAC-CACHE-001
     pub fn cache_001_changed_profile_text_is_a_new_entry() {
-        // Same policy, slot and OS build, different generated text (an airlock upgrade or a host
+        // Same policy, slot and OS build, different generated text (a muzzle upgrade or a host
         // change): the old bytecode must not be applied.
         let s = session();
         let build = os_build();
@@ -682,7 +682,7 @@ mod mac {
         let (_st, r) = s.run(
             &s.spec(),
             &format!(
-                "read {}; create {}/airlock-probe-{}",
+                "read {}; create {}/muzzle-probe-{}",
                 db.display(),
                 t.display(),
                 rand_suffix()
@@ -710,7 +710,7 @@ mod mac {
         let (_st, r) = s.run(
             &spec,
             &format!(
-                "create {}/x; create /private/tmp/airlock-test-{}; read {}; read {}/slots/ports.toml",
+                "create {}/x; create /private/tmp/muzzle-test-{}; read {}; read {}/slots/ports.toml",
                 tmp.display(),
                 rand_suffix(),
                 s.claim.marker().display(),
@@ -854,7 +854,7 @@ mod mac {
     // @spec MAC-ESC-002
     pub fn esc_002_launchctl_cannot_create_jobs() {
         let s = session();
-        let label = format!("sh.airlock.test.{}", rand_suffix());
+        let label = format!("sh.muzzle.test.{}", rand_suffix());
         let flag = s.scratch.join("launchd-ran");
         let (_st, _r) = s.run(
             &s.spec(),
@@ -878,7 +878,7 @@ mod mac {
     // @spec MAC-ESC-004, MAC-BASE-010
     pub fn esc_004_preferences_not_writable() {
         let s = session();
-        let domain = format!("sh.airlock.test.{}", rand_suffix());
+        let domain = format!("sh.muzzle.test.{}", rand_suffix());
         let (_st, _r) = s.run(
             &s.spec(),
             &format!("exec /usr/bin/defaults write {domain} k v"),
@@ -1075,7 +1075,7 @@ mod mac {
         let (agent, _o) = s.start(&s.spec(), "sleep 3000");
         std::thread::sleep(Duration::from_millis(50));
         let st = start_time_us(agent).unwrap();
-        let elsewhere = PathBuf::from("/.airlock-slot-0-99-none");
+        let elsewhere = PathBuf::from("/.muzzle-slot-0-99-none");
         assert!(
             verify_for_signal(agent, Some(st), &elsewhere),
             "matching start time"
@@ -1270,16 +1270,16 @@ mod mac {
 
 fn main() {
     #[cfg(target_os = "macos")]
-    airlock_testkit::main(mac::trials());
+    muzzle_testkit::main(mac::trials());
     #[cfg(not(target_os = "macos"))]
-    airlock_testkit::main(vec![]);
+    muzzle_testkit::main(vec![]);
 }
 
-/// CI's hosted runners and kernel VMs aren't the reference hardware: `AIRLOCK_PERF_RELAX=N`
+/// CI's hosted runners and kernel VMs aren't the reference hardware: `MUZZLE_PERF_RELAX=N`
 /// multiplies the budgets (CI sets 3, as for `make bench-check`, REL-BENCH-004).
 #[cfg(target_os = "macos")]
 fn relax() -> u32 {
-    std::env::var("AIRLOCK_PERF_RELAX")
+    std::env::var("MUZZLE_PERF_RELAX")
         .ok()
         .and_then(|v| v.parse().ok())
         .unwrap_or(1)

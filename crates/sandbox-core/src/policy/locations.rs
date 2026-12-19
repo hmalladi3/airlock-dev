@@ -1,4 +1,4 @@
-//! Resolved locations and integrity of airlock's own files (POL-LOC).
+//! Resolved locations and integrity of muzzle's own files (POL-LOC).
 
 use std::ffi::CStr;
 use std::fs;
@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 use super::paths::{CanonCache, is_within, volume_is_case_insensitive};
 use super::{EnvSnapshot, PolicyError};
 
-/// airlock's own directories, resolved without trusting `$HOME`.
+/// muzzle's own directories, resolved without trusting `$HOME`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Locations {
     pub home: PathBuf,
@@ -75,12 +75,21 @@ impl Locations {
         let cache_home = xdg("XDG_CACHE_HOME", ".cache");
         Locations {
             home: home.clone(),
-            config_dir: xdg("XDG_CONFIG_HOME", ".config").join("airlock"),
-            state_dir: xdg("XDG_STATE_HOME", ".local/state").join("airlock"),
-            cache_dir: cache_home.join("airlock"),
+            config_dir: xdg("XDG_CONFIG_HOME", ".config").join("muzzle"),
+            state_dir: xdg("XDG_STATE_HOME", ".local/state").join("muzzle"),
+            cache_dir: cache_home.join("muzzle"),
             cache_home,
             data_home: xdg("XDG_DATA_HOME", ".local/share"),
         }
+    }
+
+    /// The dirs muzzle used under its old name, airlock (POL-LEG-001).
+    pub fn legacy_dirs(&self) -> [PathBuf; 3] {
+        [
+            self.config_dir.with_file_name("airlock"),
+            self.state_dir.with_file_name("airlock"),
+            self.cache_dir.with_file_name("airlock"),
+        ]
     }
 
     /// Fail if any of the dirs, canonicalized, lies inside `project`, `tmp` or a write grant
@@ -139,7 +148,7 @@ impl Locations {
                         line: None,
                         col: None,
                         message: format!(
-                            "airlock's {label} {} lies inside {what}; move it outside writable locations",
+                            "muzzle's {label} {} lies inside {what}; move it outside writable locations",
                             dir.display()
                         ),
                     });

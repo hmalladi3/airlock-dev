@@ -4,7 +4,7 @@
 
 Terms used throughout:
 - **Sandboxed process**: the agent or any of its descendants on Linux.
-- **Supervisor**: the airlock process outside the sandbox.
+- **Supervisor**: the muzzle process outside the sandbox.
 - **Session descendant**: the agent or any process whose parent chain leads to the agent.
 
 ## Feature Detection
