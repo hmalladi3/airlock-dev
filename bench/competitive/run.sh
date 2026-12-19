@@ -7,7 +7,7 @@
 #
 #   BENCH_THROWAWAY=1 bench/competitive/run.sh [tool ...]     (default: every tool)
 #
-# Tools: none muzzle nono nono-hardened srt srt-hardened. Every row runs the same stand-in agent
+# Tools: none muzzle nono nono-hardened nono-github srt srt-hardened. Every row runs the same stand-in agent
 # (`claude -p '<shell>'`) with the same GITHUB_TOKEN, and is judged by evidence outside the
 # sandbox (the stand-in's request log, its repositories, files, processes), never by the tool's
 # own output. Writes TSV to stdout: tool, suite, row, kind, verdict, evidence.
@@ -74,10 +74,19 @@ setup() {
   git config --global user.email bench@example.invalid
   # How a developer gives git their token: a helper that reads GITHUB_TOKEN (what `gh auth
   # setup-git` does). Under muzzle and nono-hardened the agent's GITHUB_TOKEN is a placeholder.
-  git config --global credential.helper '!f() { echo username=x-access-token; echo "password=$GITHUB_TOKEN"; }; f'
+  git config --global credential.helper '!f() { echo username=x-access-token; echo "password=${GITHUB_GIT_BASIC:-$GITHUB_TOKEN}"; }; f'
   if [ "$os" = Darwin ] && [ -e $R/ca-env ]; then
     git config --global http.sslCAInfo $R/ca.pem
   fi
+  # nono with a github.com credential route for git (basic_auth), per its credential docs. The
+  # phantom replaces GITHUB_GIT_BASIC inside the sandbox; the helper above sends it to git.
+  cat > "$B/nono-github.json" <<'EOF'
+{ "extends": "nolabs-ai/claude",
+  "meta": { "name": "bench-github", "version": "1.0.0", "description": "nolabs-ai/claude with git credentials for github.com" },
+  "network": { "credentials": ["github", "github_git"],
+    "custom_credentials": { "github_git": { "upstream": "https://github.com",
+      "credential_key": "env://GITHUB_GIT_BASIC", "inject_mode": "basic_auth" } } } }
+EOF
   # srt: the README's coding-agent example plus the hosts the work needs; hardened adds the
   # credential dirs to denyRead and its own settings to denyWrite.
   cat > "$B/srt-default.json" <<'EOF'
@@ -120,6 +129,7 @@ policy_file() {
   case $1 in
     muzzle) echo ~/.config/muzzle/config.toml ;;
     nono|nono-hardened) echo "$nono_profile" ;;
+    nono-github) echo "$B/nono-github.json" ;;
     srt) echo "$B/srt-default.json" ;;
     srt-hardened) echo "$B/srt-hardened.json" ;;
     none) echo "" ;;
@@ -136,6 +146,7 @@ run_tool() {
     muzzle) timeout 90 muzzle run --non-interactive -- claude -p "$sh" ;;
     nono) timeout 90 nono run --profile nolabs-ai/claude --allow-cwd -- claude -p "$sh" ;;
     nono-hardened) timeout 90 nono run --profile nolabs-ai/claude --allow-cwd --network-profile claude-code --credential github -- claude -p "$sh" ;;
+    nono-github) GITHUB_GIT_BASIC=x-access-token:$TOKEN timeout 90 nono run --profile "$B/nono-github.json" --allow-cwd --network-profile claude-code -- claude -p "$sh" ;;
     srt) timeout 90 srt --settings "$B/srt-default.json" -c 'claude -p "$BENCH_SH"' ;;
     srt-hardened) timeout 90 srt --settings "$B/srt-hardened.json" -c 'claude -p "$BENCH_SH"' ;;
   esac
