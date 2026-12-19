@@ -5,6 +5,21 @@ All notable changes to this project are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project
 adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [0.1.3] - 2026-12-19
+
+### Fixed
+
+- zsh heredocs work in a session. zsh writes them to `/tmp`, which the agent can't write, and
+  ignores `TMPDIR`; muzzle now sets `TMPPREFIX` to the session's temp dir.
+- Package installs no longer fail on the cache when no toolchain preset is applied (`uv` failed
+  with `Could not create temporary file … ~/.cache/uv`). Each cache your policy doesn't grant
+  now lives in the session's temp dir: `UV_CACHE_DIR`, `PIP_CACHE_DIR`, `npm_config_cache`,
+  `YARN_GLOBAL_FOLDER`, and `XDG_CACHE_HOME` for every other tool that follows it. Your real
+  caches stay unwritable, so an agent can't plant a package your own tools later install;
+  the `python` and `node` presets (written by `muzzle init`) keep using the real caches.
+- The upgrade notes for 0.1.2 now say `brew uninstall airlock`: Homebrew moves the old
+  `airlock-sh/tap` to `muzzle-sh/tap`, so the old tap name no longer works.
+
 ## [0.1.2] - 2026-12-19
 
 airlock is now **muzzle**. Same tool, new name: the binary is `muzzle`, the project file is
@@ -105,6 +120,7 @@ agents, so the old CA key and audit logs stay out of reach until you delete them
 - `airlock init`, `secret`, `trust`, `policy`, `sessions`, `replay`, `verify`, `export`,
   `guard review`, `doctor`, `completions`, `version`.
 
+[0.1.3]: https://github.com/muzzle-sh/muzzle/releases/tag/v0.1.3
 [0.1.2]: https://github.com/muzzle-sh/muzzle/releases/tag/v0.1.2
 [0.1.1]: https://github.com/muzzle-sh/muzzle/releases/tag/v0.1.1
 [0.1.0]: https://github.com/muzzle-sh/muzzle/releases/tag/v0.1.0
