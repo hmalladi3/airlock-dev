@@ -86,7 +86,7 @@ All paths are POL canonical forms, for example `/private/tmp`, not `/tmp`. Every
 - **Paths missing at session start are skipped**, matching LNX. A grant on a path that doesn't exist yet is inert for the whole session on both OSes. Without this rule, Seatbelt would honor it once the path appeared, and Linux would not.
 - **Base read grants:**
   - the root directory itself (`(literal "/")`, not the tree): dyld opens it while starting every process
-  - `/usr`, `/bin`, `/sbin`, `/System`, `/Library/Apple`
+  - `/usr`, `/bin`, `/sbin`, `/System`, `/Library/Apple`, `/Library/Frameworks` (python.org Python, R, Mono: installed bundles, no secrets; exec is checked on the resolved target, so the `/usr/local/bin` symlinks need it)
   - `/private/etc` entries (`hosts`, `passwd`, `group`, `localtime`, `ssl`, `resolv.conf`, `services`, `protocols`, `apache2/mime.types`; Python's `mimetypes` stats that file, then fails if it can't open it)
   - `/private/var/db/timezone`, the dyld shared-cache paths
   - `/opt/homebrew` (`/usr/local` on Intel)

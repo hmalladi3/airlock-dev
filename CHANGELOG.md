@@ -34,6 +34,8 @@ agents, so the old CA key and audit logs stay out of reach until you delete them
 
 ### Fixed
 
+- On macOS, python.org's Python (`/usr/local/bin/python3`) runs in a session; it was refused
+  with "Operation not permitted". The fix grants `/Library/Frameworks` read and run.
 - The agent can reach the dev servers it starts (`uvicorn`, `vite`, `npm run dev`) at `localhost`
   without listing their ports. muzzle checks at connect time that the listener belongs to the
   session, so services already running on your machine stay out of reach. On macOS this works for

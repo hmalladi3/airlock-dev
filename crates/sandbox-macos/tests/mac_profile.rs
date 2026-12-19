@@ -433,6 +433,8 @@ fn fs_003_base_read_grants() {
         "/sbin",
         "/System",
         "/Library/Apple",
+        // python.org's Python (`/usr/local/bin/python3` resolves here), R, Mono.
+        "/Library/Frameworks",
         "/private/var/db/timezone",
         "/opt/homebrew",
         "/Library/Developer/CommandLineTools",
