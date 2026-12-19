@@ -9,7 +9,7 @@ use std::path::{Path, PathBuf};
 
 use common::World;
 use sandbox_core::policy::locations::{
-    ExpectedType, IntegrityItem, check_integrity, integrity_items,
+    Accounts, ExpectedType, IntegrityItem, check_integrity, check_integrity_with, integrity_items,
 };
 use sandbox_core::policy::root::discover_project_root;
 use sandbox_core::policy::{EnvSnapshot, Locations};
@@ -194,15 +194,143 @@ fn integrity_accepts_private_owned_files() {
     .unwrap();
 }
 
+/// An account database where the file's group is shared (or private, per the fields).
+struct Fake {
+    primary: Option<u32>,
+    members: Vec<String>,
+    others: bool,
+}
+impl Accounts for Fake {
+    fn user(&self, _uid: u32) -> Option<(u32, String)> {
+        self.primary.map(|g| (g, "me".to_string()))
+    }
+    fn members(&self, _gid: u32) -> Option<Vec<String>> {
+        Some(self.members.clone())
+    }
+    fn primary_for_others(&self, _gid: u32, _uid: u32) -> bool {
+        self.others
+    }
+}
+fn gid_of(p: &Path) -> u32 {
+    use std::os::unix::fs::MetadataExt;
+    fs::symlink_metadata(p).unwrap().gid()
+}
+fn private(p: &Path) -> Fake {
+    Fake {
+        primary: Some(gid_of(p)),
+        members: vec![],
+        others: false,
+    }
+}
+
 // @spec POL-LOC-005
 #[test]
 fn integrity_rejects_group_or_world_writable() {
     let w = World::new();
+    let shared = Fake {
+        primary: None,
+        members: vec!["alice".into()],
+        others: true,
+    };
     fs::set_permissions(&w.loc.state_dir, fs::Permissions::from_mode(0o770)).unwrap();
-    let e = check_integrity(&[item(w.loc.state_dir.clone(), ExpectedType::Dir)]).unwrap_err();
+    let it = [item(w.loc.state_dir.clone(), ExpectedType::Dir)];
+    let e = check_integrity_with(&it, &shared).unwrap_err();
     assert_eq!(e.spec, "POL-LOC-005");
     fs::set_permissions(&w.loc.state_dir, fs::Permissions::from_mode(0o702)).unwrap();
-    assert!(check_integrity(&[item(w.loc.state_dir.clone(), ExpectedType::Dir)]).is_err());
+    assert!(
+        check_integrity_with(&it, &private(&w.loc.state_dir)).is_err(),
+        "world-writable, even in a private group"
+    );
+}
+
+// @spec POL-LOC-005, POL-LOC-009
+#[test]
+fn loc_009_private_group_may_write() {
+    let w = World::new();
+    w.write_user_config("");
+    let cfg = w.loc.config_dir.join("config.toml");
+    fs::set_permissions(&w.loc.config_dir, fs::Permissions::from_mode(0o775)).unwrap();
+    fs::set_permissions(&cfg, fs::Permissions::from_mode(0o664)).unwrap();
+    let it = [
+        item(w.loc.config_dir.clone(), ExpectedType::Dir),
+        item(cfg.clone(), ExpectedType::File),
+    ];
+    check_integrity_with(&it, &private(&cfg)).unwrap();
+    // Listing only the user as a member is still private.
+    let mut me_only = private(&cfg);
+    me_only.members = vec!["me".into()];
+    check_integrity_with(&it, &me_only).unwrap();
+}
+
+// @spec POL-LOC-009
+#[test]
+fn loc_009_shared_groups_may_not_write() {
+    let w = World::new();
+    w.write_user_config("");
+    let cfg = w.loc.config_dir.join("config.toml");
+    fs::set_permissions(&cfg, fs::Permissions::from_mode(0o664)).unwrap();
+    let it = [item(cfg.clone(), ExpectedType::File)];
+    let g = gid_of(&cfg);
+    for (why, f) in [
+        (
+            "another member",
+            Fake {
+                primary: Some(g),
+                members: vec!["alice".into()],
+                others: false,
+            },
+        ),
+        (
+            "another user's primary group",
+            Fake {
+                primary: Some(g),
+                members: vec![],
+                others: true,
+            },
+        ),
+        (
+            "not the user's primary group",
+            Fake {
+                primary: Some(g.wrapping_add(1)),
+                members: vec![],
+                others: false,
+            },
+        ),
+        (
+            "unknown user",
+            Fake {
+                primary: None,
+                members: vec![],
+                others: false,
+            },
+        ),
+    ] {
+        assert!(
+            check_integrity_with(&it, &f).is_err(),
+            "{why} must not be able to write"
+        );
+    }
+}
+
+// @spec POL-LOC-006
+#[test]
+fn loc_006_mode_error_gives_the_chmod() {
+    let w = World::new();
+    w.write_user_config("");
+    let cfg = w.loc.config_dir.join("config.toml");
+    fs::set_permissions(&cfg, fs::Permissions::from_mode(0o666)).unwrap();
+    let e =
+        check_integrity_with(&[item(cfg.clone(), ExpectedType::File)], &private(&cfg)).unwrap_err();
+    assert!(
+        e.message.contains(&format!("chmod go-w {}", cfg.display())),
+        "{}",
+        e.message
+    );
+    // A symlink is not a mode problem: no chmod suggested.
+    let link = w.home.join("cfg-link");
+    symlink(&w.loc.config_dir, &link).unwrap();
+    let e = check_integrity_with(&[item(link, ExpectedType::Dir)], &private(&cfg)).unwrap_err();
+    assert!(!e.message.contains("chmod"), "{}", e.message);
 }
 
 // @spec POL-LOC-005

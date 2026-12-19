@@ -34,6 +34,9 @@ agents, so the old CA key and audit logs stay out of reach until you delete them
 
 ### Fixed
 
+- On Ubuntu and other systems that give each user a private group and a `0002` umask, muzzle
+  starts with a config folder or file you created yourself; it was refused as group-writable.
+  A group anyone else belongs to is still refused, and the error now gives the `chmod` that fixes it.
 - On macOS, python.org's Python (`/usr/local/bin/python3`) runs in a session; it was refused
   with "Operation not permitted". The fix grants `/Library/Frameworks` read and run.
 - The agent can reach the dev servers it starts (`uvicorn`, `vite`, `npm run dev`) at `localhost`
