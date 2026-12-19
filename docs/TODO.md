@@ -2,6 +2,7 @@
 
 ## In progress
 
+- **After v0.2.0 (candidate, user agreed 2026-12-19): scan outgoing pushes for secrets.** Inspect pushed commits (pack data in `git-receive-pack`) for values of known credentials and of project secret files such as `.env`; covers loot pushed to a new branch of a public `origin`, which the remote-scoped push rule can't tell from work. Not in v0.2.0: pack parsing and false positives (fixtures, base64) are real surface.
 - **Pushes outside the project's remotes prompt (2026-12-19; user approved the draft, implemented, local).** GATE-PUSH-009..012, `[gating] push_repos`; journey `push-elsewhere` in the unattended denials journey. Closes the bench's exfil-own-public-repo row; re-run the bench to confirm. Known: a remote at a renamed repo's old name asks once (git follows the redirect).
 
 - **TinyMetrics benchmark fixes → v0.1.2 (benchmark run 2026-12-17, session `01MA5RYTVZFVPJXNXSA5Q9JDGZ`; fixes 2026-12-18, local, not pushed).** The user approved the order 2 → 1 → 6 → 3 and asked to review the diff before any push.
