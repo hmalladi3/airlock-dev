@@ -29,8 +29,9 @@ trap 'rm -rf "$out"' EXIT
 real_dest=$dest
 dest=$out
 git -C "$repo" archive --format=tar HEAD | tar -xf - -C "$dest"
-# docs/internal: unpublished working notes (the competitive survey), never exported.
-rm -rf "$dest/docs/internal"
+# docs/internal and bench/competitive: the unpublished competitive survey and its harness,
+# never exported until the comparison is published.
+rm -rf "$dest/docs/internal" "$dest/bench/competitive"
 rm -f "$dest/docs/TODO.md" "$dest/docs/llds/.gitkeep" "$dest/docs/specs/.gitkeep" \
       "$dest/scripts/export-official.sh"
 rmdir "$dest/scripts" 2>/dev/null || true

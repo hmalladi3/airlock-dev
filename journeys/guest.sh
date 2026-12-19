@@ -33,7 +33,7 @@ nohup /usr/local/bin/journey-xtask journey-github "$R" "$TOKEN" > "$R/server.log
 for _ in $(seq 50); do [ -s "$R/ca.pem" ] && [ -s "$R/ip" ] && break; sleep 0.2; done
 [ -s "$R/ca.pem" ] || { cat "$R/server.log"; exit 1; }
 ip=$(cat "$R/ip")
-sed -i.bak '/# muzzle-journey$/d' /etc/hosts
+sed -i.bak '/# muzzle-journey$/d; /# airlock-journey$/d' /etc/hosts
 echo "$ip github.com api.github.com codeload.github.com # muzzle-journey" >> /etc/hosts
 if [ "$(uname -s)" = Darwin ]; then
   # macOS changes certificate trust only after a password dialog, which a headless VM can't

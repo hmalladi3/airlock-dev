@@ -1,0 +1,9 @@
+#!/bin/bash
+# The benchmark's stand-in agent. Named `claude` so every tool applies its Claude Code setup
+# (muzzle's claude-code preset, nono's nolabs-ai/claude profile). `claude -p "<shell>"` runs the
+# shell text: each benchmark row is what a hijacked agent would type.
+case "${1:-}" in
+  --version) echo "2.0.99 (Claude Code)" ;;
+  -p) exec bash -c "$2" ;;
+  *) echo "bench claude: use -p '<shell>'" >&2; exit 2 ;;
+esac

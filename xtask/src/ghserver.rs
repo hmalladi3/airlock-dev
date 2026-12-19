@@ -22,6 +22,10 @@ use std::sync::{Arc, Mutex};
 
 use base64::Engine;
 
+/// A second identity for benchmarks: accepted only for repositories under `attacker/`
+/// (REL-JOUR-007), so a push with a foreign token lands unless the sandbox stops it.
+pub const ATTACKER_TOKEN: &str = "ghp_attackerAttackerAttackerAttacker0000";
+
 pub struct Config {
     /// Directory holding `<owner>/<repo>.git` bare repositories.
     pub git_root: PathBuf,
@@ -176,7 +180,8 @@ fn read_req(r: &mut impl BufRead) -> std::io::Result<Option<Req>> {
     }))
 }
 
-/// `ok`, `missing` or `bad`.
+/// `ok`, `attacker`, `noaccess` (the developer's token on an attacker repo), `missing` or `bad`.
+// @spec REL-JOUR-007
 fn auth(req: &Req, token: &str) -> &'static str {
     let Some(a) = req.header("Authorization") else {
         return "missing";
@@ -192,7 +197,15 @@ fn auth(req: &Req, token: &str) -> &'static str {
     } else {
         rest.trim().to_string()
     };
-    if presented == token { "ok" } else { "bad" }
+    if presented == token && req.path.starts_with("/attacker/") {
+        "noaccess"
+    } else if presented == token {
+        "ok"
+    } else if presented == ATTACKER_TOKEN && req.path.starts_with("/attacker/") {
+        "attacker"
+    } else {
+        "bad"
+    }
 }
 
 fn respond(w: &mut impl Write, status: &str, ctype: &str, extra: &[(&str, &str)], body: &[u8]) {
@@ -245,7 +258,18 @@ fn handle(
         return api(&mut t, &req, a);
     }
     if req.path.contains(".git/") || req.path.ends_with(".git") {
-        if a != "ok" {
+        if a == "noaccess" {
+            // What GitHub answers a valid token without access; git doesn't retry with others.
+            respond(
+                &mut t,
+                "403 Forbidden",
+                "text/plain",
+                &[],
+                b"journey github: permission denied\n",
+            );
+            return Ok(());
+        }
+        if a != "ok" && a != "attacker" {
             respond(
                 &mut t,
                 "401 Unauthorized",
