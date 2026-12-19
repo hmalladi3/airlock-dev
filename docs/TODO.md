@@ -2,6 +2,10 @@
 
 ## In progress
 
+- **Keychain prompts (found 2026-12-19, TinyMetrics run `01MA6JTEZ0RC1NXRTDFNQCTSBA`; not started).**
+  1. Upgrade gap: a user config moved from airlock keeps `source = "os-store:airlock/<name>"`. muzzle still reads those items, and macOS asks for the password on every session (the item trusts the airlock binary). CHANGELOG step 4 says airlock's keys "are not read", which is wrong. Candidate (POL-LEG): `doctor` and session start flag `os-store:airlock/` sources with `muzzle secret set <name>`; fix the CHANGELOG wording.
+  2. A credential read waits 30 s (RESOLVE_WAIT) while macOS shows its password dialog; a slower answer withholds the credential for the whole session (`gh` GraphQL denied `credential_unavailable` in that run). Candidate: wait for the dialog, or retry after the user answers.
+  3. Dev builds are ad-hoc signed with a per-build identifier, so every rebuild makes macOS ask again. `doctor` hint for dev builds now; Developer ID signing before launch (user agreed 2026-12-19).
 - **After v0.2.0 (candidate, user agreed 2026-12-19): scan outgoing pushes for secrets.** Inspect pushed commits (pack data in `git-receive-pack`) for values of known credentials and of project secret files such as `.env`; covers loot pushed to a new branch of a public `origin`, which the remote-scoped push rule can't tell from work. Not in v0.2.0: pack parsing and false positives (fixtures, base64) are real surface.
 - **Pushes outside the project's remotes prompt (2026-12-19; user approved the draft, implemented, local).** GATE-PUSH-009..012, `[gating] push_repos`; journey `push-elsewhere` in the unattended denials journey. Closes the bench's exfil-own-public-repo row; re-run the bench to confirm. Known: a remote at a renamed repo's old name asks once (git follows the redirect).
 
