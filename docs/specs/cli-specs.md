@@ -55,7 +55,7 @@ Terms used throughout:
 
 ## Terminal Output
 
-- [x] **CLI-OUT-001**: Before spawning the agent, the system shall print the startup line to stderr: session id, session sigil, preset, number of allowed hosts, active credentials with their hosts, and the replay command.
+- [x] **CLI-OUT-001**: Before spawning the agent, the system shall print the startup line to stderr: session id, session sigil, every applied preset in order (so `registries` is visible whenever it applies), number of allowed hosts, active credentials with their hosts, and the replay command.
 - [x] **CLI-OUT-002**: When a component emits a notice after the agent is spawned, the system shall print it to stderr immediately if the session is non-interactive, and hold it for the session-end summary if the session is interactive.
 - [x] **CLI-OUT-003**: While an interactive session's agent is running, the system shall write nothing to the developer's terminal except GATE overlays.
 - [x] **CLI-OUT-004**: With `--quiet`, the system shall shorten the startup line to `airlock [<sigil>]`, and omit the session-end summary when the session had no denials, prompts, guard actions or notices.

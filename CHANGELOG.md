@@ -26,6 +26,8 @@ adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
 - `airlock init` ends by saying to commit `airlock.toml` (it holds no secrets) and where personal
   changes go.
+- The startup line lists every applied preset (`presets claude-code, registries`), not just the
+  first.
 
 ## [0.1.1] - 2026-12-17
 

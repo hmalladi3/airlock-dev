@@ -1582,7 +1582,7 @@ pub fn run(args: RunArgs, env: SessionEnv) -> i32 {
     let info = StartupInfo {
         session_id: session_id.clone(),
         sigil: sigil.clone(),
-        preset: policy.presets.first().cloned(),
+        presets: policy.presets.clone(),
         hosts: allow.len(),
         credentials: creds
             .iter()

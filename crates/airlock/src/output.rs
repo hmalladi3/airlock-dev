@@ -12,7 +12,8 @@ pub struct StartupInfo {
     pub session_id: String,
     /// The session sigil GATE prompts carry (GATE-UI-002).
     pub sigil: String,
-    pub preset: Option<String>,
+    /// The applied presets, in order.
+    pub presets: Vec<String>,
     /// Number of allowed hosts.
     pub hosts: usize,
     /// Active credentials with their destination hosts.
@@ -28,7 +29,11 @@ pub fn startup_line(i: &StartupInfo, quiet: bool) -> String {
     if quiet {
         return format!("airlock [{}]", i.sigil);
     }
-    let preset = i.preset.as_deref().unwrap_or("none");
+    let presets = if i.presets.is_empty() {
+        "none".to_string()
+    } else {
+        i.presets.join(", ")
+    };
     let creds = if i.credentials.is_empty() {
         "none".to_string()
     } else {
@@ -39,7 +44,7 @@ pub fn startup_line(i: &StartupInfo, quiet: bool) -> String {
             .join(" ")
     };
     let mut l = format!(
-        "airlock: session {} [{}] · preset {preset} · net {} hosts · credentials {creds} · replay: airlock replay last",
+        "airlock: session {} [{}] · presets {presets} · net {} hosts · credentials {creds} · replay: airlock replay last",
         i.session_id, i.sigil, i.hosts
     );
     if !i.interactive {

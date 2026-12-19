@@ -297,7 +297,7 @@ fn info(interactive: bool) -> StartupInfo {
     StartupInfo {
         session_id: "01JF8ZQ4R6W3V9K2M5N7P1X0YA".into(),
         sigil: "K7QF".into(),
-        preset: Some("claude-code".into()),
+        presets: vec!["claude-code".into(), "registries".into()],
         hosts: 14,
         credentials: vec![(
             "github".into(),
@@ -385,7 +385,7 @@ fn hint_003_flag_with_project_file() {
 #[test]
 fn hint_004_suggest_init() {
     let mut i = info(true);
-    i.preset = None;
+    i.presets = vec![];
     i.suggest_init = true;
     assert!(output::startup_line(&i, false).contains("airlock init"));
     assert!(!output::startup_line(&info(true), false).contains("airlock init"));
@@ -453,7 +453,7 @@ fn out_001_startup_line() {
     for want in [
         "session 01JF8ZQ4R6W3V9K2M5N7P1X0YA",
         "[K7QF]",
-        "preset claude-code",
+        "presets claude-code, registries",
         "net 14 hosts",
         "github→github.com,api.github.com",
         "airlock replay last",
@@ -1523,7 +1523,7 @@ fn perf_001_cli_share() {
         assert!(nest::session_id(&e).is_none());
         let h = hint::preset_hint(&r.command, r.preset.as_deref(), None).unwrap();
         let mut i = info(false);
-        i.preset = h;
+        i.presets = h.into_iter().collect();
         std::hint::black_box(output::startup_line(&i, r.quiet));
         samples.push(t.elapsed());
     }
