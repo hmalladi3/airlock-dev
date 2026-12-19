@@ -5,7 +5,7 @@ All notable changes to this project are documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/), and this project
 adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [0.2.0] - 2026-12-18
+## [0.1.2] - 2026-12-19
 
 airlock is now **muzzle**. Same tool, new name: the binary is `muzzle`, the project file is
 `muzzle.toml`, and everything lives at `github.com/muzzle-sh/muzzle`.
@@ -19,7 +19,10 @@ airlock is now **muzzle**. Same tool, new name: the binary is `muzzle`, the proj
    without its rules.
 3. If you had a user config, move `~/.config/airlock/config.toml` to `~/.config/muzzle/config.toml`
    (muzzle refuses to run until you do).
-4. Store keys again with `muzzle secret set <name>`; keys stored by airlock are not read.
+4. Store each key again with `muzzle secret set <name>` (`github`, `anthropic`, …), and the
+   Claude sign-in with `muzzle setup`. This rebinds your config to the muzzle copy. A config that
+   still says `source = "os-store:airlock/<name>"` keeps working, but on macOS it asks for your
+   password every session, because airlock's Keychain items only trust the airlock binary.
 5. macOS: run `muzzle trust install` if you use `gh` or `go`, then remove the old certificate with
    `airlock trust uninstall` before uninstalling airlock (`brew uninstall airlock-sh/tap/airlock`).
 
@@ -100,5 +103,6 @@ agents, so the old CA key and audit logs stay out of reach until you delete them
 - `airlock init`, `secret`, `trust`, `policy`, `sessions`, `replay`, `verify`, `export`,
   `guard review`, `doctor`, `completions`, `version`.
 
+[0.1.2]: https://github.com/muzzle-sh/muzzle/releases/tag/v0.1.2
 [0.1.1]: https://github.com/muzzle-sh/muzzle/releases/tag/v0.1.1
 [0.1.0]: https://github.com/muzzle-sh/muzzle/releases/tag/v0.1.0

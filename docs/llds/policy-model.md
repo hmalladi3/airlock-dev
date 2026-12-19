@@ -233,7 +233,7 @@ Consequence: commands that install into those PATH dirs (`cargo install`, `go in
 
 ### The old name (airlock)
 
-muzzle shipped as airlock in 0.1.x. Its files are handled so that an upgrade can never loosen policy or expose a key:
+muzzle shipped as airlock in 0.1.0 and 0.1.1. Its files are handled so that an upgrade can never loosen policy or expose a key:
 
 - **Sealed.** The old config, state and cache dirs (`airlock` beside muzzle's own under each XDG home) are protected in the base layer (POL-LEG-001). The old state dir holds the old CA's private key, which may still be trusted in the login Keychain, plus the placeholder key and every old audit log.
 - **Fail closed, never ignored.** A project with `airlock.toml` and no `muzzle.toml` refuses to load and says to rename it (POL-LEG-002); a user config left at the old path refuses to load and says to move it (POL-LEG-003). Ignoring either would run the agent without rules the developer wrote. `airlock.toml` still marks the project root, so the refusal fires from subdirectories too (POL-LEG-004).

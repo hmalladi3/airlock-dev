@@ -33,7 +33,7 @@ Terms used throughout:
 
 ## Legacy Name (airlock)
 
-muzzle was released as airlock (0.1.x). Its files must never be silently ignored where that would loosen policy, and never be readable by a sandboxed agent.
+muzzle was released as airlock (0.1.0 and 0.1.1). Its files must never be silently ignored where that would loosen policy, and never be readable by a sandboxed agent.
 
 - [x] **POL-LEG-001**: The built-in base layer shall declare as protected (`deny`) the legacy dirs `airlock` under the resolved XDG config, state and cache homes (the paths POL-LOC-002, POL-LOC-003 and POL-LOC-007 give with `airlock` in place of `muzzle`).
 - [x] **POL-LEG-002**: If the project root contains `airlock.toml` and no `muzzle.toml`, then the system shall refuse to load policy with an error saying to rename `airlock.toml` to `muzzle.toml`.
