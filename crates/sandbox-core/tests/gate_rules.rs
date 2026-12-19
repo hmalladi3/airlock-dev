@@ -433,6 +433,7 @@ fn bi_001_builtin_rules() {
         ("git-push-delete", Class::Destructive),
         ("git-push-protected", Class::Destructive),
         ("git-push-force", Class::Destructive),
+        ("git-push-foreign-repo", Class::Write),
         ("chat-webhooks", Class::Write),
     ] {
         assert_eq!(
@@ -461,7 +462,11 @@ fn bi_001_builtin_rules() {
     assert!(matching(&b, &req("POST", "api.github.com", "/graphql"), &q).is_empty());
     let push = Facts {
         graphql: None,
-        push: vec![PushKind::Delete, PushKind::NonFastForward],
+        push: vec![
+            PushKind::Delete,
+            PushKind::NonFastForward,
+            PushKind::ForeignRepo,
+        ],
     };
     assert_eq!(
         ids(&matching(
@@ -469,7 +474,7 @@ fn bi_001_builtin_rules() {
             &req("POST", "github.com", "/acme/app.git/git-receive-pack"),
             &push
         )),
-        ["git-push-delete", "git-push-force"]
+        ["git-push-delete", "git-push-force", "git-push-foreign-repo"]
     );
 }
 

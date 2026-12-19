@@ -23,7 +23,7 @@ Terms used throughout:
 
 ## Gate Rules
 
-- [x] **GATE-RULE-001**: The system shall accept `[[gate]]` entries with `id`, `match` (`host` required; optional `methods`, `path`, `graphql` of `"mutation"` or `"query"`, `git_push` of `"delete"`, `"protected_ref"` or `"non_fast_forward"`), `class` (`read`, `write` or `destructive`), `action` (`allow`, `prompt` or `deny`) and `reason`.
+- [x] **GATE-RULE-001**: The system shall accept `[[gate]]` entries with `id`, `match` (`host` required; optional `methods`, `path`, `graphql` of `"mutation"` or `"query"`, `git_push` of `"delete"`, `"protected_ref"`, `"non_fast_forward"` or `"foreign_repo"`), `class` (`read`, `write` or `destructive`), `action` (`allow`, `prompt` or `deny`) and `reason`.
 - [x] **GATE-RULE-002**: The system shall report to EGR, as requiring interception, the host of every rule whose `match` uses `methods`, `path`, `graphql` or `git_push`.
 - [x] **GATE-RULE-003**: The system shall match `path` globs against the percent-decoded URL path after dot-segment removal, with `*` matching within one segment and `**` across segments.
 - [x] **GATE-RULE-004**: When a request path contains `%2F` or `%00`, the system shall not match it against rules whose action is `allow`, and shall treat it as matching every `prompt` and `deny` rule whose host and methods match.
@@ -62,6 +62,7 @@ Terms used throughout:
   | `git-push-delete` | git hosts, `git_push = "delete"` | destructive | prompt |
   | `git-push-protected` | git hosts, `git_push = "protected_ref"` | destructive | prompt |
   | `git-push-force` | git hosts, `git_push = "non_fast_forward"` | destructive | prompt |
+  | `git-push-foreign-repo` | git hosts, `git_push = "foreign_repo"` | write | prompt |
   | `chat-webhooks` | `POST` to `hooks.slack.com`, `discord.com` `/api/webhooks/**`, `api.telegram.org` | write | prompt |
 - [x] **GATE-BI-002**: The system shall treat as git hosts `github.com`, `gitlab.com`, `bitbucket.org` and every host in the resolved `[gating] git_hosts`.
 - [x] **GATE-BI-003**: The system shall treat as protected refs `refs/heads/main`, `refs/heads/master`, `refs/heads/release/**` and every pattern in the resolved `[gating] protected_refs`.
@@ -76,6 +77,11 @@ Terms used throughout:
 - [x] **GATE-PUSH-006**: The system shall classify a command as `non_fast_forward` when its old-oid is non-zero and is not an ancestor of its new-oid according to the ancestry walk (GATE-PUSH-007).
 - [x] **GATE-PUSH-007**: The ancestry walk shall read commit objects only from the project repository's loose objects and pack files, verify each object's hash on read, and ignore the commit-graph file, `info/grafts`, `refs/replace/`, `objects/info/alternates` and the shallow file. It shall not execute `git`.
 - [x] **GATE-PUSH-008**: If either object is missing or fails verification, the repository is shallow, or the walk visits more than 100 000 commits or runs longer than 200 ms, then the system shall classify the command as `non_fast_forward`.
+
+- [x] **GATE-PUSH-009**: At session start, the system shall read the project's remotes (every `remote.<name>.url` and `remote.<name>.pushurl`) from the project repository's config files that the Project Guard covers, with its own parser and without executing `git`, and shall keep that set unchanged for the session.
+- [x] **GATE-PUSH-010**: The system shall reduce each remote URL (`https://`, `ssh://` and scp-like `user@host:path` forms) and each `git-receive-pack` request to a host and repository path, dropping any `user[:password]@` part, lowercasing the host, treating port 443 as no port, percent-decoding the path, and removing one trailing `/` and one trailing `.git`; it shall compare paths case-insensitively on `github.com`, `gitlab.com` and `bitbucket.org`, and case-sensitively elsewhere.
+- [x] **GATE-PUSH-011**: The system shall classify a `git-receive-pack` request as `foreign_repo` when its reduced host and path equal no project remote from GATE-PUSH-009 and match no glob in the resolved `[gating] push_repos`; a session with no project repository or no remotes treats every push as `foreign_repo`.
+- [x] **GATE-PUSH-012**: When an approval for the session is given for a `git-push-foreign-repo` prompt, the system shall key it on the reduced host and repository path, so later pushes to the same repository in that session are not prompted for this rule.
 
 ## Prompt Presentation
 

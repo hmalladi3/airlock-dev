@@ -476,6 +476,9 @@ struct Hub {
     degraded: AtomicBool,
     gitdir: PathBuf,
     protected_refs: Vec<String>,
+    /// The project's remotes, read at session start (GATE-PUSH-009).
+    remotes: Vec<gate::push::RepoId>,
+    push_repos: Vec<String>,
     project_root: PathBuf,
     project_id: (u64, u64),
     trust_store: TrustStore,
@@ -521,6 +524,11 @@ impl Hub {
                 },
                 _ => all,
             };
+            // @spec GATE-PUSH-011
+            match gate::push::repo_from_request(&req.host, req.port, req.path()) {
+                Some(r) if !gate::push::is_foreign(&r, &self.remotes, &self.push_repos) => {}
+                _ => push.push(PushKind::ForeignRepo),
+            }
         }
         Facts { graphql, push }
     }
@@ -1242,6 +1250,11 @@ pub fn run(args: RunArgs, env: SessionEnv) -> i32 {
         degraded: AtomicBool::new(false),
         gitdir: root.join(".git"),
         protected_refs: gate::protected_refs(&policy),
+        remotes: gate::guard::project_remotes(&root)
+            .iter()
+            .filter_map(|u| gate::push::repo_from_url(u))
+            .collect(),
+        push_repos: gate::push_repos(&policy),
         project_root: root.clone(),
         project_id,
         trust_store,

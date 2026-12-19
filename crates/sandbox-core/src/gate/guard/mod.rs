@@ -276,6 +276,24 @@ pub fn resolve_set(project: &Path, review_globs: &[String]) -> GuardSet {
     set
 }
 
+/// The project's remote URLs (`remote.*.url`, `remote.*.pushurl`) from the config files the
+/// guard covers, read without running git (GATE-PUSH-009).
+// @spec GATE-PUSH-009
+pub fn project_remotes(project: &Path) -> Vec<String> {
+    let set = resolve_set(project, &[]);
+    let mut out = vec![];
+    for f in &set.config_files {
+        for v in config_values(f, |k| {
+            k.starts_with("remote.") && (k.ends_with(".url") || k.ends_with(".pushurl"))
+        }) {
+            if !out.contains(&v) {
+                out.push(v);
+            }
+        }
+    }
+    out
+}
+
 /// Rewrite `current` with every dangerous key restored to its value in `snapshot`, keeping
 /// other changes and formatting. `None` when no dangerous key differs. Returns the new bytes
 /// and the reverted key names.

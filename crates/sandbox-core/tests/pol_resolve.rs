@@ -565,14 +565,15 @@ fn list_settings_are_unions() {
             ),
             (
                 User,
-                "[gating]\ngit_hosts = [\"git.b.example\"]\n[env]\npass = [\"B\"]\n[guard]\nreview_paths = [\"u/**\"]\n",
+                "[gating]\ngit_hosts = [\"git.b.example\"]\npush_repos = [\"github.com/u/*\"]\n[env]\npass = [\"B\"]\n[guard]\nreview_paths = [\"u/**\"]\n",
             ),
             (
                 Project,
-                "[gating]\nprotected_refs = [\"refs/heads/prod\"]\n[guard]\nreview_paths = [\"p/**\"]\n",
+                "[gating]\nprotected_refs = [\"refs/heads/prod\"]\npush_repos = [\"github.com/p/*\"]\n[guard]\nreview_paths = [\"p/**\"]\n",
             ),
         ],
     );
+    assert_eq!(p.push_repos.len(), 2);
     assert_eq!(p.git_hosts.len(), 2);
     assert_eq!(p.protected_refs.len(), 2);
     assert_eq!(p.guard_review_paths.len(), 2);

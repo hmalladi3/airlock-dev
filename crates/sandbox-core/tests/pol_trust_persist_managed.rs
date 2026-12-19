@@ -178,7 +178,7 @@ fn trusted_file_loads_without_prompt() {
 fn new_file_shown_with_effective_grants_and_approved() {
     let w = World::new();
     w.write_project_file(
-        "[filesystem]\nwrite = [\"{project}/out\"]\n[network]\nallow = [\"a.example\"]\n",
+        "[filesystem]\nwrite = [\"{project}/out\"]\n[network]\nallow = [\"a.example\"]\n[gating]\npush_repos = [\"github.com/forks/*\"]\n",
     );
     let f = load(&w).unwrap();
     let s = store(&w);
@@ -200,6 +200,13 @@ fn new_file_shown_with_effective_grants_and_approved() {
     );
     assert!(
         req.effective_grants.iter().any(|g| g.contains("out")),
+        "{:?}",
+        req.effective_grants
+    );
+    assert!(
+        req.effective_grants
+            .iter()
+            .any(|g| g == "push repo github.com/forks/*"),
         "{:?}",
         req.effective_grants
     );

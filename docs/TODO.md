@@ -2,6 +2,8 @@
 
 ## In progress
 
+- **Pushes outside the project's remotes prompt (2026-12-19; user approved the draft, implemented, local).** GATE-PUSH-009..012, `[gating] push_repos`; journey `push-elsewhere` in the unattended denials journey. Closes the bench's exfil-own-public-repo row; re-run the bench to confirm. Known: a remote at a renamed repo's old name asks once (git follows the redirect).
+
 - **TinyMetrics benchmark fixes → v0.1.2 (benchmark run 2026-12-17, session `01MA5RYTVZFVPJXNXSA5Q9JDGZ`; fixes 2026-12-18, local, not pushed).** The user approved the order 2 → 1 → 6 → 3 and asked to review the diff before any push.
   1. Done: the agent reaches the dev servers it starts (EGR-REQ-010, LNX-NET-009, MAC-NET-006). Linux: the supervisor records bound socket inodes and allows a loopback connect whose listener is one of them, rechecked after the connect. macOS: `NO_PROXY` is empty, so proxy-aware clients send loopback HTTP to the proxy, which forwards only to a listener inside the session's sandbox (`sandbox_check`), rechecked after connecting. Host services on loopback still need `network.loopback_ports`. Verified on this Mac with real curl, Python urllib and Node 25 fetch (200 for the session's server, 403 with a readable message for a host server); new journey in `30-denials.toml`. The session summary lists loopback refusals separately, with the `loopback_ports` fix (CLI-SUM-001).
      - Not done: Go's `net/http` never proxies loopback, so on macOS it still needs `loopback_ports`, and Seatbelt refuses it silently (same telemetry gap as filesystem denials).

@@ -56,7 +56,7 @@ muzzle was released as airlock (0.1.x). Its files must never be silently ignored
 - [x] **POL-FILE-006**: If any policy file fails to parse or validate, then the system shall report the file path, line, column, and the violated rule, and shall abort session start.
 - [x] **POL-FILE-007**: Compiled-in presets shall contain neither `extends` nor `[[credentials]]`.
 - [x] **POL-FILE-008**: The system shall accept `[warnings]`, `[session]`, `[audit]` and `[gating] prompt_timeout` and `[terminal]` only in the user layer, `[env]` only in the user and managed layers, and `[ipc]` in every layer except the project layer. It shall reject them in any other layer.
-- [x] **POL-FILE-009**: The system shall require `[gating] prompt_timeout` to be an integer from 10 to 600, `[gating] git_hosts` entries to be exact hostnames, `network.unknown` to be `"prompt"` or `"deny"`, `[session] shutdown_grace` to be an integer from 0 to 30, `[audit] retention_days` to be at least 7, `[audit] retention_sessions` to be at least 20, `[audit] internal_domains` entries to follow the domain grammar, and `[ipc] posix_shm` to be a boolean.
+- [x] **POL-FILE-009**: The system shall require `[gating] prompt_timeout` to be an integer from 10 to 600, `[gating] git_hosts` entries to be exact hostnames, `[gating] push_repos` entries to be `host/path` globs with an exact hostname, `network.unknown` to be `"prompt"` or `"deny"`, `[session] shutdown_grace` to be an integer from 0 to 30, `[audit] retention_days` to be at least 7, `[audit] retention_sessions` to be at least 20, `[audit] internal_domains` entries to follow the domain grammar, and `[ipc] posix_shm` to be a boolean.
 
 ## Path Grammar
 
@@ -93,7 +93,7 @@ muzzle was released as airlock (0.1.x). Its files must never be silently ignored
 - [x] **POL-MERGE-006**: The system shall reject `deny` and `deny_write` entries located inside `{project}`.
 - [x] **POL-MERGE-007**: The system shall compute `policy_hash` as the SHA-256 of a canonical serialization of the resolved policy.
 - [x] **POL-MERGE-008**: The resolved policy shall not change during a session. Changes to any policy source made while a session runs shall not affect that session.
-- [x] **POL-MERGE-009**: The system shall merge `[gating] git_hosts`, `[gating] protected_refs`, `[guard] review_paths` and `[env] pass` as the union across the layers that may declare them.
+- [x] **POL-MERGE-009**: The system shall merge `[gating] git_hosts`, `[gating] protected_refs`, `[gating] push_repos`, `[guard] review_paths` and `[env] pass` as the union across the layers that may declare them.
 - [x] **POL-MERGE-010**: The system shall resolve `network.unknown` to `"deny"` if any layer sets `"deny"`, and to `"prompt"` otherwise.
 - [x] **POL-MERGE-011**: The system shall resolve `[ipc] posix_shm` to `true` if any layer sets it to `true`, and to `false` otherwise.
 - [x] **POL-MERGE-013**: The system shall resolve `[terminal] new_ptys` to `true` if the user layer sets it to `true`, and to `false` otherwise.

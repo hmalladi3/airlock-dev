@@ -621,6 +621,34 @@ fn project_cannot_set_session_wide_or_user_tables() {
     );
 }
 
+// @spec POL-FILE-009
+#[test]
+fn file_009_push_repos_are_host_slash_path_globs() {
+    let l = accepts(
+        Project,
+        "[gating]\npush_repos = [\"github.com/acme-forks/*\", \"git.corp.example/team/**\"]\n",
+    );
+    assert_eq!(l.gating.push_repos.len(), 2);
+    accepts(
+        User,
+        "[gating]\npush_repos = [\"git.corp.example:8443/a/b\"]\n",
+    );
+    for bad in [
+        "*.github.com/a/b",
+        "github.com",
+        "github.com/",
+        "/a/b",
+        "GitHub.com/a/b",
+        "https://github.com/a/b",
+    ] {
+        rejects(
+            User,
+            &format!("[gating]\npush_repos = [\"{bad}\"]\n"),
+            "POL-FILE-009",
+        );
+    }
+}
+
 // ---------------------------------------------------------------- POL-MGD-006
 
 // @spec POL-MGD-006

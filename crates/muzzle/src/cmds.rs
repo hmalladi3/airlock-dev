@@ -162,6 +162,7 @@ fn gate_words(id: &str) -> Option<&'static str> {
         "git-push-protected" => "push to main or other protected branches",
         "git-push-force" => "force-push",
         "git-push-delete" => "delete remote branches",
+        "git-push-foreign-repo" => "push to repos that aren't this project's remotes",
         "github-graphql-mutation" | "github-rest-delete" => {
             "change things on GitHub (PRs, issues, deletes)"
         }
@@ -179,6 +180,7 @@ const GATE_ORDER: &[&str] = &[
     "push to main or other protected branches",
     "force-push",
     "delete remote branches",
+    "push to repos that aren't this project's remotes",
     "change things on GitHub (PRs, issues, deletes)",
     "publish packages",
     "create repos or change repo settings",

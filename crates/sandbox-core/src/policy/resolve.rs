@@ -68,6 +68,7 @@ pub struct ResolvedPolicy {
     pub prompt_timeout: Option<u32>,
     pub git_hosts: Vec<Rule<DomainPattern>>,
     pub protected_refs: Vec<Rule<String>>,
+    pub push_repos: Vec<Rule<String>>,
     pub guard_review_paths: Vec<Rule<String>>,
     pub env_pass: Vec<Rule<String>>,
     pub warnings: WarningsSection,
@@ -285,6 +286,7 @@ pub fn merge_layers(
     let mut gates = vec![];
     let mut git_hosts: Vec<Rule<DomainPattern>> = vec![];
     let mut protected_refs: Vec<Rule<String>> = vec![];
+    let mut push_repos: Vec<Rule<String>> = vec![];
     let mut review: Vec<Rule<String>> = vec![];
     let mut env_pass: Vec<Rule<String>> = vec![];
     let mut warnings = WarningsSection::default();
@@ -360,6 +362,7 @@ pub fn merge_layers(
         }
         union(&mut git_hosts, &l.gating.git_hosts, |v| v.clone());
         union(&mut protected_refs, &l.gating.protected_refs, |v| v.clone());
+        union(&mut push_repos, &l.gating.push_repos, |v| v.clone());
         union(&mut review, &l.guard_review_paths, |v| v.clone());
         union(&mut env_pass, &l.env_pass, |v| v.clone());
         if let Some(w) = &l.warnings {
@@ -488,6 +491,7 @@ pub fn merge_layers(
         prompt_timeout,
         git_hosts,
         protected_refs,
+        push_repos,
         guard_review_paths: review,
         env_pass,
         warnings,
@@ -601,6 +605,7 @@ fn policy_hash(r: &ResolvedPolicy) -> [u8; 32] {
         "protected_refs",
         r.protected_refs.iter().map(|x| x.value.as_str()),
     );
+    h.strs("push_repos", r.push_repos.iter().map(|x| x.value.as_str()));
     h.strs(
         "review_paths",
         r.guard_review_paths.iter().map(|x| x.value.as_str()),

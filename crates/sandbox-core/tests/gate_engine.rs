@@ -1012,3 +1012,68 @@ fn q_011_noninteractive_bodies() {
     };
     assert!(body.contains("del"), "names the rule: {body}");
 }
+
+fn pkt(s: &str) -> Vec<u8> {
+    format!("{:04x}{s}", s.len() + 4).into_bytes()
+}
+
+fn push_req(path: &str, refname: &str) -> Request {
+    let mut r = Request::new("POST", "github.com", 443, path);
+    let mut body = pkt(&format!(
+        "{} {} {refname}\0report-status\n",
+        "1".repeat(40),
+        "2".repeat(40)
+    ));
+    body.extend_from_slice(b"0000");
+    r.body_prefix = Some(sandbox_core::http::BodyPrefix {
+        bytes: body,
+        complete: true,
+        undecodable: false,
+    });
+    r
+}
+
+// @spec GATE-PUSH-012
+#[test]
+fn push_012_session_approval_covers_the_repository() {
+    let foreign = GateRule {
+        id: "git-push-foreign-repo".into(),
+        matches: vec![Match {
+            hosts: vec![host("github.com")],
+            methods: vec![],
+            path: None,
+            graphql: None,
+            git_push: Some(sandbox_core::gate::PushKind::ForeignRepo),
+        }],
+        class: Class::Write,
+        action: Action::Prompt,
+        reason: "Pushing to a repository that isn't one of this project's remotes".into(),
+        layer: LayerKind::Builtin,
+    };
+    let x = t_with(vec![foreign], cfg());
+    let facts = Facts {
+        graphql: None,
+        push: vec![sandbox_core::gate::PushKind::ForeignRepo],
+    };
+    let run = |r: Request| {
+        let g = x.gate.clone();
+        let f = facts.clone();
+        std::thread::spawn(move || g.evaluate(&r, &f, &Cancel::default()))
+    };
+    let h = run(push_req("/me/side.git/git-receive-pack", "refs/heads/a"));
+    x.shown(1);
+    x.press(b"s");
+    assert_eq!(h.join().unwrap(), Verdict::Allow(Some(Grant::Session)));
+    // Another branch, and the URL without `.git` and in another case: same repository.
+    assert_eq!(
+        run(push_req("/Me/side/git-receive-pack", "refs/heads/b"))
+            .join()
+            .unwrap(),
+        Verdict::Allow(None)
+    );
+    // A different repository asks again.
+    let h = run(push_req("/me/other.git/git-receive-pack", "refs/heads/a"));
+    x.shown(2);
+    x.press(b"d");
+    assert_eq!(deny_reason(&h.join().unwrap()), "user_cancelled");
+}

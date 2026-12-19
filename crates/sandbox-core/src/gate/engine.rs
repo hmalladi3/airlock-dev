@@ -905,7 +905,15 @@ impl Gate {
             req.method.to_ascii_uppercase(),
             path
         );
-        if !facts.push.is_empty()
+        // A push outside the project's remotes, alone: the key is the repository, so approving
+        // it for the session covers any branch pushed there (GATE-PUSH-012).
+        let foreign_only = ids == ["git-push-foreign-repo"];
+        let foreign_repo = foreign_only
+            .then(|| super::push::repo_from_request(&req.host, req.port, req.path()))
+            .flatten();
+        if let Some(repo) = &foreign_repo {
+            key = format!("git-push-foreign-repo|{repo}");
+        } else if !facts.push.is_empty()
             && let Some(b) = &req.body_prefix
             && let Ok(cmds) = super::push::parse_commands(&b.bytes, b.complete)
         {

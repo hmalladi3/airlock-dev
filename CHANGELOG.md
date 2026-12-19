@@ -31,6 +31,10 @@ agents, so the old CA key and audit logs stay out of reach until you delete them
 - The `registries` preset: package downloads from npm, yarn, PyPI, crates.io and the Go proxy,
   network only. It applies with the agent preset, so installs don't prompt; `muzzle init` writes
   it into `extends`, and deleting it there makes every registry ask again. Publishing stays gated.
+- A push to a repository that isn't one of the project's git remotes asks first, and is denied
+  when unattended: an agent can no longer copy the code to another repo the token can write.
+  Remotes are read when the session starts; approving for the session covers that repo.
+  `[gating] push_repos` lists more repos that may be pushed to without asking.
 
 ### Fixed
 

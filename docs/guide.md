@@ -55,7 +55,8 @@ stops:
 
 - a host that isn't allowed by a preset, the credential catalog or `network.allow`;
 - built-in gate rules for high-risk actions: `git push --force`, deleting a branch by push, pushing
-  to `main`, `master` or `release/**` (add more with `[gating] protected_refs`), and on GitHub:
+  to `main`, `master` or `release/**` (add more with `[gating] protected_refs`), pushing to a repo
+  that isn't one of the project's remotes (add more with `[gating] push_repos`), and on GitHub:
   deletes through the API, GraphQL mutations (most `gh` writes, such as `gh pr create`), creating
   repos, changing repo settings, Actions secrets, access and gists;
 - writes to `.git/hooks` and code-running git config keys, which the guard quarantines or reverts

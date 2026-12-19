@@ -36,6 +36,8 @@ pub enum PushKind {
     Delete,
     ProtectedRef,
     NonFastForward,
+    /// The push goes to a repository that isn't one of the project's remotes (GATE-PUSH-011).
+    ForeignRepo,
 }
 
 /// One alternative of a rule's match. A rule matches when any alternative does.
@@ -151,11 +153,12 @@ fn parse_entry(e: &Rule<GateEntry>) -> Result<GateRule, GateError> {
         Some("delete") => Some(PushKind::Delete),
         Some("protected_ref") => Some(PushKind::ProtectedRef),
         Some("non_fast_forward") => Some(PushKind::NonFastForward),
+        Some("foreign_repo") => Some(PushKind::ForeignRepo),
         Some(o) => {
             return Err(gate_err(
                 id,
                 format!(
-                    "`git_push` must be \"delete\", \"protected_ref\" or \"non_fast_forward\", not {o:?}"
+                    "`git_push` must be \"delete\", \"protected_ref\", \"non_fast_forward\" or \"foreign_repo\", not {o:?}"
                 ),
             ));
         }
@@ -366,6 +369,12 @@ pub fn builtin_rules(git_hosts: &[DomainPattern]) -> Vec<GateRule> {
             vec![push(PushKind::NonFastForward)],
         ),
         builtin(
+            "git-push-foreign-repo",
+            Write,
+            "Pushing to a repository that isn't one of this project's remotes",
+            vec![push(PushKind::ForeignRepo)],
+        ),
+        builtin(
             "chat-webhooks",
             Write,
             "Posting to a chat webhook",
@@ -408,6 +417,11 @@ pub fn protected_refs(policy: &ResolvedPolicy) -> Vec<String> {
         }
     }
     out
+}
+
+/// The resolved `[gating] push_repos` globs (GATE-PUSH-011).
+pub fn push_repos(policy: &ResolvedPolicy) -> Vec<String> {
+    policy.push_repos.iter().map(|r| r.value.clone()).collect()
 }
 
 /// Hosts EGR must intercept because a rule inspects requests there (GATE-RULE-002).

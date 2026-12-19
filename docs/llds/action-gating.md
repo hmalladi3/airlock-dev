@@ -122,6 +122,19 @@ Each command is classified:
 - **`delete`:** new-oid is all zeros.
 - **`protected_ref`:** the ref matches a protected pattern.
 - **`non_fast_forward`:** old-oid is non-zero and isn't an ancestor of new-oid. Decided by the ancestry walk below.
+- **`foreign_repo`:** the push goes to a repository that isn't one of the project's remotes (below). Unlike the others, this is decided per request, not per command.
+
+#### Pushes outside the project's remotes
+
+A prompt-injected agent with a valid token can copy the code, or a secret, into a repository the developer can write but the project doesn't use: their own public repo, a fork, a fresh one. Gating `main` doesn't help there; the push is to a new repo's feature branch. So by default a push is expected to go to one of the project's remotes, and anything else prompts.
+
+- **The project's remotes are read once, at session start,** from the effective git config of the project repository (`<gitdir>/config`, `config.worktree` and in-project includes, the same files the Project Guard snapshots), with muzzle's own parser; `git` is not executed. Every `remote.<name>.url` and `remote.<name>.pushurl` counts. The agent can add a remote during the session (`remote.*.url` is not a guarded key, so `git remote add` keeps working), but the snapshot doesn't change: a push to it prompts.
+- **Matching.** A remote URL in any of git's forms (`https://host/owner/repo.git`, `ssh://git@host/owner/repo`, `git@host:owner/repo`) is reduced to `host` and repository path. A push request (`POST <path>/git-receive-pack`) is reduced the same way from its host and the path before `/git-receive-pack`. Both are compared after dropping any `user@` part (`https://oauth2@github.com/...`), lowercasing the host, removing one trailing `.git` and one trailing `/`, and percent-decoding the path. Port 443 and a missing port are the same. The path is compared case-sensitively except on `github.com`, `gitlab.com` and `bitbucket.org`, which treat owner and repo names case-insensitively.
+- **More repos, by config:** `[gating] push_repos`, a list of `host/path` globs (`github.com/acme/*`), unioned across layers like `protected_refs`. A project file may add to it only after review (it is a trust-gated policy edit like any other project change).
+- **Built-in rule `git-push-foreign-repo`**, class `write`, action `prompt`. In a non-interactive session the prompt resolves to deny (GATE-NI). `allow_session` keys on the repository path, so one approval covers further pushes to that repo in the session.
+- **No repository, or no remotes:** every push is foreign and prompts. A session started outside a git repo that later runs `git init` and `git remote add` gets one prompt per new repo.
+- **Renamed repositories ask once.** When a remote points at a repository's old name, the host redirects git's first request and git sends the push to the new name, which isn't a recorded remote. Updating the remote URL (`git remote set-url`) before the session ends it.
+- **Fetch and clone are unaffected** (`git-upload-pack`), as is the GitHub API; `github-repo-create`, `github-gists` and the GraphQL mutation rule cover the API side.
 
 #### Ancestry walk (forgery-resistant)
 

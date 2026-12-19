@@ -566,8 +566,14 @@ fn integrity_mode_bits_exactly() {
         (0o660, false),
     ] {
         fs::set_permissions(&cfg, fs::Permissions::from_mode(m)).unwrap();
+        // A group with other members, so the private-group rule (POL-LOC-009) doesn't apply.
+        let shared = Fake {
+            primary: Some(gid_of(&cfg)),
+            members: vec!["alice".into()],
+            others: true,
+        };
         assert_eq!(
-            check_integrity(&[item(cfg.clone(), ExpectedType::File)]).is_ok(),
+            check_integrity_with(&[item(cfg.clone(), ExpectedType::File)], &shared).is_ok(),
             ok,
             "mode {m:o}"
         );

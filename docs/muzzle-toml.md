@@ -60,7 +60,7 @@ allow = ["api.example.com"]
 | `[filesystem]` | `read`, `write`, `deny`, `deny_write` | all; project `write` only inside the project or `{tmp}` |
 | `[network]` | `allow`, `unknown`, `loopback_ports`, `unix_sockets` | all, with project limits below |
 | `[[gate]]` | rules for HTTP requests and git pushes | all |
-| `[gating]` | `protected_refs`, `git_hosts`, `prompt_timeout` | project: `protected_refs` only |
+| `[gating]` | `protected_refs`, `push_repos`, `git_hosts`, `prompt_timeout` | project: `protected_refs`, `push_repos` |
 | `[guard]` | `review_paths` | all |
 | `[[credentials]]` | secrets and where they may be sent | user and managed only |
 | `[env]` | `pass` | user and managed only |
@@ -173,12 +173,16 @@ fine-grained token limited to the repos the agent works on.
 # file: muzzle.toml
 [gating]
 protected_refs = ["refs/heads/prod"]
+push_repos = ["github.com/acme-forks/*"]
 
 [guard]
 review_paths = ["scripts/git-hooks/**"]
 ```
 
-`protected_refs` adds branches whose pushes are gated. `git_hosts` adds self-hosted git servers to
+`protected_refs` adds branches whose pushes are gated. A push to a repository that isn't one of the
+project's git remotes (as they were when the session started) asks first; `push_repos` lists more
+repositories pushes may go to without asking, as `host/path` globs (`*` within one path segment,
+`**` across). `git_hosts` adds self-hosted git servers to
 the push rules, and `prompt_timeout` (10–600 s) sets how long a prompt waits; both are user-only.
 `review_paths` adds project files that can run code outside the sandbox, such as an editor's task
 file. The guard lists agent changes to them for your review at session end, as it does for

@@ -250,6 +250,7 @@ pub struct GatingSection {
     pub prompt_timeout: Option<Rule<u32>>,
     pub git_hosts: Vec<Rule<DomainPattern>>,
     pub protected_refs: Vec<Rule<String>>,
+    pub push_repos: Vec<Rule<String>>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Default)]
