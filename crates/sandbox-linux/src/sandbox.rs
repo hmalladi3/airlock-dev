@@ -57,6 +57,16 @@ pub const BASE_ETC: &[&str] = &[
     // git fails, not just warns, when the system config exists but can't be read.
     "gitconfig",
 ];
+/// The JDK config dirs among `/etc`'s entry names: `java` and `java-*`. Packaged JDKs link
+/// `conf/security/java.security` there, and the JVM won't start without it (LNX-FS-004).
+pub fn etc_java(names: impl Iterator<Item = String>) -> Vec<String> {
+    let mut v: Vec<String> = names
+        .filter(|n| n == "java" || n.starts_with("java-"))
+        .collect();
+    v.sort();
+    v
+}
+
 /// The base write grants besides `{tmp}` (LNX-FS-004).
 pub const BASE_WRITE: &[&str] = &[
     "/dev/null",
@@ -158,6 +168,14 @@ impl LinuxSandbox {
             add(Path::new(p), read);
         }
         for e in BASE_ETC {
+            add(&Path::new("/etc").join(e), read);
+        }
+        let etc_names = std::fs::read_dir("/etc")
+            .into_iter()
+            .flatten()
+            .flatten()
+            .filter_map(|e| e.file_name().into_string().ok());
+        for e in etc_java(etc_names) {
             add(&Path::new("/etc").join(e), read);
         }
         for p in PROC_READ {
