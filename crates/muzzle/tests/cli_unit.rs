@@ -1964,7 +1964,7 @@ fn base_009_010_jvm_environment() {
         seed::java_env(p, Path::new("/t"), 50123, e)
     };
     let proxy = "-Dhttp.proxyHost=127.0.0.1 -Dhttp.proxyPort=50123 -Dhttps.proxyHost=127.0.0.1 -Dhttps.proxyPort=50123";
-    // macOS adds the temp dir and IPv4 sockets; Linux doesn't.
+    // Both get the session temp dir; macOS also IPv4 sockets.
     assert_eq!(
         get(Platform::MacOs, &env(&[])),
         vec![
@@ -1981,7 +1981,10 @@ fn base_009_010_jvm_environment() {
     assert_eq!(
         get(Platform::Linux, &env(&[])),
         vec![
-            ("JAVA_TOOL_OPTIONS".to_string(), proxy.to_string()),
+            (
+                "JAVA_TOOL_OPTIONS".to_string(),
+                format!("{proxy} -Djava.io.tmpdir=/t")
+            ),
             (
                 "MAVEN_ARGS".to_string(),
                 "-s /t/maven/settings.xml".to_string()
@@ -1997,7 +2000,10 @@ fn base_009_010_jvm_environment() {
             ("MAVEN_ARGS", "-B -q"),
         ]),
     );
-    assert_eq!(v[0].1, format!("{proxy} -Xmx1g -Djava.io.tmpdir=/x"));
+    assert_eq!(
+        v[0].1,
+        format!("{proxy} -Djava.io.tmpdir=/t -Xmx1g -Djava.io.tmpdir=/x")
+    );
     assert_eq!(v[1].1, "-s /t/maven/settings.xml -B -q");
     let v = get(
         Platform::Linux,
@@ -2005,7 +2011,10 @@ fn base_009_010_jvm_environment() {
     );
     assert_eq!(
         (v[0].1.as_str(), v[1].1.as_str()),
-        (proxy, "-s /t/maven/settings.xml")
+        (
+            format!("{proxy} -Djava.io.tmpdir=/t").as_str(),
+            "-s /t/maven/settings.xml"
+        )
     );
 }
 

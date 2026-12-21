@@ -407,8 +407,9 @@ pub fn uv_tool_dirs(tmp: &Path) -> Vec<(String, String)> {
 }
 
 /// The JVM's and Maven's environment: the proxy as system properties (the JVM ignores
-/// `HTTPS_PROXY`), on macOS the session temp dir and IPv4 sockets (the default temp dir is
-/// sealed, and seatbelt can't allow the IPv4-mapped loopback that dual-stack sockets use), and
+/// `HTTPS_PROXY`), the session temp dir (the JVM ignores `TMPDIR`, and its default can be
+/// sealed), on macOS IPv4 sockets (seatbelt can't allow the IPv4-mapped loopback that
+/// dual-stack sockets use), and
 /// Maven's settings file. Inherited values go last, so the developer's own settings win. The
 /// token is never in these values: the JVM prints `JAVA_TOOL_OPTIONS` on start.
 // @spec CLI-BASE-009, CLI-BASE-010
@@ -426,11 +427,9 @@ pub fn java_env(
         "-Dhttp.proxyHost=127.0.0.1 -Dhttp.proxyPort={port} \
          -Dhttps.proxyHost=127.0.0.1 -Dhttps.proxyPort={port}"
     );
+    jto.push_str(&format!(" -Djava.io.tmpdir={}", tmp.display()));
     if platform == Platform::MacOs {
-        jto.push_str(&format!(
-            " -Djava.io.tmpdir={} -Djava.net.preferIPv4Stack=true",
-            tmp.display()
-        ));
+        jto.push_str(" -Djava.net.preferIPv4Stack=true");
     }
     vec![
         ("JAVA_TOOL_OPTIONS".into(), join(jto, "JAVA_TOOL_OPTIONS")),

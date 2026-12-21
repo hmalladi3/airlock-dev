@@ -443,7 +443,7 @@ fn base_009_010_jvm_settings_in_session() -> Result<(), Failed> {
     )?;
     let mac = cfg!(target_os = "macos");
     check(
-        jto.contains(&format!("-Djava.io.tmpdir={tmp} ")) == mac
+        jto.contains(&format!("-Djava.io.tmpdir={tmp} "))
             && jto.contains("-Djava.net.preferIPv4Stack=true") == mac,
         format!("platform options: {jto}"),
     )?;

@@ -101,7 +101,6 @@
 - Remaining besides user testing: the launch checklist items under *Waiting on the user*, and the x86_64 reference bench row
 
 ## Up next
-- **Linux JVM temp dir without a private /tmp (found 2026-12-21).** The JVM ignores `TMPDIR` and uses `/tmp`; where muzzle has no private `/tmp` (Ubuntu without the AppArmor profile, e.g. a source build), `File.createTempFile` fails. Proposed: CLI-BASE-009 also sets `-Djava.io.tmpdir={tmp}` on Linux. Waiting on the user. (Checked: on Linux the JVM needs no `preferIPv4Stack`; loopback and wildcard binds work.)
 
 - **Before launch: nightly 49671507405 on 0548b51 (2026-12-15):** CI green (21 jobs). The nightly's live compat failed on every runner in two scenarios, both bugs in the suite from 0637cc9's reason check, not in muzzle: `cargo install fails by design` was denied correctly but cargo exits 101 for errors, which the verdict took for a panic (now: a panic is `panicked at` in the output); `jvm without proxy flags` was blocked correctly but its stack trace hid the reason (now prints the cause chain; `UnknownHostException` on macOS). Both pass live on macOS. Plus the known `macos-15-intel` `gh api` TLS pair; `macos-15` was cancelled without a runner (see *Waiting on the user*). Rerun the nightly on the fix
 - **After launch: Debian/Ubuntu-packaged Java can't start in a session (found 2026-12-15):** `apt install openjdk-17-jre-headless` Java fails with `InternalError: Error loading java.security file`, because its config lives in `/etc/java-17-openjdk` (symlinked from `/usr/lib/jvm`), which the base layer doesn't grant. A false denial: Temurin/Homebrew Java works. Fix: grant `/etc/java-*` read in the base layer or a `java` preset (CLI LLD base layer first), then add a compat scenario on a distro-Java image
@@ -175,6 +174,7 @@
 - **LNX-PERF-002, EGR-PERF-001, REL-BENCH-001** stay `[ ]` until measured on the x86_64 reference host (checklist above)
 
 ## Done
+- 2026-12-21: JVM uses the session temp dir on Linux too (CLI-BASE-009); on Linux the JVM needs no `preferIPv4Stack`.
 - 2026-12-21: Linux packaged JDKs start under muzzle: `/etc/java` and `/etc/java-*` readable (LNX-FS-004).
 
 - **Small CLI fixes from the reviewer walkthrough (2026-12-15):** `muzzle secret set` refuses an empty or whitespace-only value with `the value for <name> is empty; nothing was stored` (a run of spaces used to pass the 8-byte check and be stored; CLI-SEC-009). `muzzle doctor`'s preset line says where presets come from: `from muzzle.toml extends`, or `chosen from the agent command at muzzle run (claude → claude-code, …)` when there is no `muzzle.toml` (CLI-DOC-003)
