@@ -194,43 +194,202 @@ pub fn zsh_env(tmp: &Path) -> (String, String) {
 }
 
 /// The cache variables to set for the agent: each cache whose real location no write grant
-/// covers goes to `{tmp}/cache/<name>`, and `XDG_CACHE_HOME` too when no grant lies inside
-/// `cache_home` (CLI LLD § Per-session caches).
-// @spec CLI-BASE-005, CLI-BASE-006
+/// covers goes to the session, and `XDG_CACHE_HOME` too when no grant lies inside
+/// `cache_home` (CLI LLD § Per-session caches). `MAVEN_OPTS` is appended to, never replaced.
+// @spec CLI-BASE-005, CLI-BASE-006, CLI-BASE-007
 pub fn cache_env(
     platform: Platform,
     home: &Path,
     cache_home: &Path,
+    data_home: &Path,
     tmp: &Path,
     write: &[PathBuf],
+    env: &EnvSnapshot,
 ) -> Vec<(String, String)> {
     let covered = |p: &Path| write.iter().any(|w| p.starts_with(w));
-    let pip = match platform {
-        Platform::MacOs => home.join("Library/Caches/pip"),
-        Platform::Linux => cache_home.join("pip"),
-    };
-    let caches = [
-        ("UV_CACHE_DIR", cache_home.join("uv"), "uv"),
-        ("PIP_CACHE_DIR", pip, "pip"),
-        ("npm_config_cache", home.join(".npm"), "npm"),
-        ("YARN_GLOBAL_FOLDER", home.join(".yarn/berry"), "yarn-berry"),
-    ];
+    let mac = platform == Platform::MacOs;
+    let lib_cache = |name: &str| home.join("Library/Caches").join(name);
+    let abs = |k: &str| env.get(k).map(PathBuf::from).filter(|p| p.is_absolute());
     let dir = tmp.join("cache");
-    let mut out: Vec<(String, String)> = caches
-        .into_iter()
-        .filter(|(_, real, _)| !covered(real))
-        .map(|(k, _, sub)| (k.to_string(), dir.join(sub).to_string_lossy().into_owned()))
-        .collect();
+    let s = |p: PathBuf| p.to_string_lossy().into_owned();
+    let mut out: Vec<(String, String)> = vec![];
+    let mut add = |real: PathBuf, vars: Vec<(&str, String)>| {
+        if !covered(&real) {
+            out.extend(vars.into_iter().map(|(k, v)| (k.to_string(), v)));
+        }
+    };
+    let pip = if mac {
+        lib_cache("pip")
+    } else {
+        cache_home.join("pip")
+    };
+    add(
+        cache_home.join("uv"),
+        vec![("UV_CACHE_DIR", s(dir.join("uv")))],
+    );
+    add(pip, vec![("PIP_CACHE_DIR", s(dir.join("pip")))]);
+    add(
+        home.join(".npm"),
+        vec![("npm_config_cache", s(dir.join("npm")))],
+    );
+    add(
+        home.join(".yarn/berry"),
+        vec![("YARN_GLOBAL_FOLDER", s(dir.join("yarn-berry")))],
+    );
+    if mac {
+        add(
+            lib_cache("Yarn"),
+            vec![("YARN_CACHE_FOLDER", s(dir.join("yarn")))],
+        );
+    }
+    let pnpm = if mac {
+        home.join("Library/pnpm/store")
+    } else {
+        data_home.join("pnpm/store")
+    };
+    add(
+        pnpm,
+        vec![("npm_config_store_dir", s(dir.join("pnpm-store")))],
+    );
+    add(
+        home.join(".bun/install/cache"),
+        vec![("BUN_INSTALL_CACHE_DIR", s(dir.join("bun")))],
+    );
+    let deno = if mac {
+        lib_cache("deno")
+    } else {
+        cache_home.join("deno")
+    };
+    add(deno, vec![("DENO_DIR", s(dir.join("deno")))]);
+    let gopath = env
+        .get("GOPATH")
+        .and_then(|v| {
+            v.to_str()
+                .and_then(|v| v.split(':').next())
+                .map(PathBuf::from)
+        })
+        .filter(|p| p.is_absolute())
+        .unwrap_or_else(|| home.join("go"));
+    let modcache = abs("GOMODCACHE").unwrap_or_else(|| gopath.join("pkg/mod"));
+    add(
+        modcache,
+        vec![
+            ("GOPATH", s(tmp.join("go"))),
+            ("GOMODCACHE", s(tmp.join("go/pkg/mod"))),
+        ],
+    );
+    let gocache = if mac {
+        lib_cache("go-build")
+    } else {
+        cache_home.join("go-build")
+    };
+    add(
+        abs("GOCACHE").unwrap_or(gocache),
+        vec![("GOCACHE", s(dir.join("go-build")))],
+    );
+    let gradle = abs("GRADLE_USER_HOME").unwrap_or_else(|| home.join(".gradle"));
+    add(
+        gradle.join("caches"),
+        vec![("GRADLE_USER_HOME", s(dir.join("gradle")))],
+    );
+    let m2 = abs("MAVEN_USER_HOME").unwrap_or_else(|| home.join(".m2"));
+    let repo_opt = format!("-Dmaven.repo.local={}", s(dir.join("m2/repository")));
+    let opts = match env.get("MAVEN_OPTS").and_then(|v| v.to_str()) {
+        Some(o) if !o.trim().is_empty() => format!("{o} {repo_opt}"),
+        _ => repo_opt,
+    };
+    add(
+        m2.join("repository"),
+        vec![("MAVEN_USER_HOME", s(dir.join("m2"))), ("MAVEN_OPTS", opts)],
+    );
+    add(
+        cargo_real(home, env).join("registry"),
+        vec![("CARGO_HOME", s(dir.join("cargo")))],
+    );
     if !write
         .iter()
         .any(|w| w.starts_with(cache_home) || cache_home.starts_with(w))
     {
-        out.push((
-            "XDG_CACHE_HOME".into(),
-            dir.join("xdg").to_string_lossy().into_owned(),
-        ));
+        out.push(("XDG_CACHE_HOME".into(), s(dir.join("xdg"))));
     }
     out
+}
+
+/// The developer's Cargo home: the inherited absolute `CARGO_HOME`, else `~/.cargo`.
+pub fn cargo_real(home: &Path, env: &EnvSnapshot) -> PathBuf {
+    env.get("CARGO_HOME")
+        .map(PathBuf::from)
+        .filter(|p| p.is_absolute())
+        .unwrap_or_else(|| home.join(".cargo"))
+}
+
+/// The largest Cargo config copied into a session's Cargo home.
+const CARGO_CONFIG_MAX: u64 = 1 << 20;
+
+/// Create the session's Cargo home (0700) with a copy of the developer's `config.toml` (else
+/// `config`), unless it carries a registry token or credential provider, or doesn't parse:
+/// then nothing is copied and the returned notice says so. Credentials are never copied.
+/// Links and oversized files are skipped quietly. Best effort.
+// @spec CLI-BASE-008
+pub fn cargo_home(home: &Path, real: &Path, session: &Path) -> Option<String> {
+    use std::io::{Read, Write};
+    use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt};
+    let made = std::fs::DirBuilder::new()
+        .recursive(true)
+        .mode(0o700)
+        .create(session)
+        .is_ok();
+    let name = ["config.toml", "config"]
+        .into_iter()
+        .find(|n| std::fs::symlink_metadata(real.join(n)).is_ok())?;
+    let src = real.join(name);
+    let content = std::fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+        .open(&src)
+        .ok()
+        .filter(|f| {
+            f.metadata()
+                .is_ok_and(|m| m.is_file() && m.len() <= CARGO_CONFIG_MAX)
+        })
+        .and_then(|f| {
+            let mut buf = vec![];
+            f.take(CARGO_CONFIG_MAX + 1).read_to_end(&mut buf).ok()?;
+            (buf.len() as u64 <= CARGO_CONFIG_MAX).then_some(buf)
+        })?;
+    let clean = std::str::from_utf8(&content)
+        .ok()
+        .and_then(|t| t.parse::<toml::Table>().ok())
+        .is_some_and(|t| !has_secret_key(&toml::Value::Table(t)));
+    if !clean {
+        let shown = match src.strip_prefix(home) {
+            Ok(r) => format!("~/{}", r.display()),
+            Err(_) => src.display().to_string(),
+        };
+        return Some(format!(
+            "cargo ran without your {shown}: it holds a registry token"
+        ));
+    }
+    if made {
+        let _ = std::fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .custom_flags(libc::O_NOFOLLOW)
+            .open(session.join(name))
+            .and_then(|mut f| f.write_all(&content));
+    }
+    None
+}
+
+fn has_secret_key(v: &toml::Value) -> bool {
+    match v {
+        toml::Value::Table(t) => t
+            .iter()
+            .any(|(k, v)| k == "token" || k == "credential-provider" || has_secret_key(v)),
+        toml::Value::Array(a) => a.iter().any(has_secret_key),
+        _ => false,
+    }
 }
 
 pub fn uv_tool_dirs(tmp: &Path) -> Vec<(String, String)> {

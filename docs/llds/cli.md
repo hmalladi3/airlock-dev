@@ -282,11 +282,46 @@ The content below is policy data compiled into POL's `BuiltinProvider`. Its exac
   | pip | `PIP_CACHE_DIR` | `{cache_home}/pip` on Linux, `~/Library/Caches/pip` on macOS | `{tmp}/cache/pip` |
   | npm | `npm_config_cache` | `~/.npm` | `{tmp}/cache/npm` |
   | Yarn 2+ | `YARN_GLOBAL_FOLDER` | `~/.yarn/berry` | `{tmp}/cache/yarn-berry` |
+  | Yarn 1 (macOS only; on Linux it follows XDG) | `YARN_CACHE_FOLDER` | `~/Library/Caches/Yarn` | `{tmp}/cache/yarn` |
+  | pnpm | `npm_config_store_dir` | `{data_home}/pnpm/store` on Linux, `~/Library/pnpm/store` on macOS | `{tmp}/cache/pnpm-store` |
+  | Bun | `BUN_INSTALL_CACHE_DIR` | `~/.bun/install/cache` | `{tmp}/cache/bun` |
+  | Deno | `DENO_DIR` | `{cache_home}/deno` on Linux, `~/Library/Caches/deno` on macOS | `{tmp}/cache/deno` |
+  | Go modules and checksum cache | `GOPATH` and `GOMODCACHE` | the inherited `GOMODCACHE`, else `pkg/mod` in the inherited `GOPATH`'s first entry, else `~/go/pkg/mod` | `{tmp}/go`, `{tmp}/go/pkg/mod` |
+  | Go build cache | `GOCACHE` | `{cache_home}/go-build` on Linux, `~/Library/Caches/go-build` on macOS | `{tmp}/cache/go-build` |
+  | Gradle | `GRADLE_USER_HOME` | `~/.gradle`; covered when a grant covers `~/.gradle/caches` | `{tmp}/cache/gradle` |
+  | Maven wrapper | `MAVEN_USER_HOME` | `~/.m2`; covered when a grant covers `~/.m2/repository` | `{tmp}/cache/m2` |
+  | Maven repository | `MAVEN_OPTS` (`-Dmaven.repo.local=`) | `~/.m2/repository` | `{tmp}/cache/m2/repository` |
+  | Cargo | `CARGO_HOME` | the inherited `CARGO_HOME`, else `~/.cargo`; covered when a grant covers its `registry` | `{tmp}/cache/cargo` |
   | anything following XDG | `XDG_CACHE_HOME` | `{cache_home}` | `{tmp}/cache/xdg` |
 
-  `XDG_CACHE_HOME` is redirected only when no write grant lies inside `{cache_home}`; otherwise a granted cache there (the `python` preset's uv cache, Go's on Linux) would be redirected away from its grant. The XDG redirect catches every other tool that follows the XDG spec, including Yarn 1 and pnpm's cache on Linux, without a variable per tool. An inherited value of a variable is overridden only when muzzle redirects it. Not covered: Yarn 1's cache on macOS (`~/Library/Caches/Yarn`) and pnpm's store, which follow neither variable; the `node` preset (written by `muzzle init` when it finds `package.json`) grants both.
+  `XDG_CACHE_HOME` is redirected only when no write grant lies inside `{cache_home}`; otherwise a granted cache there (the `python` preset's uv cache, Go's on Linux) would be redirected away from its grant. The XDG redirect catches every other tool that follows the XDG spec, including Yarn 1 and pnpm's cache on Linux, without a variable per tool. An inherited value of a variable is overridden only when muzzle redirects it, with two exceptions that keep the developer's settings. `MAVEN_OPTS` is appended to, never replaced. Redirecting `CARGO_HOME` would drop `~/.cargo/config.toml` (linkers, build flags, registry mirrors), so the session's Cargo home gets a copy of it, read the same way as `gh`'s `config.yml` (CLI-BASE-002), except when it contains a `token` or `credential-provider` key at any depth, or doesn't parse as TOML: then nothing is copied and the session-end summary says Cargo ran without the developer's config. A link or a file over 1 MiB is skipped quietly, as for `gh`. `credentials.toml` is never copied. Redirecting `GOPATH` also moves `go install`'s target into `{tmp}/go/bin`, which is discarded, as before. Redirecting `GRADLE_USER_HOME` leaves `~/.gradle/gradle.properties` and `init.d` behind: Gradle runs with its defaults.
+
+Ruby gems, .NET NuGet and PHP Composer are not in the table yet (open question 2). mise in shim mode reads `~/.config/mise/config.toml`, which can hold `[env]` secrets, so it stays sealed: mise picks versions from the project's `.mise.toml` or `.tool-versions`.
+- **Toolchains found from `PATH` (below).** Read grants on the install roots behind the developer's `PATH`.
 - The credential catalog entries whose source variable is present (CRED-CAT-001, POL-PROV-007).
 - `network.allow`: empty. `network.unknown` is left unset, which resolves to `"deny"` (POL-MERGE-010).
+
+### Toolchains found from `PATH`
+
+Home is sealed, and a developer's compilers often live there: nvm, rustup, pyenv, SDKMAN, asdf, mise, volta. Before this, each needed a preset that knew its layout, so `muzzle run -- claude` in a Java project failed on `java` until someone added `java` to `extends`. The base layer now finds them from the inherited `PATH` instead, the same way the shell finds them, and opens them read-only. It is computed by the CLI after the trust gate and before canonicalization, from the snapshot `PATH` (the developer's shell, which the agent can't influence before the session starts), and added to the base layer as ordinary `filesystem.read` grants, so every sandbox, `policy explain` and the audit see them like any other grant.
+
+**Which roots.** For each `PATH` entry `D` that, after following symlinks, lies inside home:
+
+1. **Shim directories.** If `D`'s last component is `shims` (pyenv, rbenv, nodenv, jenv, goenv, asdf, mise), the root is `D`'s parent: the shims are scripts that run the manager's own code and installs from there.
+2. **rustup.** If `D` is `$CARGO_HOME/bin` (else `~/.cargo/bin`), rustup's proxies there run toolchains from `$RUSTUP_HOME` (else `~/.rustup`), which becomes a root too. The proxies are copies, not links, so no other rule finds them.
+3. **`bin` directories.** If `D`'s last component is `bin`, the root is `D`'s parent: an install root keeps its libraries beside `bin` (a JDK's `lib`, a Node version's `lib/node_modules`). SDKMAN's `candidates/java/current/bin` resolves to the exact version first.
+4. **Otherwise** the root is `D` itself.
+5. **Linked executables.** For each entry of `D` that is a symlink to a file elsewhere inside home (pipx and `uv tool` in `~/.local/bin`, fnm's multishell links), rules 3–4 apply to the target's directory. At most 4096 entries are read per `D`.
+
+**Never wider.** A candidate root is refused, and `D` itself is used instead, when it is home or an ancestor of it; a direct child of home whose name doesn't start with `.` (`~/work`, `~/go`, `~/Projects`: folders of the developer's own content, not a tool's home), unless it is the `PATH` entry itself (`~/bin`, which the developer put on `PATH` for its executables); one of `~/.config`, `~/.local`, `~/.local/share`, `~/.local/state`, `{data_home}`, `{cache_home}`, `~/Library`, `~/Library/Application Support`, `~/Library/Caches`; or an ancestor of the project directory or of muzzle's own dirs. `D` itself is refused under the same tests, and when it is or lies inside a protected path. A refused `D` opens nothing. At most 64 roots are opened; later ones are skipped and reported.
+
+**Secrets inside a root are carved out.** A toolchain's home can hold a credential beside its binaries (`~/.cargo/credentials.toml`). Each root is checked against the **secret denylist**: every protected path (POL-PROT-001/002), any file or directory named `credentials`, `credentials.toml`, `credentials.json`, `.credentials.json`, `.npmrc`, `.yarnrc.yml`, `.pypirc`, `.netrc`, `.git-credentials`, `gradle.properties`, `.env`, or matching `.env.*`, `id_rsa*`, `id_ed25519*`, `id_ecdsa*`, `id_dsa*`; and `settings.xml` or `settings-security.xml` in a directory named `.m2`, and `hosts.yml` in a directory named `gh`. Names are matched exactly, case-sensitively. Certificate and key extensions (`*.pem`, `*.key`) are not on the list: package trees ship public CA bundles (certifi's `cacert.pem`) and test fixtures under those names, and carving them out would break TLS in every Python install. Landlock can't deny inside an allowed tree, so on both platforms a root that contains a match is not granted whole: it is split along the path to each match, granting every sibling at each level and never the match (a carve-out). A root that needs more than 256 grants for this is refused. Symlinks inside a root aren't followed by the scan; their targets are opened only if a rule above opens them.
+
+**Scan cost and caching.** Scanning a Node version with global packages reads tens of thousands of entries, too slow for the 15 ms start. The result per root (its grants, or refusal) is cached in muzzle's cache dir, keyed by the root's canonical path, device and inode and by the mtimes of the root and of each directory directly inside it. Those are checked at every start (a few hundred `stat` calls), and any change rescans the root. A login command drops its secret where the tool's home keeps it, at the top: `cargo login` creates `~/.cargo/credentials.toml`, which changes `~/.cargo`'s mtime, so the next session carves it out. A cached result older than 7 days is rescanned regardless. A scan stops at 200 000 entries or depth 16, and a root that hits either is refused (fail closed). `doctor` always scans afresh and writes nothing.
+
+**Shown, not hidden.** `doctor` lists every root opened from `PATH` with the `PATH` entry that caused it, every carve-out, and every refused entry with its reason. `policy explain` shows them as built-in grants whose source (POL-PROV-004) is the `PATH` entry that caused them. The `java` preset's `JAVA_HOME` grant (CLI-PRE-010) stays: `JAVA_HOME` need not be on `PATH`.
+
+**Limits.** A secret written two or more levels deep inside an already-scanned root (inside `lib/node_modules/<pkg>/`), by a program outside the session, changes no mtime the key covers, so it isn't carved out until the 7-day rescan; the agent can't write there itself (the grants are read-only). A tool installed after the session starts isn't opened until the next session. A toolchain neither on `PATH` nor under a preset (a JDK only named by `JAVA_HOME` in a project script) needs a `[filesystem] read` entry.
 
 Two kinds of always-on content live outside this layer, with the segment that enforces them: the platform base grants are applied by the sandboxes themselves (LNX-FS-004, MAC), and the built-in gate rules are defined in code by GATE (GATE-BI-001, `[builtin]` provenance).
 
@@ -326,6 +361,8 @@ Agent presets never include credentials (POL-FILE-007), and never include teleme
 
 ### Toolchain presets
 
+No language needs a preset to work: toolchains are found from `PATH`, caches get session locations, and `registries` allows the downloads. A toolchain preset adds what a session can't safely assume: write access to the developer's real caches, so downloads persist between sessions. `muzzle init` still writes the presets it detects. Their read grants overlap the `PATH` roots and stay, for toolchains not on `PATH`.
+
 | Preset | Filesystem | Network |
 |---|---|---|
 | `rust` | read `~/.rustup`, `~/.cargo/bin` (rustup's proxies; still never writable); write `~/.cargo/registry`, `~/.cargo/git` | `crates.io`, `index.crates.io`, `static.crates.io`, `static.rust-lang.org` |
@@ -344,9 +381,11 @@ Toolchain presets never grant writes to persistence paths (`~/.cargo/bin`, `~/go
 
 | Preset | Filesystem | Network |
 |---|---|---|
-| `registries` | none | `registry.npmjs.org`, `registry.yarnpkg.com`, `pypi.org`, `files.pythonhosted.org`, `crates.io`, `index.crates.io`, `static.crates.io`, `proxy.golang.org`, `sum.golang.org` |
+| `registries` | none | `registry.npmjs.org`, `registry.yarnpkg.com`, `pypi.org`, `files.pythonhosted.org`, `crates.io`, `index.crates.io`, `static.crates.io`, `proxy.golang.org`, `sum.golang.org`, `repo.maven.apache.org`, `repo1.maven.org`, `plugins.gradle.org`, `plugins-artifacts.gradle.org`, `services.gradle.org`, `downloads.gradle.org` |
 
 An agent asked to build anything downloads packages, and three registry prompts in the first minute of a session teach people to press "always" without reading. `registries` lets those downloads through with no prompt. It goes with the agent preset, not the toolchains: a hint naming an agent preset applies `registries` after it (POL-PROV-005), `init` writes it right after the agent preset, and the first `muzzle.toml` the "always allow" answer creates lists it too (POL-PERSIST-006), so writing that file never changes what the session allowed.
+
+Maven Central and Gradle's hosts joined it with language-free toolchains: the Maven and Gradle wrappers download their own distributions from them, so a Java project otherwise stops at its first build. The toolchain presets keep their hosts too, which is harmless overlap.
 
 It is network only. The cache write grants stay in the toolchain presets, because a writable cache in home is a poisoning surface for the developer's own later builds, and a project opts into that for the toolchains it actually uses. Publishing is not opened by it: uploads to these registries stay gated (`package-publish`), and tokens muzzle didn't issue are refused there (CRED-CHK-002).
 
@@ -363,6 +402,9 @@ It is network only. The cache write grants stay in the toolchain presets, becaus
 | Nested `run` | Exec the command directly, after proving the process is sandboxed | Refuse with 125 | Orchestrator scripts that always wrap workers keep working; the outer sandbox already applies, and the proof keeps a stray variable from unsandboxing anything. |
 | `secret set` for catalog names | Also writes the user-layer binding | Leave config to the user | One command takes a token from the shell to the Keychain. |
 | Missing agent state files | Preset `seed_files` created before resolution | Grant the home dir; document "run once outside" | Narrow, compiled-in only, and keeps POL-PATH-007's rule intact. |
+| Finding toolchains | From the inherited `PATH`, read-only, with carve-outs for secrets | Per-language presets only; all of home read-only minus a denylist | Works for any language with no setup. Per-root grants stay far narrower than home, and the denylist applies only inside directories that hold executables. |
+| Rescanning toolchain roots | On any mtime change of the root or a directory directly inside it; 7-day backstop | 24-hour TTL; scan at every start | A blind TTL leaves a fresh `cargo login` readable for a day; a full walk costs 100 ms+ per start with many Node packages. |
+| Secrets inside a toolchain root | Split the root around each match (carve-out) | Refuse the whole root; macOS-only kernel regex deny | Landlock is allow-only, so a carve-out is the one mechanism that works on both platforms; refusing the root would break `~/.cargo/bin`-style homes. |
 | Environment variables | None configure muzzle's security | `MUZZLE_UNSAFE`, `MUZZLE_PRESET` | Agent-influenced inputs must not change protection. |
 
 ## Open Questions & Future Decisions
@@ -383,6 +425,10 @@ It is network only. The cache write grants stay in the toolchain presets, becaus
 - **Hosts seen** in a `-p` session through a logging proxy: claude-code — `api.anthropic.com` only; codex 0.175.0 — `api.openai.com`, `chatgpt.com`, plus `github.com` and `api.github.com` (not needed to work; left out of the preset, prompted as usual).
 - **Files:** codex wrote only under `~/.codex` (SQLite with `-wal`/`-shm`, covered by the directory grant).
 - **Still open:** cursor-agent (not installed here); interactive-mode hosts for claude-code (`statsig.anthropic.com`, `console.anthropic.com`, `claude.ai` stay until measured).
+
+### Open
+1. Should the session-start audit record carry the `PATH` roots? It would make `replay` show exactly what was readable. Cross-segment (AUD); `doctor` and `policy explain` cover it for now.
+2. Ruby (`GEM_HOME`, Bundler), .NET (`NUGET_PACKAGES`) and PHP (`COMPOSER_CACHE_DIR`), deferred by the user until checked in a VM: installed gems live in `GEM_HOME`, so redirecting it hides them.
 
 ### Deferred
 1. `muzzle run --profile <name>` (named user-defined session profiles).

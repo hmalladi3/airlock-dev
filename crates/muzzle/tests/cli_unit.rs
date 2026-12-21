@@ -1036,6 +1036,12 @@ fn pre_001_presets() {
                 "static.crates.io",
                 "proxy.golang.org",
                 "sum.golang.org",
+                "repo.maven.apache.org",
+                "repo1.maven.org",
+                "plugins.gradle.org",
+                "plugins-artifacts.gradle.org",
+                "services.gradle.org",
+                "downloads.gradle.org",
             ],
         ),
     ];
@@ -1639,11 +1645,13 @@ fn base_005_006_per_session_caches() {
     use std::path::PathBuf;
     let home = Path::new("/h");
     let cache = Path::new("/h/.cache");
+    let data = Path::new("/h/.local/share");
     let tmp = Path::new("/t");
-    let keys = |platform: Platform, write: &[&str]| -> Vec<(String, String)> {
+    let keys_env = |platform: Platform, write: &[&str], e: &EnvSnapshot| -> Vec<(String, String)> {
         let w: Vec<PathBuf> = write.iter().map(PathBuf::from).collect();
-        seed::cache_env(platform, home, cache, tmp, &w)
+        seed::cache_env(platform, home, cache, data, tmp, &w, e)
     };
+    let keys = |platform: Platform, write: &[&str]| keys_env(platform, write, &env(&[]));
     let names =
         |v: &[(String, String)]| -> Vec<String> { v.iter().map(|(k, _)| k.clone()).collect() };
 
@@ -1656,20 +1664,57 @@ fn base_005_006_per_session_caches() {
             ("PIP_CACHE_DIR", "/t/cache/pip"),
             ("npm_config_cache", "/t/cache/npm"),
             ("YARN_GLOBAL_FOLDER", "/t/cache/yarn-berry"),
+            ("YARN_CACHE_FOLDER", "/t/cache/yarn"),
+            ("npm_config_store_dir", "/t/cache/pnpm-store"),
+            ("BUN_INSTALL_CACHE_DIR", "/t/cache/bun"),
+            ("DENO_DIR", "/t/cache/deno"),
+            ("GOPATH", "/t/go"),
+            ("GOMODCACHE", "/t/go/pkg/mod"),
+            ("GOCACHE", "/t/cache/go-build"),
+            ("GRADLE_USER_HOME", "/t/cache/gradle"),
+            ("MAVEN_USER_HOME", "/t/cache/m2"),
+            ("MAVEN_OPTS", "-Dmaven.repo.local=/t/cache/m2/repository"),
+            ("CARGO_HOME", "/t/cache/cargo"),
             ("XDG_CACHE_HOME", "/t/cache/xdg"),
         ]
         .map(|(k, v)| (k.to_string(), v.to_string()))
     );
+    // Linux: Yarn 1 follows XDG, so it has no row of its own.
+    let linux_all = [
+        "UV_CACHE_DIR",
+        "PIP_CACHE_DIR",
+        "npm_config_cache",
+        "YARN_GLOBAL_FOLDER",
+        "npm_config_store_dir",
+        "BUN_INSTALL_CACHE_DIR",
+        "DENO_DIR",
+        "GOPATH",
+        "GOMODCACHE",
+        "GOCACHE",
+        "GRADLE_USER_HOME",
+        "MAVEN_USER_HOME",
+        "MAVEN_OPTS",
+        "CARGO_HOME",
+        "XDG_CACHE_HOME",
+    ];
+    assert_eq!(names(&keys(Platform::Linux, &[])), linux_all);
+    let without = |drop: &[&str]| -> Vec<String> {
+        linux_all
+            .iter()
+            .filter(|k| !drop.contains(k))
+            .map(|k| k.to_string())
+            .collect()
+    };
 
     // The python preset on Linux: uv's and pip's real caches stay, and so does XDG_CACHE_HOME.
     assert_eq!(
         names(&keys(Platform::Linux, &["/h/.cache/uv", "/h/.cache/pip"])),
-        ["npm_config_cache", "YARN_GLOBAL_FOLDER"]
+        without(&["UV_CACHE_DIR", "PIP_CACHE_DIR", "XDG_CACHE_HOME"])
     );
     // On macOS pip's real cache is ~/Library/Caches/pip, which that grant doesn't cover.
-    assert_eq!(
-        names(&keys(Platform::MacOs, &["/h/.cache/uv", "/h/.cache/pip"])),
-        ["PIP_CACHE_DIR", "npm_config_cache", "YARN_GLOBAL_FOLDER"]
+    assert!(
+        names(&keys(Platform::MacOs, &["/h/.cache/uv", "/h/.cache/pip"]))
+            .contains(&"PIP_CACHE_DIR".to_string())
     );
     assert!(
         names(&keys(Platform::MacOs, &["/h/Library/Caches/pip"]))
@@ -1687,15 +1732,201 @@ fn base_005_006_per_session_caches() {
                 "/h/.local/share/pnpm"
             ]
         )),
-        ["UV_CACHE_DIR", "PIP_CACHE_DIR"]
+        without(&[
+            "npm_config_cache",
+            "YARN_GLOBAL_FOLDER",
+            "npm_config_store_dir",
+            "XDG_CACHE_HOME"
+        ])
     );
+    // macOS: pnpm's store is under ~/Library/pnpm, Yarn 1's and Deno's under ~/Library/Caches.
+    let mac = names(&keys(
+        Platform::MacOs,
+        &[
+            "/h/Library/pnpm",
+            "/h/Library/Caches/Yarn",
+            "/h/Library/Caches/deno",
+        ],
+    ));
+    for k in ["npm_config_store_dir", "YARN_CACHE_FOLDER", "DENO_DIR"] {
+        assert!(!mac.contains(&k.to_string()), "{k}: {mac:?}");
+    }
+    // The go preset, on both platforms.
+    assert_eq!(
+        names(&keys(
+            Platform::Linux,
+            &["/h/go/pkg/mod", "/h/go/pkg/sumdb", "/h/.cache/go-build"]
+        )),
+        without(&["GOPATH", "GOMODCACHE", "GOCACHE", "XDG_CACHE_HOME"])
+    );
+    let mac = names(&keys(
+        Platform::MacOs,
+        &[
+            "/h/go/pkg/mod",
+            "/h/go/pkg/sumdb",
+            "/h/Library/Caches/go-build",
+        ],
+    ));
+    for k in ["GOPATH", "GOMODCACHE", "GOCACHE"] {
+        assert!(!mac.contains(&k.to_string()), "{k}: {mac:?}");
+    }
+    // The java preset: Maven and Gradle keep their real homes; MAVEN_OPTS isn't touched.
+    assert_eq!(
+        names(&keys(
+            Platform::Linux,
+            &[
+                "/h/.m2/repository",
+                "/h/.gradle/caches",
+                "/h/.gradle/wrapper"
+            ]
+        )),
+        without(&["GRADLE_USER_HOME", "MAVEN_USER_HOME", "MAVEN_OPTS"])
+    );
+    // The rust preset.
+    assert_eq!(
+        names(&keys(
+            Platform::Linux,
+            &["/h/.cargo/registry", "/h/.cargo/git"]
+        )),
+        without(&["CARGO_HOME"])
+    );
+    // Inherited homes decide the real locations.
+    let e = env(&[
+        ("GOPATH", "/g:/g2"),
+        ("GRADLE_USER_HOME", "/gh"),
+        ("CARGO_HOME", "/ch"),
+    ]);
+    assert_eq!(
+        names(&keys_env(
+            Platform::Linux,
+            &["/g/pkg/mod", "/gh/caches", "/ch/registry"],
+            &e
+        )),
+        without(&["GOPATH", "GOMODCACHE", "GRADLE_USER_HOME", "CARGO_HOME"])
+    );
+    // A ~/go grant doesn't cover a GOPATH elsewhere.
+    assert!(names(&keys_env(Platform::Linux, &["/h/go/pkg/mod"], &e)).contains(&"GOPATH".into()));
+    // GOMODCACHE, when inherited, is the module cache's real location.
+    let e = env(&[("GOMODCACHE", "/mc")]);
+    assert!(!names(&keys_env(Platform::Linux, &["/mc"], &e)).contains(&"GOMODCACHE".into()));
     // A grant on an ancestor covers everything.
     assert!(keys(Platform::Linux, &["/h"]).is_empty());
     // A sibling with a common prefix isn't a grant.
     assert_eq!(
         names(&keys(Platform::Linux, &["/h/.npmrc", "/h/.cache-old"])).len(),
-        5
+        linux_all.len()
     );
+}
+
+// MAVEN_OPTS keeps the developer's options: the repository option is appended.
+// @spec CLI-BASE-007
+#[test]
+fn base_007_maven_opts_appended() {
+    let w: Vec<std::path::PathBuf> = vec![];
+    let get = |e: &EnvSnapshot| -> Option<String> {
+        seed::cache_env(
+            Platform::Linux,
+            Path::new("/h"),
+            Path::new("/h/.cache"),
+            Path::new("/h/.local/share"),
+            Path::new("/t"),
+            &w,
+            e,
+        )
+        .into_iter()
+        .find(|(k, _)| k == "MAVEN_OPTS")
+        .map(|(_, v)| v)
+    };
+    assert_eq!(
+        get(&env(&[("MAVEN_OPTS", "-Xmx2g -Dfoo=bar")])).as_deref(),
+        Some("-Xmx2g -Dfoo=bar -Dmaven.repo.local=/t/cache/m2/repository")
+    );
+    assert_eq!(
+        get(&env(&[])).as_deref(),
+        Some("-Dmaven.repo.local=/t/cache/m2/repository")
+    );
+    assert_eq!(
+        get(&env(&[("MAVEN_OPTS", "")])).as_deref(),
+        Some("-Dmaven.repo.local=/t/cache/m2/repository")
+    );
+}
+
+// The session's Cargo home gets the developer's config.toml unless it carries a registry token;
+// credentials are never copied.
+// @spec CLI-BASE-008
+#[test]
+fn base_008_cargo_config_copied_without_tokens() {
+    let d = tempfile::tempdir().unwrap();
+    let home = std::fs::canonicalize(d.path()).unwrap();
+    let real = home.join(".cargo");
+    std::fs::create_dir_all(&real).unwrap();
+    std::fs::write(
+        real.join("credentials.toml"),
+        "[registry]\ntoken = \"secret\"\n",
+    )
+    .unwrap();
+    let session = |n: &str| home.join(format!("s{n}"));
+
+    // A plain config is copied.
+    let cfg = "[build]\njobs = 4\n[target.x86_64-unknown-linux-gnu]\nlinker = \"clang\"\n";
+    std::fs::write(real.join("config.toml"), cfg).unwrap();
+    assert_eq!(seed::cargo_home(&home, &real, &session("1")), None);
+    assert_eq!(
+        std::fs::read_to_string(session("1").join("config.toml")).unwrap(),
+        cfg
+    );
+    assert!(!session("1").join("credentials.toml").exists());
+    let mode = std::fs::metadata(session("1"))
+        .unwrap()
+        .permissions()
+        .mode()
+        & 0o777;
+    assert_eq!(mode, 0o700);
+
+    // A token anywhere, or a credential provider: not copied, and the summary says why.
+    for bad in [
+        "[registries.corp]\nindex = \"sparse+https://x\"\ntoken = \"t\"\n",
+        "[registry]\ntoken = \"t\"\n",
+        "[registry]\ncredential-provider = \"cargo:token\"\n",
+        "[registries]\ncorp = { index = \"x\", credential-provider = [\"a\"] }\n",
+        "not = [valid toml\n",
+    ] {
+        std::fs::write(real.join("config.toml"), bad).unwrap();
+        let s = session("2");
+        let _ = std::fs::remove_dir_all(&s);
+        assert_eq!(
+            seed::cargo_home(&home, &real, &s).as_deref(),
+            Some("cargo ran without your ~/.cargo/config.toml: it holds a registry token"),
+            "{bad}"
+        );
+        assert!(!s.join("config.toml").exists(), "{bad}");
+        assert!(s.is_dir());
+    }
+
+    // The legacy name `config` when there's no config.toml.
+    std::fs::remove_file(real.join("config.toml")).unwrap();
+    std::fs::write(real.join("config"), cfg).unwrap();
+    assert_eq!(seed::cargo_home(&home, &real, &session("3")), None);
+    assert_eq!(
+        std::fs::read_to_string(session("3").join("config")).unwrap(),
+        cfg
+    );
+
+    // A link or an oversized file is skipped quietly.
+    std::fs::remove_file(real.join("config")).unwrap();
+    std::fs::write(home.join("elsewhere.toml"), cfg).unwrap();
+    std::os::unix::fs::symlink(home.join("elsewhere.toml"), real.join("config.toml")).unwrap();
+    assert_eq!(seed::cargo_home(&home, &real, &session("4")), None);
+    assert!(!session("4").join("config.toml").exists());
+    std::fs::remove_file(real.join("config.toml")).unwrap();
+    std::fs::write(real.join("config.toml"), vec![b'#'; (1 << 20) + 1]).unwrap();
+    assert_eq!(seed::cargo_home(&home, &real, &session("5")), None);
+    assert!(!session("5").join("config.toml").exists());
+
+    // No config at all: an empty Cargo home.
+    std::fs::remove_file(real.join("config.toml")).unwrap();
+    assert_eq!(seed::cargo_home(&home, &real, &session("6")), None);
+    assert_eq!(std::fs::read_dir(session("6")).unwrap().count(), 0);
 }
 
 // The AppArmor fix pastes as a working heredoc: the profile for the given path, ended by a

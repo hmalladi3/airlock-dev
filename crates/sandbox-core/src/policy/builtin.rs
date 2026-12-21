@@ -108,6 +108,9 @@ allow = [
     "pypi.org", "files.pythonhosted.org",
     "crates.io", "index.crates.io", "static.crates.io",
     "proxy.golang.org", "sum.golang.org",
+    "repo.maven.apache.org", "repo1.maven.org",
+    "plugins.gradle.org", "plugins-artifacts.gradle.org",
+    "services.gradle.org", "downloads.gradle.org",
 ]
 "#;
 

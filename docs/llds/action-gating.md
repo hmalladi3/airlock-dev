@@ -118,7 +118,7 @@ The REST API gets the same line. Write requests (`POST`, `PATCH`, `PUT`) to `api
 | `github-repo-settings` | `api.github.com`, `PATCH /repos/*/*` (visibility, name, archive), `POST /repos/*/*/transfer` | destructive | prompt |
 | `github-access` | `api.github.com`, `PUT /repos/*/*/collaborators/*`, `POST /repos/*/*/keys`, `POST /user/keys`, `POST /user/gpg_keys`, `POST /user/ssh_signing_keys`, `PUT /orgs/*/memberships/*`, `POST /repos/*/*/hooks`, `POST /orgs/*/hooks` | destructive | prompt |
 | `github-actions-secrets` | `api.github.com`, `PUT` `/repos/*/*/actions/secrets/*`, `/orgs/*/actions/secrets/*`, `/repos/*/*/environments/*/secrets/*` | destructive | prompt |
-| `package-publish` | `PUT registry.npmjs.org/**`; `POST upload.pypi.org/legacy/**`; `PUT crates.io/api/v1/crates/new` | write | prompt |
+| `package-publish` | `PUT registry.npmjs.org/**`; `POST upload.pypi.org/legacy/**`; `PUT crates.io/api/v1/crates/new`; `POST`/`PUT plugins.gradle.org/api/v1/publish/**` (the Gradle Plugin Portal's publish API; Maven Central takes uploads on other hosts, which aren't allowed) | write | prompt |
 | `git-push-delete` | git hosts, `git_push = "delete"` | destructive | prompt |
 | `git-push-protected` | git hosts, `git_push = "protected_ref"` | destructive | prompt |
 | `git-push-force` | git hosts, `git_push = "non_fast_forward"` | destructive | prompt |

@@ -300,6 +300,51 @@ fn base_004_005_006_caches_in_session() -> Result<(), Failed> {
     )
 }
 
+// A toolchain under home found from PATH is readable in a session, with no preset; its secret
+// is carved out, nothing in it is writable, and the same layout off PATH stays sealed.
+// @spec CLI-TC-001, CLI-TC-003, CLI-TC-004
+fn tc_001_003_004_path_toolchain_in_session() -> Result<(), Failed> {
+    let w = world();
+    let root = w.home.join(".mytool/1.0");
+    std::fs::create_dir_all(root.join("bin")).unwrap();
+    std::fs::create_dir_all(root.join("lib")).unwrap();
+    std::fs::write(root.join("bin/tool"), "x").unwrap();
+    std::fs::write(root.join("lib/data"), "x").unwrap();
+    std::fs::write(
+        root.join(".npmrc"),
+        "//registry.npmjs.org/:_authToken=npm_REAL\n",
+    )
+    .unwrap();
+    let other = w.home.join(".othertool/1.0");
+    std::fs::create_dir_all(other.join("lib")).unwrap();
+    std::fs::write(other.join("lib/data"), "x").unwrap();
+    let path = format!(
+        "{}:{}",
+        std::env::var("PATH").unwrap_or_default(),
+        root.join("bin").display()
+    );
+    let r = session(
+        &w,
+        &[("PATH", path.as_str())],
+        &["--non-interactive"],
+        &format!(
+            "read {} ; read {} ; write {} ; create {} ; read {}",
+            root.join("lib/data").display(),
+            root.join(".npmrc").display(),
+            root.join("lib/data").display(),
+            root.join("lib/new").display(),
+            other.join("lib/data").display(),
+        ),
+    );
+    check(r.code == 0, r.stderr.clone())?;
+    let lines = probe_lines(&w);
+    let want = ["ok", "errno", "errno", "errno", "errno"];
+    for (i, (l, want)) in lines.iter().zip(want).enumerate() {
+        check(l.starts_with(want), format!("op {i}: {lines:?}"))?;
+    }
+    check(lines.len() == 5, format!("{lines:?}"))
+}
+
 // The claude-code preset points Claude Code's temp dir at the session's, overriding the
 // developer's value, and turns off its background traffic.
 // @spec CLI-PRE-008
@@ -654,6 +699,10 @@ fn main() {
         t(
             "base_004_005_006_caches_in_session",
             base_004_005_006_caches_in_session,
+        ),
+        t(
+            "tc_001_003_004_path_toolchain_in_session",
+            tc_001_003_004_path_toolchain_in_session,
         ),
         t("run_004_006_abort", run_004_006_abort),
         t(

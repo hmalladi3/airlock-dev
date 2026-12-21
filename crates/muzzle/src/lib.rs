@@ -22,6 +22,7 @@ pub mod seed;
 pub mod session;
 pub mod settings;
 pub mod setup;
+pub mod toolchains;
 pub mod trust;
 pub mod version;
 

@@ -1160,6 +1160,19 @@ pub fn doctor(ctx: &Ctx, store: &dyn crate::secret::SecretStore) -> Outcome {
                         }
                         o.push_str(&format!("  {} ({}){note}\n", c.name, c.source.describe(),));
                     }
+                    // @spec CLI-DOC-008
+                    let tc = crate::toolchains::Ctx::for_session(l, &root, ctx.platform);
+                    let roots = crate::toolchains::resolve(
+                        &tc,
+                        &ctx.env,
+                        None,
+                        &crate::toolchains::Limits::default(),
+                        std::time::SystemTime::now(),
+                    );
+                    for line in crate::toolchains::doctor_lines(&roots, &l.home) {
+                        o.push_str(&line);
+                        o.push('\n');
+                    }
                 }
                 Err(e) => {
                     can_start = false;

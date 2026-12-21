@@ -394,6 +394,18 @@ fn bi_001_builtin_rules() {
         ),
         (
             "POST",
+            "plugins.gradle.org",
+            "/api/v1/publish/versions/new/com.example.plugin",
+            &["package-publish"],
+        ),
+        (
+            "PUT",
+            "plugins.gradle.org",
+            "/api/v1/publish/versions/activate/com.example.plugin/1.0",
+            &["package-publish"],
+        ),
+        (
+            "POST",
             "hooks.slack.com",
             "/services/T/B/x",
             &["chat-webhooks"],
@@ -421,6 +433,17 @@ fn bi_001_builtin_rules() {
         ("GET", "discord.com", "/api/webhooks/1/abc"),
         ("POST", "discord.com", "/api/v9/channels"),
         ("GET", "registry.npmjs.org", "/left-pad"),
+        (
+            "GET",
+            "plugins.gradle.org",
+            "/m2/com/example/plugin/1.0/plugin-1.0.pom",
+        ),
+        (
+            "GET",
+            "plugins.gradle.org",
+            "/api/v1/publish/versions/new/x",
+        ),
+        ("POST", "plugins.gradle.org", "/api/v1/search"),
     ] {
         assert!(matched(&b, &req(m, h, p)).is_empty(), "{m} {h}{p}");
     }

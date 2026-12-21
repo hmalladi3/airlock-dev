@@ -64,7 +64,7 @@ Terms used throughout:
   | `github-repo-settings` | `api.github.com`, `PATCH /repos/*/*`, `POST /repos/*/*/transfer` | destructive | prompt |
   | `github-access` | `api.github.com`, `PUT /repos/*/*/collaborators/*`, `POST` on `/repos/*/*/keys`, `/user/keys`, `/user/gpg_keys`, `/user/ssh_signing_keys`, `/repos/*/*/hooks`, `/orgs/*/hooks`, `PUT /orgs/*/memberships/*` | destructive | prompt |
   | `github-actions-secrets` | `api.github.com`, `PUT` on `/repos/*/*/actions/secrets/*`, `/orgs/*/actions/secrets/*`, `/repos/*/*/environments/*/secrets/*` | destructive | prompt |
-  | `package-publish` | `PUT registry.npmjs.org/**`, `POST upload.pypi.org/legacy/**`, `PUT crates.io/api/v1/crates/new` | write | prompt |
+  | `package-publish` | `PUT registry.npmjs.org/**`, `POST upload.pypi.org/legacy/**`, `PUT crates.io/api/v1/crates/new`, `POST`/`PUT plugins.gradle.org/api/v1/publish/**` | write | prompt |
   | `git-push-delete` | git hosts, `git_push = "delete"` | destructive | prompt |
   | `git-push-protected` | git hosts, `git_push = "protected_ref"` | destructive | prompt |
   | `git-push-force` | git hosts, `git_push = "non_fast_forward"` | destructive | prompt |

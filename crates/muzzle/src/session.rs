@@ -1513,6 +1513,23 @@ pub fn run(args: RunArgs, env: SessionEnv) -> i32 {
     {
         spec.read.push(j);
     }
+    // Toolchains found from PATH, read-only, secrets carved out.
+    // @spec CLI-TC-001, CLI-TC-003
+    {
+        let tc = crate::toolchains::Ctx::for_session(&loc, &root, Platform::host());
+        let roots = crate::toolchains::resolve(
+            &tc,
+            &snapshot,
+            Some(&loc.cache_dir.join("path-roots")),
+            &crate::toolchains::Limits::default(),
+            std::time::SystemTime::now(),
+        );
+        for g in roots.read_grants() {
+            if !spec.read.contains(&g) {
+                spec.read.push(g);
+            }
+        }
+    }
     // The muzzle binary itself, so nested runs pass through (CLI-NEST-004).
     if let Ok(exe) = std::env::current_exe().and_then(std::fs::canonicalize)
         && !spec.read.contains(&exe)
@@ -1841,18 +1858,27 @@ pub fn run(args: RunArgs, env: SessionEnv) -> i32 {
         .and_then(|h| h.join().ok())
         .unwrap_or_else(|| seed::tool_dirs(home.clone(), snapshot.clone(), tmp_dir.clone()));
     contributions.extend(tool_dirs.into_iter().map(|(k, v)| (EnvSource::Cli, k, v)));
-    // @spec CLI-BASE-005, CLI-BASE-006
-    contributions.extend(
-        seed::cache_env(
-            Platform::host(),
-            &home,
-            &loc.cache_home,
-            &tmp_dir,
-            &spec.write,
-        )
-        .into_iter()
-        .map(|(k, v)| (EnvSource::Cli, k, v)),
+    // @spec CLI-BASE-005, CLI-BASE-006, CLI-BASE-007, CLI-BASE-008
+    let caches = seed::cache_env(
+        Platform::host(),
+        &home,
+        &loc.cache_home,
+        &loc.data_home,
+        &tmp_dir,
+        &spec.write,
+        &snapshot,
     );
+    if let Some((_, dir)) = caches.iter().find(|(k, _)| k == "CARGO_HOME")
+        && let Some(text) =
+            seed::cargo_home(&home, &seed::cargo_real(&home, &snapshot), Path::new(dir))
+    {
+        notices.emit(Notice {
+            severity: Severity::Warning,
+            text,
+            fix: None,
+        });
+    }
+    contributions.extend(caches.into_iter().map(|(k, v)| (EnvSource::Cli, k, v)));
     if let Some(c) = &claude
         && let Some((k, v)) = &c.set_env
     {

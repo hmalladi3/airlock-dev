@@ -376,6 +376,11 @@ pub fn builtin_rules(git_hosts: &[DomainPattern]) -> Vec<GateRule> {
                 m(&["registry.npmjs.org"], &["PUT"], Some("/**")),
                 m(&["upload.pypi.org"], &["POST"], Some("/legacy/**")),
                 m(&["crates.io"], &["PUT"], Some("/api/v1/crates/new")),
+                m(
+                    &["plugins.gradle.org"],
+                    &["POST", "PUT"],
+                    Some("/api/v1/publish/**"),
+                ),
             ],
         ),
         builtin(

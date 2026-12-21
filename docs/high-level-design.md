@@ -31,7 +31,7 @@ A single self-contained static binary wraps any agent with a one-word prefix (`m
 ## Goals
 
 1. **Drop-in wrapping**: any agent runs under `muzzle run -- <cmd>` with zero source changes. `muzzle init` auto-detects the environment and writes a working policy for popular agents in under 30 s.
-2. **Blast-radius containment**: by default, filesystem access is limited to the project directory plus required toolchains, credential directories are denied, and all egress goes through muzzle.
+2. **Blast-radius containment**: by default, filesystem access is limited to the project directory plus required toolchains, credential directories are denied, and all egress goes through muzzle. Toolchains need no per-language setup: muzzle opens, read-only, the install roots behind the developer's `PATH`, gives every package cache a per-session location, and allows the common package registries. Presets only add caches that persist between sessions.
 3. **Credential isolation**: the agent process never holds real secrets in memory or env. Each real secret is injected only for requests to its bound destination. Standard runtimes (Python, Node, Go, Rust, Git) trust the inspection proxy automatically.
 4. **Exfiltration and destruction guardrails**: covert channels (unauthorized DNS, raw sockets) are blocked. Read and write/destructive actions are distinguished. Interactive break-glass approval never crashes the agent session.
 5. **Deterministic audit**: each session produces a tamper-evident log, and `muzzle replay <id>` plus sanitized export work fully offline.
