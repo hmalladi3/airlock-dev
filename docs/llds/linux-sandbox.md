@@ -101,7 +101,7 @@ Agents hard-code `/tmp` (`uvicorn … > /tmp/server.log`, `/tmp/test.sh`) and ig
 3. It bind-mounts the tmp root onto `/tmp`, then `{tmp}` (through its `O_PATH` fd) onto `/tmp/muzzle-<session>`, so `TMPDIR` keeps its path and the supervisor still sees the same directory.
 4. Landlock then grants `/tmp` (now the tmp root) for writing; the rest of the order is unchanged (LNX-SC-015).
 
-**What the agent sees:** an empty `/tmp` it can use freely, plus its `{tmp}`; nothing of the host's `/tmp`. That is stricter than macOS, where `/tmp` is shared and only new entries are the agent's. Files it leaves in `/tmp` are deleted with the tmp root when the session ends. Unix sockets it binds under `/tmp` are still refused: the supervisor resolves socket paths in its own namespace, where `/tmp` is the host's.
+**What the agent sees:** an empty `/tmp` it can use freely, plus its `{tmp}`; nothing of the host's `/tmp`. That is stricter than macOS, where `/tmp` is shared and only new entries are the agent's. Files it leaves in `/tmp` are deleted with the tmp root when the session ends. `{tmp}` is removed then too, with each directory made owner-writable first: Go marks its module cache read-only, which used to leave the whole `{tmp}` behind. Unix sockets it binds under `/tmp` are still refused: the supervisor resolves socket paths in its own namespace, where `/tmp` is the host's.
 
 **Side effects of the user namespace**, none of them a widening:
 - Files owned by other users (root's in `/usr`) show as `nobody` (65534); permission checks still use the real ids.
