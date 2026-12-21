@@ -56,7 +56,6 @@ pub struct Limits {
     pub max_links: usize,
     pub max_carve_grants: usize,
     pub max_entries: usize,
-    pub max_depth: usize,
     pub max_age: Duration,
 }
 
@@ -67,7 +66,6 @@ impl Default for Limits {
             max_links: 4096,
             max_carve_grants: 256,
             max_entries: 200_000,
-            max_depth: 16,
             max_age: Duration::from_secs(7 * 86400),
         }
     }
@@ -365,7 +363,12 @@ fn denylisted(name: &[u8], parent: &[u8]) -> bool {
 
 type ScanResult = Result<(Vec<PathBuf>, Vec<PathBuf>), String>;
 
-/// Walk `root` without following links; return its grants and carve-outs, or why it's refused.
+/// Levels of a root the scan reads: its entries and those of each directory directly inside it,
+/// the same region the cache key watches (CLI-TC-004, CLI-TC-007).
+const SCAN_LEVELS: usize = 2;
+
+/// Scan `root`'s top two levels without following links; return its grants and carve-outs, or
+/// why it's refused.
 fn scan(ctx: &Ctx, root: &Path, limits: &Limits) -> ScanResult {
     let mut matches: Vec<PathBuf> = vec![];
     let mut stack: Vec<(PathBuf, usize)> = vec![(root.to_path_buf(), 0)];
@@ -393,10 +396,7 @@ fn scan(ctx: &Ctx, root: &Path, limits: &Limits) -> ScanResult {
                 matches.push(p);
                 continue;
             }
-            if e.file_type().is_ok_and(|t| t.is_dir()) {
-                if depth + 1 > limits.max_depth {
-                    return Err(format!("deeper than {} levels", limits.max_depth));
-                }
+            if depth + 1 < SCAN_LEVELS && e.file_type().is_ok_and(|t| t.is_dir()) {
                 stack.push((p, depth + 1));
             }
         }

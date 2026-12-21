@@ -436,18 +436,17 @@ fn tc_004_cargo_credentials_carved() {
     );
 }
 
-// A match deep inside a root is carved along its path: each level's siblings are granted.
+// A match one level down is carved along its path; one three levels down isn't scanned.
 // @spec CLI-TC-004
 #[test]
-fn tc_004_deep_match_split_along_its_path() {
+fn tc_004_two_levels_scanned() {
     let t = t();
     let v = ".nvm/versions/node/v20.1.0";
     t.file(&format!("{v}/bin/node"));
     t.file(&format!("{v}/include/node.h"));
-    t.file(&format!("{v}/lib/node_modules/npm/index.js"));
-    t.file(&format!("{v}/lib/node_modules/leaky/index.js"));
-    t.file(&format!("{v}/lib/node_modules/leaky/.env"));
+    t.file(&format!("{v}/lib/.npmrc"));
     t.file(&format!("{v}/lib/libnode.a"));
+    t.file(&format!("{v}/lib/node_modules/leaky/.env"));
     let r = t.fresh(&[&format!("~/{v}/bin")]);
     assert_eq!(
         t.grants(&r),
@@ -455,8 +454,7 @@ fn tc_004_deep_match_split_along_its_path() {
             format!("~/{v}/bin"),
             format!("~/{v}/include"),
             format!("~/{v}/lib/libnode.a"),
-            format!("~/{v}/lib/node_modules/leaky/index.js"),
-            format!("~/{v}/lib/node_modules/npm"),
+            format!("~/{v}/lib/node_modules"),
         ]
     );
     assert_eq!(
@@ -465,8 +463,14 @@ fn tc_004_deep_match_split_along_its_path() {
             .iter()
             .map(|p| t.rel(p))
             .collect::<Vec<_>>(),
-        [format!("~/{v}/lib/node_modules/leaky/.env")]
+        [format!("~/{v}/lib/.npmrc")]
     );
+    // Deep package trees are neither refused nor walked: 40 levels of node_modules open whole.
+    let t = self::t();
+    t.file(".deepnode/bin/node");
+    let deep: String = (0..40).map(|i| format!("node_modules/p{i}/")).collect();
+    t.file(&format!(".deepnode/lib/{deep}.env"));
+    assert_eq!(t.grants(&t.fresh(&["~/.deepnode/bin"])), ["~/.deepnode"]);
 }
 
 // The denylist by name: what is carved and what isn't.
@@ -493,9 +497,9 @@ fn tc_004_denylist_names() {
         "id_ed25519.pub",
         "id_ecdsa",
         "id_dsa",
-        "m/.m2/settings.xml",
-        "m/.m2/settings-security.xml",
-        "g/gh/hosts.yml",
+        ".m2/settings.xml",
+        ".m2/settings-security.xml",
+        "gh/hosts.yml",
     ];
     let kept = [
         "cacert.pem",
@@ -634,35 +638,33 @@ fn tc_005_carve_limit() {
 
 // @spec CLI-TC-005
 #[test]
-fn tc_005_entry_and_depth_limits() {
+fn tc_005_entry_limit() {
     let t = t();
     t.file(".wide/bin/tool");
     for i in 0..10 {
         t.file(&format!(".wide/f{i}"));
     }
-    t.file(".deep/bin/tool");
-    t.file(".deep/a/b/c/d/e/f");
+    // Entries below the top two levels don't count.
+    t.file(".narrow/bin/tool");
+    for i in 0..20 {
+        t.file(&format!(".narrow/lib/pkg/f{i}"));
+    }
     let limits = Limits {
         max_entries: 10,
-        max_depth: 4,
         ..Limits::default()
     };
     let r = toolchains::resolve(
         &t.ctx(),
-        &t.env(&["~/.wide/bin", "~/.deep/bin"], &[]),
+        &t.env(&["~/.wide/bin", "~/.narrow/bin"], &[]),
         None,
         &limits,
         SystemTime::now(),
     );
-    assert!(r.opened.is_empty(), "{:?}", t.roots(&r));
+    assert_eq!(t.roots(&r), ["~/.narrow"]);
     let s = t.skipped(&r);
     assert!(
         s.iter()
             .any(|(p, w)| p == "~/.wide" && w.contains("entries")),
-        "{s:?}"
-    );
-    assert!(
-        s.iter().any(|(p, w)| p == "~/.deep" && w.contains("deep")),
         "{s:?}"
     );
 }
@@ -705,15 +707,24 @@ fn tc_007_cache_invalidation() {
     assert_eq!(t.grants(&r), ["~/.cargo"]);
     assert!(t.cache.join("path-roots").is_file());
 
-    // Two levels deep: the key doesn't change, the cached result stands.
-    std::thread::sleep(Duration::from_millis(20));
-    t.file(".cargo/registry/index/.env");
+    // The cached result is what's used: a planted record answers while its key matches...
+    let file = t.cache.join("path-roots");
+    let text = std::fs::read_to_string(&file).unwrap();
+    let f: Vec<&str> = text.lines().next().unwrap().split('\t').collect();
+    std::fs::write(
+        &file,
+        format!("{}\t{}\t{}\trefused\tplanted\t\n", f[0], f[1], f[2]),
+    )
+    .unwrap();
     let r = t.cached(&["~/.cargo/bin"], now);
-    assert_eq!(t.grants(&r), ["~/.cargo"], "cached result reused");
-    // Past 7 days it's rescanned.
+    assert!(r.opened.is_empty());
+    assert_eq!(
+        t.skipped(&r),
+        [("~/.cargo".to_string(), "planted".to_string())]
+    );
+    // ...and past 7 days the root is scanned afresh.
     let r = t.cached(&["~/.cargo/bin"], now + Duration::from_secs(7 * 86400 + 1));
-    assert!(t.grants(&r).iter().all(|g| g != "~/.cargo"));
-    std::fs::remove_file(t.h(".cargo/registry/index/.env")).unwrap();
+    assert_eq!(t.grants(&r), ["~/.cargo"]);
 
     // Top level: `cargo login`.
     let t = self::t();
@@ -767,12 +778,19 @@ fn tc_007_fresh_resolve_writes_nothing() {
     t.file(".tool/bin/tool");
     let _ = t.fresh(&["~/.tool/bin"]);
     assert!(!t.cache.join("path-roots").exists());
-    // And ignores a stale cache: the secret is seen at once.
+    // And ignores the cache: a planted refusal doesn't apply.
     let now = SystemTime::now();
     let _ = t.cached(&["~/.tool/bin"], now);
-    t.file(".tool/lib/deeper/.env");
-    let before = std::fs::read(t.cache.join("path-roots")).unwrap();
-    assert_eq!(t.grants(&t.fresh(&["~/.tool/bin"])), ["~/.tool/bin"]);
+    let file = t.cache.join("path-roots");
+    let text = std::fs::read_to_string(&file).unwrap();
+    let f: Vec<&str> = text.lines().next().unwrap().split('\t').collect();
+    std::fs::write(
+        &file,
+        format!("{}\t{}\t{}\trefused\tplanted\t\n", f[0], f[1], f[2]),
+    )
+    .unwrap();
+    let before = std::fs::read(&file).unwrap();
+    assert_eq!(t.grants(&t.fresh(&["~/.tool/bin"])), ["~/.tool"]);
     assert_eq!(std::fs::read(t.cache.join("path-roots")).unwrap(), before);
 }
 
