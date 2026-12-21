@@ -12,7 +12,7 @@ Terms used throughout:
 - [x] **AUD-REC-001**: The system shall write each session log as JSON Lines. Each line shall be the RFC 8785 (JCS) canonical serialization of exactly one record.
 - [x] **AUD-REC-002**: Each audit record shall contain the fields `v`, `seq`, `ev_ns`, `ts`, `type`, `data`, `prev` and `hash`.
 - [x] **AUD-REC-003**: The audit writer shall assign `seq` values that start at 0 and increase by 1 per record, with no gaps, in the order records arrive at the writer.
-- [ ] **AUD-REC-004**: Event producers shall stamp `ev_ns` with the nanoseconds since session start at which the event occurred, on a monotonic clock that keeps counting while the machine sleeps (`CLOCK_MONOTONIC` on macOS, `CLOCK_BOOTTIME` on Linux). The system shall derive `ts` (RFC 3339, nanosecond precision, UTC) from the session's start wall-clock time plus `ev_ns`.
+- [x] **AUD-REC-004**: Event producers shall stamp `ev_ns` with the nanoseconds since session start at which the event occurred, on a monotonic clock that keeps counting while the machine sleeps (`CLOCK_MONOTONIC` on macOS, `CLOCK_BOOTTIME` on Linux). The system shall derive `ts` (RFC 3339, nanosecond precision, UTC) from the session's start wall-clock time plus `ev_ns`.
 - [x] **AUD-REC-005**: The system shall encode every unsigned 64-bit value in an audit record as a decimal string.
 - [x] **AUD-REC-006**: The system shall compute each record's `hash` as SHA-256 over the raw 32 bytes of `prev` concatenated with the JCS serialization of the record without its `hash` field. Record 0's `prev` shall be a 32-byte random session nonce.
 - [x] **AUD-REC-007**: The system shall encode a byte string that is not valid UTF-8 as an object `{"b64": "<standard base64>"}` in place of a JSON string.

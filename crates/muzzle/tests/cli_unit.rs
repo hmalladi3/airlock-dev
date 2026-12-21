@@ -1956,3 +1956,91 @@ fn doc_007_private_tmp_fix() {
         "sudo apparmor_parser -r /etc/apparmor.d/muzzle"
     );
 }
+
+// @spec CLI-BASE-009, CLI-BASE-010
+#[test]
+fn base_009_010_jvm_environment() {
+    let get = |p: Platform, e: &EnvSnapshot| -> Vec<(String, String)> {
+        seed::java_env(p, Path::new("/t"), 50123, e)
+    };
+    let proxy = "-Dhttp.proxyHost=127.0.0.1 -Dhttp.proxyPort=50123 -Dhttps.proxyHost=127.0.0.1 -Dhttps.proxyPort=50123";
+    // macOS adds the temp dir and IPv4 sockets; Linux doesn't.
+    assert_eq!(
+        get(Platform::MacOs, &env(&[])),
+        vec![
+            (
+                "JAVA_TOOL_OPTIONS".to_string(),
+                format!("{proxy} -Djava.io.tmpdir=/t -Djava.net.preferIPv4Stack=true")
+            ),
+            (
+                "MAVEN_ARGS".to_string(),
+                "-s /t/maven/settings.xml".to_string()
+            ),
+        ]
+    );
+    assert_eq!(
+        get(Platform::Linux, &env(&[])),
+        vec![
+            ("JAVA_TOOL_OPTIONS".to_string(), proxy.to_string()),
+            (
+                "MAVEN_ARGS".to_string(),
+                "-s /t/maven/settings.xml".to_string()
+            ),
+        ]
+    );
+    // Inherited values go after muzzle's, so the developer's own settings win; empty ones add
+    // nothing.
+    let v = get(
+        Platform::Linux,
+        &env(&[
+            ("JAVA_TOOL_OPTIONS", "-Xmx1g -Djava.io.tmpdir=/x"),
+            ("MAVEN_ARGS", "-B -q"),
+        ]),
+    );
+    assert_eq!(v[0].1, format!("{proxy} -Xmx1g -Djava.io.tmpdir=/x"));
+    assert_eq!(v[1].1, "-s /t/maven/settings.xml -B -q");
+    let v = get(
+        Platform::Linux,
+        &env(&[("JAVA_TOOL_OPTIONS", ""), ("MAVEN_ARGS", "")]),
+    );
+    assert_eq!(
+        (v[0].1.as_str(), v[1].1.as_str()),
+        (proxy, "-s /t/maven/settings.xml")
+    );
+}
+
+fn mode(p: &Path) -> u32 {
+    use std::os::unix::fs::PermissionsExt;
+    std::fs::metadata(p).unwrap().permissions().mode() & 0o777
+}
+
+// The token goes only into the files, never into the environment value.
+// @spec CLI-BASE-010
+#[test]
+fn base_010_maven_settings_file() {
+    let d = tempfile::tempdir().unwrap();
+    let p = seed::maven_settings(d.path(), 50123, "tok&<en>").unwrap();
+    assert_eq!(p, d.path().join("maven/settings.xml"));
+    assert_eq!(mode(&p), 0o600);
+    assert_eq!(
+        std::fs::read_to_string(&p).unwrap(),
+        "<settings>\n  <proxies>\n    <proxy>\n      <id>muzzle-http</id>\n      <active>true</active>\n      <protocol>http</protocol>\n      <host>127.0.0.1</host>\n      <port>50123</port>\n      <username>muzzle</username>\n      <password>tok&amp;&lt;en&gt;</password>\n    </proxy>\n    <proxy>\n      <id>muzzle-https</id>\n      <active>true</active>\n      <protocol>https</protocol>\n      <host>127.0.0.1</host>\n      <port>50123</port>\n      <username>muzzle</username>\n      <password>tok&amp;&lt;en&gt;</password>\n    </proxy>\n  </proxies>\n</settings>\n"
+    );
+    let v = seed::java_env(Platform::MacOs, d.path(), 50123, &env(&[]));
+    assert!(v.iter().all(|(_, x)| !x.contains("tok")));
+}
+
+// @spec CLI-BASE-011
+#[test]
+fn base_011_gradle_properties_file() {
+    let d = tempfile::tempdir().unwrap();
+    let home = d.path().join("cache/gradle");
+    std::fs::create_dir_all(&home).unwrap();
+    seed::gradle_properties(&home, 50123, "t0k\\en").unwrap();
+    let p = home.join("gradle.properties");
+    assert_eq!(mode(&p), 0o600);
+    assert_eq!(
+        std::fs::read_to_string(&p).unwrap(),
+        "systemProp.http.proxyHost=127.0.0.1\nsystemProp.http.proxyPort=50123\nsystemProp.http.proxyUser=muzzle\nsystemProp.http.proxyPassword=t0k\\\\en\nsystemProp.https.proxyHost=127.0.0.1\nsystemProp.https.proxyPort=50123\nsystemProp.https.proxyUser=muzzle\nsystemProp.https.proxyPassword=t0k\\\\en\nsystemProp.jdk.http.auth.tunneling.disabledSchemes=\n"
+    );
+}

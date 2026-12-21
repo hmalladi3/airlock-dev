@@ -283,6 +283,84 @@ mod mac {
         );
     }
 
+    /// A Go module cache: read-only dirs holding read-only files.
+    fn go_cache(tmp: &std::path::Path) {
+        use std::os::unix::fs::PermissionsExt;
+        let d = tmp.join("go/pkg/mod/example.com/m@v1.0.0");
+        std::fs::create_dir_all(d.join("sub")).unwrap();
+        std::fs::write(d.join("sub/f.go"), b"package m").unwrap();
+        for p in [
+            d.join("sub/f.go"),
+            d.join("sub"),
+            d.clone(),
+            tmp.join("go/pkg/mod/example.com"),
+        ] {
+            let mode = if p.is_dir() { 0o555 } else { 0o444 };
+            std::fs::set_permissions(&p, std::fs::Permissions::from_mode(mode)).unwrap();
+        }
+    }
+
+    // @spec MAC-SLOT-007
+    pub fn slot_007_read_only_dirs_are_emptied() {
+        let state = tempfile::tempdir().unwrap();
+        let dir = canon(state.path());
+        let a = slots::claim(&dir, 501, "n", &|_| true).unwrap();
+        let tmp = a.tmp_dir().to_path_buf();
+        go_cache(&tmp);
+        // At session end.
+        a.empty_tmp();
+        assert_eq!(
+            std::fs::read_dir(&tmp).unwrap().count(),
+            0,
+            "emptied at end"
+        );
+        // At session start (a crashed session left it).
+        go_cache(&tmp);
+        drop(a);
+        let b = slots::claim(&dir, 501, "n", &|_| true).unwrap();
+        assert_eq!(b.index(), Some(0), "the same slot, not skipped");
+        assert_eq!(std::fs::read_dir(b.tmp_dir()).unwrap().count(), 0);
+        // A read-only dir outside the temp dir, reached by a symlink, keeps its mode.
+        use std::os::unix::fs::PermissionsExt;
+        let outside = tempfile::tempdir().unwrap();
+        let ro = outside.path().join("ro");
+        std::fs::create_dir(&ro).unwrap();
+        std::fs::write(ro.join("keep"), b"x").unwrap();
+        std::fs::set_permissions(&ro, std::fs::Permissions::from_mode(0o555)).unwrap();
+        std::os::unix::fs::symlink(&ro, b.tmp_dir().join("link")).unwrap();
+        b.empty_tmp();
+        assert!(ro.join("keep").exists());
+        assert_eq!(
+            std::fs::metadata(&ro).unwrap().permissions().mode() & 0o777,
+            0o555
+        );
+        std::fs::set_permissions(&ro, std::fs::Permissions::from_mode(0o755)).unwrap();
+    }
+
+    // @spec MAC-SLOT-007
+    pub fn slot_007_unemptiable_slot_is_skipped() {
+        let state = tempfile::tempdir().unwrap();
+        let dir = canon(state.path());
+        let a = slots::claim(&dir, 501, "n", &|_| true).unwrap();
+        let tmp = a.tmp_dir().to_path_buf();
+        // A user-immutable file can't be removed, whatever the dir's mode.
+        let f = tmp.join("stuck");
+        std::fs::write(&f, b"x").unwrap();
+        let fl = std::ffi::CString::new(f.to_str().unwrap()).unwrap();
+        // SAFETY: valid C string.
+        assert_eq!(
+            unsafe { libc::chflags(fl.as_ptr(), libc::UF_IMMUTABLE as _) },
+            0
+        );
+        drop(a);
+        let b = slots::claim(&dir, 501, "n", &|_| true);
+        // SAFETY: as above; clear the flag so the temp dir can be cleaned up.
+        unsafe { libc::chflags(fl.as_ptr(), 0) };
+        let b = b.expect("claims another slot instead of failing");
+        assert_eq!(b.index(), Some(1));
+        assert_eq!(std::fs::read_dir(b.tmp_dir()).unwrap().count(), 0);
+    }
+
     // @spec MAC-SLOT-004
     pub fn slot_004_fallback_when_no_slot() {
         let state = tempfile::tempdir().unwrap();
@@ -1290,6 +1368,8 @@ mod mac {
             t!(slot_002_port_random_in_range_and_persisted),
             t!(slot_003_temp_dir_emptied_without_following_symlinks),
             t!(slot_006_temp_dir_emptied_at_session_end),
+            t!(slot_007_read_only_dirs_are_emptied),
+            t!(slot_007_unemptiable_slot_is_skipped),
             t!(slot_004_fallback_when_no_slot),
             t!(cache_001_002_lookup_verify_compile_store),
             t!(cache_002_apply_failure_recompiles),

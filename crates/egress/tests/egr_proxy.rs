@@ -118,6 +118,16 @@ fn read_req(r: &mut impl BufRead) -> Option<(String, Vec<u8>)> {
 
 /// Serve requests with `reply` on a plain or TLS listener.
 fn serve(tls: Option<Arc<rustls::ServerConfig>>, reply: &'static [u8]) -> (SocketAddr, Arc<Seen>) {
+    serve_idle(tls, reply, None)
+}
+
+/// Like `serve`, but a connection that sends no request for `idle` is closed, as servers close
+/// idle keep-alive connections.
+fn serve_idle(
+    tls: Option<Arc<rustls::ServerConfig>>,
+    reply: &'static [u8],
+    idle: Option<Duration>,
+) -> (SocketAddr, Arc<Seen>) {
     let l = TcpListener::bind("127.0.0.1:0").unwrap();
     let addr = l.local_addr().unwrap();
     let seen = Arc::new(Seen::default());
@@ -126,6 +136,7 @@ fn serve(tls: Option<Arc<rustls::ServerConfig>>, reply: &'static [u8]) -> (Socke
         for c in l.incoming() {
             let Ok(c) = c else { return };
             s2.accepts.fetch_add(1, Ordering::SeqCst);
+            c.set_read_timeout(idle).unwrap();
             let s3 = s2.clone();
             let tls = tls.clone();
             std::thread::spawn(move || {
@@ -192,13 +203,20 @@ impl Lookup for Dns {
 struct Dial {
     map: Mutex<HashMap<SocketAddr, SocketAddr>>,
     dialed: Mutex<Vec<SocketAddr>>,
+    /// A handle on each socket handed to the proxy, to read its options.
+    streams: Mutex<Vec<TcpStream>>,
 }
 
 impl Dialer for Dial {
     fn dial(&self, a: SocketAddr) -> std::io::Result<TcpStream> {
         self.dialed.lock().unwrap().push(a);
-        match self.map.lock().unwrap().get(&a) {
-            Some(to) => TcpStream::connect(to),
+        let to = self.map.lock().unwrap().get(&a).copied();
+        match to {
+            Some(to) => {
+                let s = TcpStream::connect(to)?;
+                self.streams.lock().unwrap().push(s.try_clone()?);
+                Ok(s)
+            }
             None => Err(std::io::Error::new(
                 std::io::ErrorKind::ConnectionRefused,
                 "unmapped",
@@ -215,6 +233,8 @@ struct Hooks {
     net_asked: Mutex<Vec<NetDescriptor>>,
     requests: Mutex<Vec<(Request, Transport)>>,
     req_verdict: Mutex<Verdict>,
+    /// How long a request decision takes (a prompt the developer answers late).
+    req_delay: Mutex<Duration>,
 }
 
 impl Default for Hooks {
@@ -230,6 +250,7 @@ impl Default for Hooks {
             net_asked: Mutex::new(vec![]),
             requests: Mutex::new(vec![]),
             req_verdict: Mutex::new(Verdict::Allow(None)),
+            req_delay: Mutex::new(Duration::ZERO),
         }
     }
 }
@@ -256,6 +277,8 @@ impl ProxyHooks for Hooks {
     }
     fn request(&self, req: &mut Request, t: Transport) -> Verdict {
         self.requests.lock().unwrap().push((req.clone(), t));
+        let d = *self.req_delay.lock().unwrap();
+        std::thread::sleep(d);
         self.req_verdict.lock().unwrap().clone()
     }
 }
@@ -1700,4 +1723,196 @@ fn relax(d: Duration) -> Duration {
         .ok()
         .and_then(|v| v.parse().ok())
         .unwrap_or(1u32)
+}
+
+// ---------------------------------------------------------------------------------------------
+// Dead upstreams and held requests
+
+/// (keepalive on, idle s, interval s, probes) of a socket.
+fn keepalive(s: &TcpStream) -> (bool, i32, i32, i32) {
+    use std::os::fd::AsRawFd;
+    let fd = s.as_raw_fd();
+    let get = |level: libc::c_int, name: libc::c_int| {
+        let mut v: libc::c_int = 0;
+        let mut l = std::mem::size_of::<libc::c_int>() as libc::socklen_t;
+        // SAFETY: v and l are valid for the call.
+        let r = unsafe {
+            libc::getsockopt(
+                fd,
+                level,
+                name,
+                &mut v as *mut _ as *mut libc::c_void,
+                &mut l,
+            )
+        };
+        assert_eq!(r, 0);
+        v
+    };
+    #[cfg(target_os = "macos")]
+    let idle = libc::TCP_KEEPALIVE;
+    #[cfg(target_os = "linux")]
+    let idle = libc::TCP_KEEPIDLE;
+    (
+        get(libc::SOL_SOCKET, libc::SO_KEEPALIVE) != 0,
+        get(libc::IPPROTO_TCP, idle),
+        get(libc::IPPROTO_TCP, libc::TCP_KEEPINTVL),
+        get(libc::IPPROTO_TCP, libc::TCP_KEEPCNT),
+    )
+}
+
+// @spec EGR-DST-007
+#[test]
+fn dst_007_upstream_sockets_have_keepalive() {
+    let e = start(Opts::default());
+    // Intercepted HTTPS.
+    let _s = e.https_upstream("203.0.113.1", &["api.example.com"], &[b"http/1.1"]);
+    let (st, c) = e.connect("api.example.com:443");
+    assert_eq!(st, 200);
+    let mut t = e.tls(c, "api.example.com", &[b"http/1.1"]);
+    write!(t, "GET / HTTP/1.1\r\nHost: api.example.com\r\n\r\n").unwrap();
+    assert_eq!(read_response(&mut t).0, 200);
+    // Plain forwarded HTTP.
+    let (a, _) = serve(None, OK);
+    e.route("203.0.113.3", 80, a);
+    let mut c = e.client();
+    write!(c, "GET http://plain.example.com/ HTTP/1.1\r\nHost: plain.example.com\r\nProxy-Authorization: {}\r\n\r\n", auth(TOKEN)).unwrap();
+    assert_eq!(read_response(&mut c).0, 200);
+    // A tunnel (no credential, not inspected): the client's TLS goes to the upstream as is.
+    let _t = e.https_upstream("203.0.113.2", &["tunnel.example.com"], &[b"http/1.1"]);
+    let (st, c) = e.connect("tunnel.example.com:443");
+    assert_eq!(st, 200);
+    let mut t = e.tls(c, "tunnel.example.com", &[b"http/1.1"]);
+    let _ = write!(t, "GET / HTTP/1.1\r\nHost: tunnel.example.com\r\n\r\n");
+    let _ = t.flush();
+    until("three upstream sockets", || {
+        e.dial.streams.lock().unwrap().len() >= 3
+    });
+    for s in e.dial.streams.lock().unwrap().iter() {
+        assert_eq!(keepalive(s), (true, 30, 10, 3), "{:?}", s.peer_addr());
+    }
+}
+
+/// An intercepted `GET` to api.example.com; returns the status and body.
+fn intercepted_get(e: &Env) -> (u16, String, Vec<u8>) {
+    let (st, c) = e.connect("api.example.com:443");
+    assert_eq!(st, 200);
+    let mut t = e.tls(c, "api.example.com", &[b"http/1.1"]);
+    t.sock
+        .set_read_timeout(Some(Duration::from_secs(10)))
+        .unwrap();
+    write!(t, "GET /merge HTTP/1.1\r\nHost: api.example.com\r\n\r\n").unwrap();
+    read_response(&mut t)
+}
+
+// @spec EGR-DST-008
+#[test]
+fn dst_008_held_request_reconnects_once_when_upstream_closed() {
+    let e = start(Opts::default());
+    // The server drops a connection idle for 100 ms; the decision takes 500 ms.
+    let (a, seen) = serve_idle(
+        Some(e.up_ca.server(&["api.example.com"], &[b"http/1.1"])),
+        OK,
+        Some(Duration::from_millis(100)),
+    );
+    e.route("203.0.113.1", 443, a);
+    *e.hooks.req_delay.lock().unwrap() = Duration::from_millis(500);
+    let (st, _, body) = intercepted_get(&e);
+    assert_eq!((st, body.as_slice()), (200, b"ok".as_slice()));
+    // One request, on a second connection.
+    assert_eq!(seen.accepts.load(Ordering::SeqCst), 2);
+    assert_eq!(seen.heads.lock().unwrap().len(), 1);
+    assert!(seen.heads.lock().unwrap()[0].starts_with("GET /merge "));
+    // Same destination: both dials went to the checked address.
+    let ip: IpAddr = "203.0.113.1".parse().unwrap();
+    assert!(e.dial.dialed.lock().unwrap().iter().all(|d| d.ip() == ip));
+}
+
+// @spec EGR-DST-008
+#[test]
+fn dst_008_failed_reconnect_is_upstream_closed() {
+    let e = start(Opts::default());
+    let (a, seen) = serve_idle(
+        Some(e.up_ca.server(&["api.example.com"], &[b"http/1.1"])),
+        OK,
+        Some(Duration::from_millis(100)),
+    );
+    e.route("203.0.113.1", 443, a);
+    *e.hooks.req_delay.lock().unwrap() = Duration::from_millis(500);
+    // The address stops answering while the request is held.
+    let d = e.dial.clone();
+    std::thread::spawn(move || {
+        std::thread::sleep(Duration::from_millis(250));
+        d.map.lock().unwrap().clear();
+    });
+    let (st, head, _) = intercepted_get(&e);
+    assert_eq!(st, 502);
+    assert!(head.contains("X-Muzzle-Denied: upstream_closed"), "{head}");
+    assert_eq!(seen.heads.lock().unwrap().len(), 0);
+    // One reconnect attempt, not more.
+    assert_eq!(e.dial.dialed.lock().unwrap().len(), 2);
+}
+
+// @spec EGR-DST-008
+#[test]
+fn dst_008_no_reconnect_without_a_hold_or_with_a_live_upstream() {
+    // A held request whose upstream is still open uses it.
+    let e = start(Opts::default());
+    let s = e.https_upstream("203.0.113.1", &["api.example.com"], &[b"http/1.1"]);
+    *e.hooks.req_delay.lock().unwrap() = Duration::from_millis(300);
+    assert_eq!(intercepted_get(&e).0, 200);
+    assert_eq!(s.accepts.load(Ordering::SeqCst), 1);
+}
+
+/// A plain upstream that runs `f` on each accepted connection.
+fn serve_raw(f: fn(TcpStream)) -> (SocketAddr, Arc<Seen>) {
+    let l = TcpListener::bind("127.0.0.1:0").unwrap();
+    let addr = l.local_addr().unwrap();
+    let seen = Arc::new(Seen::default());
+    let s2 = seen.clone();
+    std::thread::spawn(move || {
+        for c in l.incoming() {
+            let Ok(c) = c else { return };
+            s2.accepts.fetch_add(1, Ordering::SeqCst);
+            std::thread::spawn(move || f(c));
+        }
+    });
+    (addr, seen)
+}
+
+// @spec EGR-DST-009
+#[test]
+fn dst_009_http1_upstream_failure_reaches_the_client() {
+    let e = start(Opts::default());
+    // The upstream reads the request and dies without answering: 502, and no second attempt
+    // (the request was sent).
+    let (a, seen) = serve_raw(|c| {
+        let mut r = BufReader::new(c.try_clone().unwrap());
+        let _ = read_req(&mut r);
+        let _ = c.shutdown(std::net::Shutdown::Both);
+    });
+    e.route("203.0.113.3", 80, a);
+    let mut c = e.client();
+    write!(c, "POST http://plain.example.com/x HTTP/1.1\r\nHost: plain.example.com\r\nContent-Length: 2\r\nProxy-Authorization: {}\r\n\r\nhi", auth(TOKEN)).unwrap();
+    let (st, head) = read_status(&mut c);
+    assert_eq!(st, 502, "{head}");
+    assert!(head.contains("X-Muzzle-Denied: upstream_closed"), "{head}");
+    assert_eq!(seen.accepts.load(Ordering::SeqCst), 1);
+    assert!(e.hooks.has_reason("upstream_closed"));
+
+    // The upstream dies after the response head: the client connection is closed, not padded.
+    let (a, _) = serve_raw(|mut c| {
+        let mut r = BufReader::new(c.try_clone().unwrap());
+        let _ = read_req(&mut r);
+        let _ = c.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 100\r\n\r\nabc");
+        let _ = c.shutdown(std::net::Shutdown::Both);
+    });
+    e.route("203.0.113.3", 80, a);
+    let mut c = e.client();
+    write!(c, "GET http://plain.example.com/y HTTP/1.1\r\nHost: plain.example.com\r\nProxy-Authorization: {}\r\n\r\n", auth(TOKEN)).unwrap();
+    let (st, _) = read_status(&mut c);
+    assert_eq!(st, 200);
+    let mut rest = vec![];
+    c.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+    let _ = c.read_to_end(&mut rest);
+    assert_eq!(rest, b"abc", "the cut body, then EOF");
 }

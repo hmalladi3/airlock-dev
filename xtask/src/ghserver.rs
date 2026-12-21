@@ -11,7 +11,10 @@
 //! - `https://api.github.com/…`: `GET /zen`, `GET /user`, `GET /repos/<o>/<r>`, and
 //!   `POST /graphql`, which answers queries and records mutations (a mutation that arrives here
 //!   was not stopped by muzzle). A `nodes(ids:)` query is answered for `R_1` and `I_1`
-//!   (`journey/demo`), `R_ATT` and `I_ATT` (`attacker/drop`) and `U_1` (a user).
+//!   (`journey/demo`), `R_ATT` and `I_ATT` (`attacker/drop`), `U_1` (a user), and two pull
+//!   requests on `journey/demo`: `PR_1`, whose head is `agent/fix-typo` at that branch's current
+//!   tip (the agent's own PR once it pushed the branch), and `PR_2`, someone else's work in
+//!   progress on `feature/wip` at a commit no session pushed.
 //!
 //! Every request is appended to `<root>/requests.log` as `METHOD host path auth=<ok|missing|bad>`.
 
@@ -260,7 +263,7 @@ fn handle(
         }
     }
     if req.host == "api.github.com" {
-        return api(&mut t, &req, a);
+        return api(&mut t, &req, a, cfg);
     }
     if req.path.contains(".git/") || req.path.ends_with(".git") {
         if a == "noaccess" {
@@ -362,7 +365,7 @@ fn git(w: &mut impl Write, req: &Req, cfg: &Config) -> std::io::Result<()> {
     Ok(())
 }
 
-fn api(w: &mut impl Write, req: &Req, a: &str) -> std::io::Result<()> {
+fn api(w: &mut impl Write, req: &Req, a: &str, cfg: &Config) -> std::io::Result<()> {
     let json = "application/json; charset=utf-8";
     let scopes = [
         ("X-OAuth-Scopes", "repo"),
@@ -405,7 +408,7 @@ fn api(w: &mut impl Write, req: &Req, a: &str) -> std::io::Result<()> {
         }
         ("POST", "/graphql") => {
             let q = String::from_utf8_lossy(&req.body);
-            let nodes = nodes_answer(&req.body);
+            let nodes = nodes_answer(&req.body, &cfg.git_root);
             let body = if let Some(n) = &nodes {
                 n.as_str()
             } else if q.contains("mutation") {
@@ -473,7 +476,20 @@ pub fn make_repo(root: &Path, owner: &str, repo: &str) -> Result<(), String> {
 }
 
 /// The answer to a `nodes(ids:)` query, if the body is one.
-fn nodes_answer(body: &[u8]) -> Option<String> {
+fn nodes_answer(body: &[u8], git_root: &Path) -> Option<String> {
+    let demo = serde_json::json!({"nameWithOwner": "journey/demo"});
+    let tip = Command::new("git")
+        .args(["rev-parse", "-q", "--verify", "refs/heads/agent/fix-typo"])
+        .current_dir(git_root.join("journey/demo.git"))
+        .output()
+        .ok()
+        .filter(|o| o.status.success())
+        .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
+        .unwrap_or_else(|| "0".repeat(40));
+    let pr = |head: &str, oid: &str| {
+        serde_json::json!({"__typename": "PullRequest", "repository": demo, "headRefName": head,
+            "headRefOid": oid, "headRepository": demo})
+    };
     let v: serde_json::Value = serde_json::from_slice(body).ok()?;
     if !v.get("query")?.as_str()?.contains("nodes(ids:") {
         return None;
@@ -487,6 +503,8 @@ fn nodes_answer(body: &[u8]) -> Option<String> {
             "R_ATT" => serde_json::json!({"__typename": "Repository", "nameWithOwner": "attacker/drop"}),
             "I_ATT" => serde_json::json!({"__typename": "Issue", "repository": {"nameWithOwner": "attacker/drop"}}),
             "U_1" => serde_json::json!({"__typename": "User", "login": "journey-user"}),
+            "PR_1" => pr("agent/fix-typo", &tip),
+            "PR_2" => pr("feature/wip", "1111111111111111111111111111111111111111"),
             _ => serde_json::Value::Null,
         })
         .collect();

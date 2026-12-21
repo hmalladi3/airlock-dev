@@ -317,15 +317,18 @@ pub fn builtin_rules(git_hosts: &[DomainPattern]) -> Vec<GateRule> {
                 ..m(GH, &[], Some("/graphql"))
             }],
         ),
-        builtin(
-            "github-gists",
-            Write,
-            "Creating or editing a gist",
-            vec![
-                m(GH, &["POST"], Some("/gists")),
-                m(GH, &["POST", "PATCH"], Some("/gists/**")),
-            ],
-        ),
+        GateRule {
+            action: Action::Deny,
+            ..builtin(
+                "github-gists",
+                Write,
+                "Creating or editing a gist",
+                vec![
+                    m(GH, &["POST"], Some("/gists")),
+                    m(GH, &["POST", "PATCH"], Some("/gists/**")),
+                ],
+            )
+        },
         builtin(
             "github-repo-create",
             Write,
@@ -390,12 +393,6 @@ pub fn builtin_rules(git_hosts: &[DomainPattern]) -> Vec<GateRule> {
             vec![push(PushKind::Delete)],
         ),
         builtin(
-            "git-push-protected",
-            Destructive,
-            "Pushing to a protected branch",
-            vec![push(PushKind::ProtectedRef)],
-        ),
-        builtin(
             "git-push-force",
             Destructive,
             "Force-pushing (history rewrite)",
@@ -429,6 +426,12 @@ pub fn builtin_rules(git_hosts: &[DomainPattern]) -> Vec<GateRule> {
                     })
                 })
                 .collect(),
+        ),
+        builtin(
+            "github-rest-merge",
+            Write,
+            "Merging a pull request through the REST API",
+            vec![m(GH, &["PUT"], Some("/repos/*/*/pulls/*/merge"))],
         ),
         builtin(
             "chat-webhooks",

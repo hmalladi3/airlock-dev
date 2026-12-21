@@ -75,9 +75,9 @@ Terms used throughout:
 - [x] **EGR-DST-004**: The system shall discard resolved addresses that EGR-DST-002 or EGR-DST-003 forbid. If none remain, then it shall respond `403` with reason `private_address_needs_allow` when EGR-DST-003 alone discarded a private address, naming that address and the `network.allow` entry that would reach it, and otherwise with reason `destination_address_blocked`.
 - [x] **EGR-DST-005**: The system shall connect only to addresses it classified, and shall not re-resolve the host between classification and connect.
 - [x] **EGR-DST-006**: When connecting upstream, the system shall try addresses in resolver order, starting the next attempt if the current one has not succeeded within 250 ms, with an overall timeout of 10 s.
-- [ ] **EGR-DST-007**: The system shall enable TCP keepalive on every upstream socket it opens, with the first probe after 30 s idle, probes every 10 s, and the connection dropped after 3 unanswered probes.
-- [ ] **EGR-DST-008**: When a request held for a GATE decision is allowed and its upstream connection has closed before any byte of the request was sent on it, the system shall open one new upstream connection under the same destination checks and send the request there; if that connection fails, it shall respond `502` with reason `upstream_closed`.
-- [ ] **EGR-DST-009**: When an HTTP/1.1 upstream connection fails, the system shall respond `502` with reason `upstream_closed` to a request whose response head has not been sent, and otherwise close the client connection.
+- [x] **EGR-DST-007**: The system shall enable TCP keepalive on every upstream socket it opens, with the first probe after 30 s idle, probes every 10 s, and the connection dropped after 3 unanswered probes.
+- [x] **EGR-DST-008**: When a request held for a GATE decision is allowed and its upstream connection has closed before any byte of the request was sent on it, the system shall open one new upstream connection under the same destination checks and send the request there; if that connection fails, it shall respond `502` with reason `upstream_closed`.
+- [x] **EGR-DST-009**: When an HTTP/1.1 upstream connection fails, the system shall respond `502` with reason `upstream_closed` to a request whose response head has not been sent, and otherwise close the client connection.
 
 ## Corporate Upstream Proxy
 
@@ -118,7 +118,7 @@ Terms used throughout:
 - [x] **EGR-H2-008**: The system shall advertise to HTTP/2 clients `SETTINGS_MAX_CONCURRENT_STREAMS` 100 and `SETTINGS_MAX_HEADER_LIST_SIZE` 65536, shall never send `PUSH_PROMISE`, and shall refuse streams beyond the limit with `REFUSED_STREAM`.
 - [x] **EGR-H2-009**: The system shall release HTTP/2 flow-control capacity to the client for a request body only as the upstream stream accepts the data, and to the upstream for a response body only as the client stream accepts it.
 - [x] **EGR-H2-010**: The system shall pass an HTTP/2 response's body through the stream's own CRED scrubber under the same plan as HTTP/1.1 (CRED-SCR-005/006), and forward response trailers after hop-by-hop removal.
-- [x] **EGR-H2-011**: When the upstream resets a stream, the system shall reset the matching client stream; when the upstream HTTP/2 connection fails, the system shall respond `502` with reason `upstream_closed` on every open stream whose response head has not been sent and reset the others.
+- [x] **EGR-H2-011**: When the upstream resets a stream, the system shall reset the matching client stream; when the upstream HTTP/2 connection fails, the system shall respond `502` with reason `upstream_closed` on every open stream it had sent upstream whose response head has not been sent, and reset the others it had sent upstream; a stream still held for a GATE decision follows EGR-DST-008.
 - [x] **EGR-H2-012**: The system shall record one `net.request` per HTTP/2 stream, with mode `intercept`, the stream's method and target, and its decision.
 
 ## Degraded and Shutdown

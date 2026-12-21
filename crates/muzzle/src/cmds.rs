@@ -159,7 +159,7 @@ pub enum Explain {
 /// The built-in gates, in plain words; ids not listed are counted.
 fn gate_words(id: &str) -> Option<&'static str> {
     Some(match id {
-        "git-push-protected" => "push to main or other protected branches",
+        "github-rest-merge" => "merge a pull request through the REST API",
         "git-push-force" => "force-push",
         "git-push-protected-rewrite" => "rewriting or deleting main or other protected branches",
         "git-push-delete" => "delete remote branches",
@@ -180,11 +180,11 @@ fn gate_words(id: &str) -> Option<&'static str> {
 
 /// The summary's order: the actions a developer most often hits first.
 const GATE_ORDER: &[&str] = &[
-    "push to main or other protected branches",
     "force-push",
     "delete remote branches",
     "push or write to repos that aren't this project's",
     "change things on GitHub (PRs, issues, deletes)",
+    "merge a pull request through the REST API",
     "publish packages",
     "create repos or change repo settings",
     "change GitHub access or Actions secrets",

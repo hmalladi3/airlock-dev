@@ -928,3 +928,68 @@ fn tls_006_upstream_push_disabled() {
     });
     assert_eq!(*up.push_refused.lock().unwrap(), Some(true));
 }
+
+// @spec EGR-DST-008, EGR-H2-011
+#[test]
+fn dst_008_held_h2_stream_reconnects_once_when_upstream_died() {
+    let e = start(false);
+    let up = e.upstream(&[b"h2"]);
+    rt().block_on(async {
+        let (send, _) = e.h2().await;
+        // /slow waits for a decision; meanwhile the upstream connection dies.
+        let mut s1 = send.clone();
+        let held = tokio::spawn(async move { fetch(&mut s1, get("/slow")).await });
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        let mut s2 = send.clone();
+        let _ = fetch(&mut s2, get("/die")).await;
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        e.hooks.release_slow();
+        let (st, _, _, _) = tokio::time::timeout(Duration::from_secs(5), held)
+            .await
+            .expect("answered")
+            .unwrap()
+            .unwrap();
+        assert_eq!(st, 200);
+    });
+    // A second upstream connection carried /slow, which was sent once.
+    assert_eq!(up.accepts.load(Ordering::SeqCst), 2);
+    let paths: Vec<String> = up
+        .reqs
+        .lock()
+        .unwrap()
+        .iter()
+        .map(|r| r.path.clone())
+        .collect();
+    assert_eq!(
+        paths.iter().filter(|p| *p == "/slow").count(),
+        1,
+        "{paths:?}"
+    );
+}
+
+// @spec EGR-DST-008
+#[test]
+fn dst_008_held_h2_stream_502_when_reconnect_fails() {
+    let e = start(false);
+    let up = e.upstream(&[b"h2"]);
+    rt().block_on(async {
+        let (send, _) = e.h2().await;
+        let mut s1 = send.clone();
+        let held = tokio::spawn(async move { fetch(&mut s1, get("/slow")).await });
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        let mut s2 = send.clone();
+        let _ = fetch(&mut s2, get("/die")).await;
+        e.dial.map.lock().unwrap().clear();
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        e.hooks.release_slow();
+        let (st, h, _, _) = tokio::time::timeout(Duration::from_secs(5), held)
+            .await
+            .expect("answered")
+            .unwrap()
+            .unwrap();
+        assert_eq!(st, 502);
+        assert_eq!(h["x-muzzle-denied"], "upstream_closed");
+    });
+    assert_eq!(up.accepts.load(Ordering::SeqCst), 1);
+    assert!(!up.reqs.lock().unwrap().iter().any(|r| r.path == "/slow"));
+}

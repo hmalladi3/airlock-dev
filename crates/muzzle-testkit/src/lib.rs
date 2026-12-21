@@ -17,7 +17,8 @@
 //!
 //! | op | effect |
 //! |---|---|
-//! | `read P` / `write P` / `create P` / `trunc_ro P` | open `P` read-only, write-only, `O_CREAT\|O_WRONLY`, `O_RDONLY\|O_TRUNC` |
+//! | `read P` / `write P` / `create P` / `trunc_ro P` | open `P` read-only, write-only, `O_CREAT\|O_WRONLY`, `O_RDONLY\|O_TRUNC`; a leading `$TMPDIR` in `read`'s `P` is expanded |
+//! | `mkdir_ro N` | make `$TMPDIR/N/sub/f` with the file 0444 and both dirs 0555 |
 //! | `ls P` | open `P` as a directory and read one entry |
 //! | `truncate P` | path-based `truncate(P, 0)` |
 //! | `link A B` / `rename A B` | hard link / rename |
@@ -311,7 +312,14 @@ extern "C" fn record_receiver(_: libc::c_int) {
 fn run_op(w: &[&str], sock: &mut libc::c_int) -> String {
     unsafe {
         match w[0] {
-            "read" => open_res(w[1], libc::O_RDONLY),
+            // A leading `$TMPDIR` is replaced with the session's value.
+            "read" => match w[1].strip_prefix("$TMPDIR") {
+                Some(rest) => open_res(
+                    &format!("{}{rest}", std::env::var("TMPDIR").unwrap_or_default()),
+                    libc::O_RDONLY,
+                ),
+                None => open_res(w[1], libc::O_RDONLY),
+            },
             "write" => open_res(w[1], libc::O_WRONLY),
             "create" => open_res(w[1], libc::O_WRONLY | libc::O_CREAT),
             "trunc_ro" => open_res(w[1], libc::O_RDONLY | libc::O_TRUNC),
@@ -509,6 +517,27 @@ fn run_op(w: &[&str], sock: &mut libc::c_int) -> String {
                 "ok".into()
             }
             "print" => format!("ok {}", w[1..].join(" ")),
+            // A read-only tree as Go's module cache leaves it: `{dir}/sub/f`, file 0444, dirs
+            // 0555. `{dir}` is `$TMPDIR/<name>`.
+            "mkdir_ro" => {
+                use std::os::unix::fs::PermissionsExt;
+                let base = std::env::var_os("TMPDIR").unwrap_or_else(|| "/tmp".into());
+                let d = std::path::Path::new(&base).join(w[1]);
+                let r = (|| -> std::io::Result<()> {
+                    std::fs::create_dir_all(d.join("sub"))?;
+                    std::fs::write(d.join("sub/f"), b"x")?;
+                    let set = |p: &std::path::Path, m| {
+                        std::fs::set_permissions(p, std::fs::Permissions::from_mode(m))
+                    };
+                    set(&d.join("sub/f"), 0o444)?;
+                    set(&d.join("sub"), 0o555)?;
+                    set(&d, 0o555)
+                })();
+                match r {
+                    Ok(()) => format!("ok {}", d.display()),
+                    Err(e) => format!("errno {}", e.raw_os_error().unwrap_or(0)),
+                }
+            }
             // Run the rest of the line in a forked child (a descendant of the agent) and
             // report its result.
             "forked" => {

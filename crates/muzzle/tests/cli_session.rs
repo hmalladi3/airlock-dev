@@ -388,6 +388,142 @@ fn slot_006_tmp_empty_after_session() -> Result<(), Failed> {
     )
 }
 
+// A Go-style read-only tree in the session's temp dir doesn't survive the session (Linux:
+// `{tmp}` is gone; macOS: the slot's temp dir is empty) and doesn't block the next session.
+// @spec LNX-TMP-005, MAC-SLOT-007
+fn tmp_005_read_only_tree_removed_after_session() -> Result<(), Failed> {
+    let w = world();
+    let r = session(&w, &[], &["--non-interactive"], "mkdir_ro go");
+    check(r.code == 0, r.stderr.clone())?;
+    let l = probe_lines(&w);
+    check(l.len() == 1 && l[0].starts_with("ok "), format!("{l:?}"))?;
+    if cfg!(target_os = "linux") {
+        let id = logs(&w)[0][0]["data"]["session_id"]
+            .as_str()
+            .unwrap()
+            .to_string();
+        let tmp = PathBuf::from(format!("/tmp/muzzle-{id}"));
+        check(!tmp.exists(), format!("{} left behind", tmp.display()))?;
+    } else {
+        let tmp = w.home.join(".local/state/muzzle/slots/0/tmp");
+        let left = std::fs::read_dir(&tmp).map(|d| d.count()).unwrap_or(99);
+        check(
+            left == 0,
+            format!("{left} entries left in {}", tmp.display()),
+        )?;
+    }
+    let r = session(&w, &[], &["--non-interactive"], "exit 0");
+    check(r.code == 0, format!("next session: {}", r.stderr))
+}
+
+// The JVM picks up the proxy (and on macOS the session temp dir and IPv4 sockets); Maven's
+// settings file, and Gradle's properties in the redirected Gradle home, are readable in the
+// session.
+// @spec CLI-BASE-009, CLI-BASE-010, CLI-BASE-011
+fn base_009_010_jvm_settings_in_session() -> Result<(), Failed> {
+    let w = world();
+    let r = session(
+        &w,
+        &[("JAVA_TOOL_OPTIONS", "-Xmx1g")],
+        &["--non-interactive"],
+        "env JAVA_TOOL_OPTIONS ; env MAVEN_ARGS ; env TMPDIR",
+    );
+    check(r.code == 0, r.stderr.clone())?;
+    let l = probe_lines(&w);
+    check(l.len() == 3, format!("{l:?}"))?;
+    let tmp = l[2].strip_prefix("ok ").unwrap_or_default().to_string();
+    let jto = l[0].strip_prefix("ok ").unwrap_or_default();
+    check(
+        jto.starts_with("-Dhttp.proxyHost=127.0.0.1 -Dhttp.proxyPort=")
+            && jto.contains(" -Dhttps.proxyHost=127.0.0.1 -Dhttps.proxyPort=")
+            && jto.ends_with(" -Xmx1g")
+            && !jto.contains("proxyUser")
+            && !jto.contains("proxyPassword"),
+        format!("JAVA_TOOL_OPTIONS: {jto}"),
+    )?;
+    let mac = cfg!(target_os = "macos");
+    check(
+        jto.contains(&format!("-Djava.io.tmpdir={tmp} ")) == mac
+            && jto.contains("-Djava.net.preferIPv4Stack=true") == mac,
+        format!("platform options: {jto}"),
+    )?;
+    check(
+        l[1] == format!("ok -s {tmp}/maven/settings.xml"),
+        format!("MAVEN_ARGS: {}", l[1]),
+    )?;
+    std::fs::remove_file(&w.out).unwrap();
+    let r = session(
+        &w,
+        &[],
+        &["--non-interactive"],
+        "env TMPDIR ; read $TMPDIR/maven/settings.xml ; env GRADLE_USER_HOME ; read $TMPDIR/cache/gradle/gradle.properties",
+    );
+    check(r.code == 0, r.stderr.clone())?;
+    let l = probe_lines(&w);
+    let tmp = l[0].strip_prefix("ok ").unwrap_or_default();
+    check(
+        l.len() == 4 && l[1] == "ok" && l[2] == format!("ok {tmp}/cache/gradle") && l[3] == "ok",
+        format!("{l:?}"),
+    )
+}
+
+// A macOS session holds an idle-sleep assertion named for it while the agent runs.
+// @spec CLI-RUN-009
+fn run_009_idle_sleep_assertion() -> Result<(), Failed> {
+    if !cfg!(target_os = "macos") {
+        return Ok(());
+    }
+    let w = world();
+    let assertions = || {
+        let o = Command::new("/usr/bin/pmset")
+            .args(["-g", "assertions"])
+            .output()
+            .unwrap();
+        String::from_utf8_lossy(&o.stdout).into_owned()
+    };
+    let mut c = Command::new(self_exe());
+    c.env_clear().arg("--cli-session").arg(&w.home).arg(&w.proj);
+    let path = std::env::var("PATH").unwrap_or_default();
+    for (k, v) in [
+        ("PATH", path.as_str()),
+        ("MUZZLE_PROBE", "1"),
+        ("MUZZLE_PROBE_OUT", w.out.to_str().unwrap()),
+    ] {
+        c.arg("--env").arg(format!("{k}={v}"));
+    }
+    c.args(["--", "--non-interactive", "--"])
+        .arg(self_exe())
+        .args(["--probe", "sleep", "3000"]);
+    let mut child = c.spawn().unwrap();
+    let mut during = String::new();
+    for _ in 0..25 {
+        std::thread::sleep(std::time::Duration::from_millis(100));
+        during = assertions();
+        if during.contains("muzzle session ") {
+            break;
+        }
+    }
+    let st = child.wait().unwrap();
+    check(st.success(), format!("session: {st:?}"))?;
+    let id = logs(&w)[0][0]["data"]["session_id"]
+        .as_str()
+        .unwrap()
+        .to_string();
+    let line = during
+        .lines()
+        .find(|l| l.contains(&format!("\"muzzle session {id}\"")))
+        .unwrap_or_default();
+    check(
+        line.contains("PreventUserIdleSystemSleep"),
+        format!("no assertion for {id}:\n{during}"),
+    )?;
+    let after = assertions();
+    check(
+        !after.contains(&format!("muzzle session {id}")),
+        format!("assertion still held:\n{after}"),
+    )
+}
+
 // @spec CLI-RUN-006
 fn run_006_start_and_end() -> Result<(), Failed> {
     let w = world();
@@ -680,6 +816,15 @@ fn main() {
             nest_001_session_var_and_exit,
         ),
         t("run_006_start_and_end", run_006_start_and_end),
+        t(
+            "tmp_005_read_only_tree_removed_after_session",
+            tmp_005_read_only_tree_removed_after_session,
+        ),
+        t(
+            "base_009_010_jvm_settings_in_session",
+            base_009_010_jvm_settings_in_session,
+        ),
+        t("run_009_idle_sleep_assertion", run_009_idle_sleep_assertion),
         t(
             "slot_006_tmp_empty_after_session",
             slot_006_tmp_empty_after_session,

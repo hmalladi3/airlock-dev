@@ -1233,3 +1233,35 @@ fn scrubbing_happens_before_truncation_so_a_straddling_secret_cannot_leak() {
         "secret prefix leaked"
     );
 }
+
+/// The kernel clock that keeps counting while the machine sleeps.
+fn sleep_counting_ns() -> u64 {
+    #[cfg(target_os = "macos")]
+    let id = libc::CLOCK_MONOTONIC;
+    #[cfg(target_os = "linux")]
+    let id = libc::CLOCK_BOOTTIME;
+    let mut t = libc::timespec {
+        tv_sec: 0,
+        tv_nsec: 0,
+    };
+    // SAFETY: t is a valid timespec.
+    assert_eq!(unsafe { libc::clock_gettime(id, &mut t) }, 0);
+    t.tv_sec as u64 * 1_000_000_000 + t.tv_nsec as u64
+}
+
+// @spec AUD-REC-004
+#[test]
+fn ev_ns_clock_counts_time_asleep() {
+    use sandbox_core::audit::time::{clock_ns, now_ns};
+    // clock_ns reads the sleep-counting clock (Rust's Instant doesn't count sleep).
+    let a = sleep_counting_ns();
+    let c = clock_ns();
+    let b = sleep_counting_ns();
+    assert!(a <= c && c <= b, "{a} <= {c} <= {b}");
+    // now_ns is that clock minus a fixed start.
+    let off1 = clock_ns() as i128 - now_ns() as i128;
+    std::thread::sleep(std::time::Duration::from_millis(30));
+    let off2 = clock_ns() as i128 - now_ns() as i128;
+    assert!((off1 - off2).abs() < 1_000_000, "{off1} vs {off2}");
+    assert!(now_ns() < clock_ns());
+}

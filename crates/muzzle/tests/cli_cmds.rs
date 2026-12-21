@@ -369,7 +369,8 @@ fn pol_005_summary() {
         "github",
         "placeholders",
         "~/.ssh",
-        "push to main",
+        "Asks you first: force-push",
+        "refuses create gists, rewriting or deleting main or other protected branches",
         "Unknown hosts:",
     ] {
         assert!(o.output.contains(want), "{want}:\n{}", o.output);

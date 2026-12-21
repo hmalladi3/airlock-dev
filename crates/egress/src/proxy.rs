@@ -202,6 +202,7 @@ fn loopback_refusal(hs: &str, port: u16) -> Refusal {
 }
 
 /// How a destination is reached.
+#[derive(Clone)]
 struct Route {
     /// The checked addresses; `None` when chaining by hostname.
     addrs: Option<Vec<IpAddr>>,
@@ -539,6 +540,7 @@ impl Shared {
             )?
         };
         let _ = s.set_nodelay(true);
+        keepalive(&s);
         Ok(s)
     }
 
@@ -1690,7 +1692,24 @@ fn intercept(
             port,
             chained,
         };
-        h2bridge::run(sh, client, upstream, info);
+        // A new upstream connection under the same checks, for a stream whose upstream died
+        // while it waited (EGR-DST-008); only an HTTP/2 one will do.
+        let redial: h2bridge::Redial = {
+            let (sh, host, route) = (sh.clone(), host.clone(), route.clone());
+            Box::new(move || {
+                let s = sh.dial(&host, port, &route, true).ok()?;
+                if !sh.add_stream(id, &s) {
+                    return None;
+                }
+                let t = sh.tls_upstream(s, &host, &[b"h2".to_vec()]).ok()?;
+                if t.conn.alpn_protocol() != Some(b"h2") {
+                    return None;
+                }
+                let (uconn, usock) = t.into_parts();
+                Some(h2bridge::Handover::new(uconn, usock, vec![]))
+            })
+        };
+        h2bridge::run(sh, client, upstream, info, redial);
         return;
     }
     let ctx = Ctx {
@@ -1752,9 +1771,8 @@ fn intercept(
             ));
             return;
         }
-        // Reconnect when the previous response closed the upstream connection.
-        if upstream.as_ref().is_err_and(|e| e.reason == "reconnect") {
-            upstream = sh.dial(host, port, route, true).and_then(|s| {
+        let connect = || {
+            sh.dial(host, port, route, true).and_then(|s| {
                 if !sh.add_stream(id, &s) {
                     return Err(refusal(503, "closed", String::new()));
                 }
@@ -1763,7 +1781,11 @@ fn intercept(
                     buf: vec![],
                     key: (true, hs.clone(), port),
                 })
-            });
+            })
+        };
+        // Reconnect when the previous response closed the upstream connection.
+        if upstream.as_ref().is_err_and(|e| e.reason == "reconnect") {
+            upstream = connect();
         }
         let u = match &mut upstream {
             Ok(u) => u,
@@ -1775,7 +1797,7 @@ fn intercept(
         };
         let target = head.target.clone();
         match exchange(
-            sh, &mut t, &mut buf, head, framing, u, &ctx, chained, &target, None,
+            sh, &mut t, &mut buf, head, framing, u, &ctx, chained, &target, None, &connect,
         ) {
             Next::Continue => {}
             Next::UpstreamClosed => upstream = Err(refusal(502, "reconnect", String::new())),
@@ -1869,28 +1891,29 @@ fn forward(
         Err(r) => return deny(c, &r, "deny"),
     };
     let key = (https, hs.clone(), port);
-    if up.as_ref().is_none_or(|u| u.key != key) {
-        *up = None;
-        let s = match sh.dial(&host, port, &route, https) {
-            Ok(s) => s,
-            Err(r) => return deny(c, &r, "error"),
-        };
+    let connect = || -> Result<UpConn, Refusal> {
+        let s = sh.dial(&host, port, &route, https)?;
         if !sh.add_stream(id, &s) {
-            return false;
+            return Err(refusal(503, "closed", String::new()));
         }
         let io = if https {
-            match sh.tls_upstream(s, &host, &[b"http/1.1".to_vec()]) {
-                Ok(t) => Up::Tls(t),
-                Err(r) => return deny(c, &r, "error"),
-            }
+            Up::Tls(sh.tls_upstream(s, &host, &[b"http/1.1".to_vec()])?)
         } else {
             Up::Plain(s)
         };
-        *up = Some(UpConn {
+        Ok(UpConn {
             io,
             buf: vec![],
-            key,
-        });
+            key: key.clone(),
+        })
+    };
+    if up.as_ref().is_none_or(|u| u.key != key) {
+        *up = None;
+        match connect() {
+            Ok(u) => *up = Some(u),
+            Err(r) if r.reason == "closed" => return false,
+            Err(r) => return deny(c, &r, "error"),
+        }
     }
     let u = up.as_mut().expect("connected above");
     // Plain HTTP through the corporate proxy keeps the absolute form and adds its credentials.
@@ -1925,6 +1948,7 @@ fn forward(
         route.via.is_some(),
         path,
         extra,
+        &connect,
     ) {
         Next::Continue => true,
         Next::UpstreamClosed => {
@@ -2027,6 +2051,7 @@ fn exchange(
     chained: bool,
     target: &str,
     proxy_form: Option<(String, Vec<u8>, String)>,
+    redial: &dyn Fn() -> Result<UpConn, Refusal>,
 ) -> Next {
     let hs = ctx.host.as_str();
     let scheme = if ctx.https { "https" } else { "http" };
@@ -2199,6 +2224,16 @@ fn exchange(
         ));
         Next::Close
     };
+    // The upstream closed while the request waited (for a decision, or idle between
+    // requests): nothing was sent on it, so one new connection is safe (EGR-DST-008). Once a
+    // byte is sent, a failure is never retried (EGR-DST-009).
+    // @spec EGR-DST-008, EGR-DST-009
+    if up_closed(u) {
+        match redial() {
+            Ok(n) => *u = n,
+            Err(_) => return up_err(c, "upstream_closed"),
+        }
+    }
     if u.io.write_all(&out).is_err() {
         return up_err(c, "upstream_closed");
     }
@@ -2395,4 +2430,64 @@ fn exchange(
     } else {
         Next::Continue
     }
+}
+
+/// TCP keepalive on an upstream socket: probe after 30 s idle, every 10 s, give up after 3, so a
+/// connection that died while the machine slept or a middlebox dropped it fails in under a
+/// minute instead of hanging (EGR-DST-007). Best effort.
+// @spec EGR-DST-007
+pub fn keepalive(s: &TcpStream) {
+    use std::os::fd::AsRawFd;
+    let fd = s.as_raw_fd();
+    let set = |level: libc::c_int, name: libc::c_int, v: libc::c_int| {
+        // SAFETY: `v` outlives the call; the length matches its type.
+        unsafe {
+            libc::setsockopt(
+                fd,
+                level,
+                name,
+                &v as *const libc::c_int as *const libc::c_void,
+                std::mem::size_of::<libc::c_int>() as libc::socklen_t,
+            )
+        };
+    };
+    #[cfg(target_os = "macos")]
+    let idle = libc::TCP_KEEPALIVE;
+    #[cfg(not(target_os = "macos"))]
+    let idle = libc::TCP_KEEPIDLE;
+    set(libc::SOL_SOCKET, libc::SO_KEEPALIVE, 1);
+    set(libc::IPPROTO_TCP, idle, 30);
+    set(libc::IPPROTO_TCP, libc::TCP_KEEPINTVL, 10);
+    set(libc::IPPROTO_TCP, libc::TCP_KEEPCNT, 3);
+}
+
+/// Whether an idle upstream connection has closed: EOF, an error, or anything unsolicited
+/// (a server's farewell `408` or TLS alert) waiting on it. Reads without blocking.
+fn up_closed(u: &mut UpConn) -> bool {
+    if !u.buf.is_empty() {
+        return true;
+    }
+    let tcp = match &u.io {
+        Up::Plain(s) => s,
+        Up::Tls(t) => &t.sock,
+    };
+    if tcp.set_nonblocking(true).is_err() {
+        return true;
+    }
+    let mut b = [0u8; 1];
+    let closed = match &mut u.io {
+        Up::Plain(s) => {
+            !matches!(s.peek(&mut b), Err(e) if e.kind() == std::io::ErrorKind::WouldBlock)
+        }
+        // Through rustls, so session tickets and other handshake records are consumed, not
+        // mistaken for data.
+        Up::Tls(t) => {
+            !matches!(t.read(&mut b), Err(e) if e.kind() == std::io::ErrorKind::WouldBlock)
+        }
+    };
+    let tcp = match &u.io {
+        Up::Plain(s) => s,
+        Up::Tls(t) => &t.sock,
+    };
+    tcp.set_nonblocking(false).is_err() || closed
 }

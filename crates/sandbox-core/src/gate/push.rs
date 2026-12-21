@@ -206,6 +206,52 @@ pub fn classify(
     protected: &[String],
     limits: WalkLimits,
 ) -> Vec<PushKind> {
+    classify_owned(commands, gitdir, protected, limits, None)
+}
+
+/// What this session last pushed, per repository and ref (GATE-PUSH-014).
+#[derive(Debug, Default, Clone)]
+pub struct PushLedger {
+    tips: std::collections::HashMap<(RepoId, String), String>,
+}
+
+impl PushLedger {
+    /// Record a forwarded push to `repo`: each command's new value replaces the ref's entry and
+    /// a delete removes it. A push outside the project (`foreign`) records nothing.
+    // @spec GATE-PUSH-014
+    pub fn record(&mut self, repo: &RepoId, foreign: bool, commands: &[Command]) {
+        if foreign {
+            return;
+        }
+        for c in commands {
+            let k = (repo.clone(), c.refname.clone());
+            if zero(&c.new) {
+                self.tips.remove(&k);
+            } else {
+                self.tips.insert(k, c.new.clone());
+            }
+        }
+    }
+
+    /// The commit this session last pushed to `refname` of `repo`.
+    pub fn tip(&self, repo: &RepoId, refname: &str) -> Option<&str> {
+        self.tips
+            .get(&(repo.clone(), refname.to_string()))
+            .map(String::as_str)
+    }
+}
+
+/// `classify`, except that rewriting a non-protected ref whose remote tip is the commit this
+/// session last pushed there is not a force push (GATE-PUSH-015). `owned` is the target
+/// repository and the ledger; the caller passes `None` for a foreign push.
+// @spec GATE-PUSH-015
+pub fn classify_owned(
+    commands: &[Command],
+    gitdir: &Path,
+    protected: &[String],
+    limits: WalkLimits,
+    owned: Option<(&RepoId, &PushLedger)>,
+) -> Vec<PushKind> {
     let mut out = Vec::new();
     let mut add = |k: PushKind| {
         if !out.contains(&k) {
@@ -215,8 +261,12 @@ pub fn classify(
     for c in commands {
         let delete = zero(&c.new);
         let protected = protected.iter().any(|p| super::glob_match(p, &c.refname));
-        let forced =
-            !zero(&c.old) && !delete && is_ancestor(gitdir, &c.old, &c.new, limits) != Some(true);
+        let own = !protected
+            && owned.is_some_and(|(repo, l)| l.tip(repo, &c.refname) == Some(c.old.as_str()));
+        let forced = !zero(&c.old)
+            && !delete
+            && !own
+            && is_ancestor(gitdir, &c.old, &c.new, limits) != Some(true);
         if delete {
             add(PushKind::Delete);
         }
@@ -671,4 +721,40 @@ pub fn repo_from_api_path(raw_path: &str) -> Option<RepoId> {
         return None;
     }
     repo("github.com", None, &format!("{owner}/{name}"))
+}
+
+/// A pull request's head, from the nodes lookup (GATE-GQL-008).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PrHead {
+    /// `owner/name` of the head repository; empty when GitHub has none (a deleted fork).
+    pub head_repo: String,
+    /// The head branch name (not a full ref).
+    pub head_ref: String,
+    pub head_oid: String,
+}
+
+/// Whether merging the pull request is merging the session's own work: its head repository is
+/// a project repository and its head commit is what this session last pushed to that branch
+/// (GATE-GQL-008).
+// @spec GATE-GQL-008
+pub fn own_pull_request(
+    pr: &PrHead,
+    remotes: &[RepoId],
+    push_repos: &[String],
+    ledger: &PushLedger,
+) -> bool {
+    let mut parts = pr.head_repo.split('/');
+    let (Some(o), Some(n), None) = (parts.next(), parts.next(), parts.next()) else {
+        return false;
+    };
+    if o.is_empty() || n.is_empty() || pr.head_ref.is_empty() || pr.head_oid.is_empty() {
+        return false;
+    }
+    let Some(repo) = repo("github.com", None, &pr.head_repo) else {
+        return false;
+    };
+    if is_foreign(&repo, remotes, push_repos) {
+        return false;
+    }
+    ledger.tip(&repo, &format!("refs/heads/{}", pr.head_ref)) == Some(pr.head_oid.as_str())
 }

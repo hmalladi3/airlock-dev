@@ -406,6 +406,111 @@ pub fn uv_tool_dirs(tmp: &Path) -> Vec<(String, String)> {
         .collect()
 }
 
+/// The JVM's and Maven's environment: the proxy as system properties (the JVM ignores
+/// `HTTPS_PROXY`), on macOS the session temp dir and IPv4 sockets (the default temp dir is
+/// sealed, and seatbelt can't allow the IPv4-mapped loopback that dual-stack sockets use), and
+/// Maven's settings file. Inherited values go last, so the developer's own settings win. The
+/// token is never in these values: the JVM prints `JAVA_TOOL_OPTIONS` on start.
+// @spec CLI-BASE-009, CLI-BASE-010
+pub fn java_env(
+    platform: Platform,
+    tmp: &Path,
+    port: u16,
+    env: &EnvSnapshot,
+) -> Vec<(String, String)> {
+    let join = |ours: String, var: &str| match env.get(var).and_then(|v| v.to_str()) {
+        Some(v) if !v.trim().is_empty() => format!("{ours} {v}"),
+        _ => ours,
+    };
+    let mut jto = format!(
+        "-Dhttp.proxyHost=127.0.0.1 -Dhttp.proxyPort={port} \
+         -Dhttps.proxyHost=127.0.0.1 -Dhttps.proxyPort={port}"
+    );
+    if platform == Platform::MacOs {
+        jto.push_str(&format!(
+            " -Djava.io.tmpdir={} -Djava.net.preferIPv4Stack=true",
+            tmp.display()
+        ));
+    }
+    vec![
+        ("JAVA_TOOL_OPTIONS".into(), join(jto, "JAVA_TOOL_OPTIONS")),
+        (
+            "MAVEN_ARGS".into(),
+            join(
+                format!("-s {}", tmp.join("maven/settings.xml").display()),
+                "MAVEN_ARGS",
+            ),
+        ),
+    ]
+}
+
+/// Write `contents` to `path` with mode 0600, replacing any file there.
+fn write_private(path: &Path, contents: &str) -> std::io::Result<()> {
+    use std::io::Write;
+    use std::os::unix::fs::OpenOptionsExt;
+    let _ = std::fs::remove_file(path);
+    let mut f = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(path)?;
+    f.write_all(contents.as_bytes())
+}
+
+fn xml_escape(s: &str) -> String {
+    s.replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+        .replace('"', "&quot;")
+        .replace('\'', "&apos;")
+}
+
+/// Maven's settings file with the session proxy and its credentials; returns its path.
+// @spec CLI-BASE-010
+pub fn maven_settings(tmp: &Path, port: u16, token: &str) -> std::io::Result<PathBuf> {
+    use std::os::unix::fs::DirBuilderExt;
+    let dir = tmp.join("maven");
+    match std::fs::DirBuilder::new().mode(0o700).create(&dir) {
+        Err(e) if e.kind() != std::io::ErrorKind::AlreadyExists => return Err(e),
+        _ => {}
+    }
+    let pw = xml_escape(token);
+    let proxy = |proto: &str| {
+        format!(
+            "    <proxy>\n      <id>muzzle-{proto}</id>\n      <active>true</active>\n      \
+             <protocol>{proto}</protocol>\n      <host>127.0.0.1</host>\n      \
+             <port>{port}</port>\n      <username>muzzle</username>\n      \
+             <password>{pw}</password>\n    </proxy>\n"
+        )
+    };
+    let path = dir.join("settings.xml");
+    write_private(
+        &path,
+        &format!(
+            "<settings>\n  <proxies>\n{}{}  </proxies>\n</settings>\n",
+            proxy("http"),
+            proxy("https")
+        ),
+    )?;
+    Ok(path)
+}
+
+/// Gradle's properties in the session's Gradle home: the proxy and its credentials, with Basic
+/// allowed for HTTPS tunnels (the JDK disables it by default).
+// @spec CLI-BASE-011
+pub fn gradle_properties(gradle_home: &Path, port: u16, token: &str) -> std::io::Result<()> {
+    let pw = token.replace('\\', "\\\\");
+    let mut out = String::new();
+    for proto in ["http", "https"] {
+        out.push_str(&format!(
+            "systemProp.{proto}.proxyHost=127.0.0.1\nsystemProp.{proto}.proxyPort={port}\n\
+             systemProp.{proto}.proxyUser=muzzle\nsystemProp.{proto}.proxyPassword={pw}\n"
+        ));
+    }
+    out.push_str("systemProp.jdk.http.auth.tunneling.disabledSchemes=\n");
+    write_private(&gradle_home.join("gradle.properties"), &out)
+}
+
 /// What the `claude-code` preset sets in the agent's environment, overriding inherited
 /// values: Claude Code's temp dir (it ignores `TMPDIR` for `/tmp/claude-<uid>`, which isn't
 /// writable and is shared with unsandboxed sessions) and its switch for telemetry, error

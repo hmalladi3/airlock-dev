@@ -487,6 +487,15 @@ struct Hub {
     nodes: std::sync::OnceLock<NodeLookup>,
     /// Node owners already looked up this session.
     node_owners: Mutex<std::collections::HashMap<String, crate::ghnodes::Owner>>,
+    /// What this session last pushed to each ref of the project's repositories (GATE-PUSH-014).
+    ledger: Mutex<gate::push::PushLedger>,
+}
+
+/// A parsed push: its target repository, whether that is outside the project, its commands.
+struct PushTarget {
+    repo: gate::push::RepoId,
+    foreign: bool,
+    commands: Vec<gate::push::Command>,
 }
 
 /// How muzzle reaches its own proxy for a node lookup.
@@ -510,9 +519,10 @@ impl Hub {
             .unwrap_or_else(|e| e.into_inner())
             .clone()
     }
-    fn facts(&self, req: &Request) -> Facts {
+    fn facts(&self, req: &Request) -> (Facts, Option<PushTarget>) {
         let graphql = gate::graphql::classify_request(req);
         let mut push = vec![];
+        let mut target = None;
         if req.method.eq_ignore_ascii_case("POST")
             && req
                 .target
@@ -528,23 +538,45 @@ impl Hub {
                 PushKind::ProtectedRef,
                 PushKind::NonFastForward,
             ];
+            // @spec GATE-PUSH-011
+            let repo = gate::push::repo_from_request(&req.host, req.port, req.path());
+            let foreign = repo
+                .as_ref()
+                .is_none_or(|r| gate::push::is_foreign(r, &self.remotes, &self.push_repos));
             push = match &req.body_prefix {
                 Some(b) if !b.undecodable => match gate::push::parse_commands(&b.bytes, b.complete)
                 {
-                    Ok(cmds) => gate::push::classify(
-                        &cmds,
-                        &self.gitdir,
-                        &self.protected_refs,
-                        Default::default(),
-                    ),
+                    Ok(cmds) => {
+                        // A rewrite of what this session itself pushed isn't a force push
+                        // (GATE-PUSH-015).
+                        let ledger = self.ledger.lock().unwrap_or_else(|e| e.into_inner());
+                        let owned = match &repo {
+                            Some(r) if !foreign => Some((r, &*ledger)),
+                            _ => None,
+                        };
+                        let kinds = gate::push::classify_owned(
+                            &cmds,
+                            &self.gitdir,
+                            &self.protected_refs,
+                            Default::default(),
+                            owned,
+                        );
+                        drop(ledger);
+                        if let Some(r) = &repo {
+                            target = Some(PushTarget {
+                                repo: r.clone(),
+                                foreign,
+                                commands: cmds,
+                            });
+                        }
+                        kinds
+                    }
                     Err(_) => all,
                 },
                 _ => all,
             };
-            // @spec GATE-PUSH-011
-            match gate::push::repo_from_request(&req.host, req.port, req.path()) {
-                Some(r) if !gate::push::is_foreign(&r, &self.remotes, &self.push_repos) => {}
-                _ => push.push(PushKind::ForeignRepo),
+            if foreign {
+                push.push(PushKind::ForeignRepo);
             }
         }
         // A GitHub REST write names its repository in the path (GATE-GQL-007).
@@ -558,17 +590,40 @@ impl Hub {
         {
             push.push(PushKind::ForeignRepo);
         }
-        // @spec GATE-GQL-004, GATE-GQL-005
+        // @spec GATE-GQL-004, GATE-GQL-005, GATE-GQL-008
         let routine = graphql == Some(gate::GraphqlOp::Mutation)
             && req.host == "api.github.com"
             && req.path() == "/graphql"
-            && gate::graphql::mutation_refs(req)
-                .is_some_and(|m| gate::graphql::is_routine(&m.fields) && self.on_project(&m.ids));
-        Facts {
-            graphql,
-            push,
-            routine,
-        }
+            && gate::graphql::mutation_refs(req).is_some_and(|m| {
+                gate::graphql::is_routine(&m.fields)
+                    && self.on_project(&m.ids)
+                    && (!gate::graphql::merges(&m.fields) || self.own_pull_requests(&m.ids))
+            });
+        (
+            Facts {
+                graphql,
+                push,
+                routine,
+            },
+            target,
+        )
+    }
+
+    /// The IDs name at least one pull request, and every one is the session's own: its head is
+    /// what this session last pushed to that branch. Always a fresh lookup: the head moves
+    /// (GATE-GQL-008).
+    fn own_pull_requests(&self, ids: &[String]) -> bool {
+        let Some(heads) = self
+            .query_nodes(ids)
+            .and_then(|b| crate::ghnodes::pr_heads(&b, ids))
+        else {
+            return false;
+        };
+        let ledger = self.ledger.lock().unwrap_or_else(|e| e.into_inner());
+        !heads.is_empty()
+            && heads
+                .values()
+                .all(|h| gate::push::own_pull_request(h, &self.remotes, &self.push_repos, &ledger))
     }
 
     /// Every ID is the project's repository or something in one, or a user or team; at least
@@ -617,6 +672,11 @@ impl Hub {
         &self,
         ids: &[String],
     ) -> Option<std::collections::HashMap<String, crate::ghnodes::Owner>> {
+        crate::ghnodes::parse(&self.query_nodes(ids)?, ids)
+    }
+
+    /// GitHub's answer to the nodes query for `ids`, if it answered `200`.
+    fn query_nodes(&self, ids: &[String]) -> Option<Vec<u8>> {
         let n = self.nodes.get()?;
         let req = egress::selfreq::SelfRequest {
             host: "api.github.com",
@@ -649,7 +709,7 @@ impl Hub {
             pp.0.lock().unwrap_or_else(|e| e.into_inner()).remove(&p);
         }
         match out {
-            Ok((200, body)) => crate::ghnodes::parse(&body, ids),
+            Ok((200, body)) => Some(body),
             _ => None,
         }
     }
@@ -681,8 +741,8 @@ impl ProxyHooks for Hub {
                 body: "muzzle: the session is ending".into(),
             };
         };
-        let facts = self.facts(req);
-        gate::pipeline::evaluate(
+        let (facts, target) = self.facts(req);
+        let v = gate::pipeline::evaluate(
             &b,
             &g,
             req,
@@ -690,7 +750,15 @@ impl ProxyHooks for Hub {
             &facts,
             &self.cancel,
             self.degraded.load(Ordering::SeqCst),
-        )
+        );
+        // @spec GATE-PUSH-014
+        if let (Verdict::Allow(_), Some(t)) = (&v, target) {
+            self.ledger
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .record(&t.repo, t.foreign, &t.commands);
+        }
+        v
     }
     fn scrubber(&self, host: &str) -> Option<egress::proxy::Scrubber> {
         let b = self.broker()?;
@@ -1391,6 +1459,7 @@ pub fn run(args: RunArgs, env: SessionEnv) -> i32 {
         preset_hint: preset_hint.clone(),
         nodes: Default::default(),
         node_owners: Default::default(),
+        ledger: Default::default(),
     });
 
     // CA and trust files, before the sandbox so the trust dir grant exists (EGR-TRUST).
@@ -1878,6 +1947,24 @@ pub fn run(args: RunArgs, env: SessionEnv) -> i32 {
             fix: None,
         });
     }
+    // The JVM, Maven and (when its home is the session's) Gradle reach the proxy
+    // (CLI-BASE-009..011). A file that can't be written costs only that tool's network access.
+    // @spec CLI-BASE-009, CLI-BASE-010, CLI-BASE-011
+    contributions.extend(
+        seed::java_env(Platform::host(), &tmp_dir, proxy_port, &snapshot)
+            .into_iter()
+            .map(|(k, v)| (EnvSource::Cli, k, v)),
+    );
+    let _ = seed::maven_settings(&tmp_dir, proxy_port, &token_value);
+    if let Some((_, g)) = caches.iter().find(|(k, _)| k == "GRADLE_USER_HOME") {
+        use std::os::unix::fs::DirBuilderExt;
+        let g = Path::new(g);
+        let _ = std::fs::DirBuilder::new()
+            .recursive(true)
+            .mode(0o700)
+            .create(g);
+        let _ = seed::gradle_properties(g, proxy_port, &token_value);
+    }
     contributions.extend(caches.into_iter().map(|(k, v)| (EnvSource::Cli, k, v)));
     if let Some(c) = &claude
         && let Some((k, v)) = &c.set_env
@@ -1914,7 +2001,10 @@ pub fn run(args: RunArgs, env: SessionEnv) -> i32 {
         cwd: Some(cstr(cwd.as_os_str().as_bytes())),
     };
 
-    // Spawn.
+    // Spawn. A macOS session keeps the Mac from idle sleep until it ends (CLI-RUN-009).
+    // @spec CLI-RUN-009
+    #[cfg(target_os = "macos")]
+    let _awake = sandbox_macos::power::Awake::hold(&format!("muzzle session {session_id}"));
     let terminal_guard = if pty_pair.is_some() {
         TerminalGuard::enter_raw(0).ok()
     } else {
@@ -2179,8 +2269,10 @@ pub fn run(args: RunArgs, env: SessionEnv) -> i32 {
         ))
     });
     let _ = sandbox_core::audit::store::prune(&sessions_dir, SystemTime::now(), set.retention);
+    // Read-only directories (Go's module cache) included (LNX-TMP-005).
+    // @spec LNX-TMP-005
     #[cfg(target_os = "linux")]
-    let _ = std::fs::remove_dir_all(&tmp_dir);
+    let _ = sandbox_core::fsclean::remove_tree(&tmp_dir);
     #[cfg(target_os = "linux")]
     sandbox_linux::privtmp::remove(&tmp_dir);
     // Emptied now, outside pre-spawn setup, so the next session's claim finds it empty.

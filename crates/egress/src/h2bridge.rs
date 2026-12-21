@@ -221,9 +221,60 @@ pub(crate) struct ConnInfo {
     pub chained: bool,
 }
 
+/// Opens a new upstream connection (blocking), or `None`.
+pub(crate) type Redial = Box<dyn Fn() -> Option<Handover> + Send + Sync>;
+
+/// The upstream HTTP/2 connection the streams share, replaced at most once per stream when it
+/// died before that stream was sent (EGR-DST-008).
+struct UpState {
+    /// The current sender and its generation; `None` if there was never an upstream.
+    cur: tokio::sync::Mutex<(u64, Option<h2::client::SendRequest<Bytes>>)>,
+    redial: Arc<Redial>,
+}
+
+impl UpState {
+    async fn current(&self) -> (u64, Option<h2::client::SendRequest<Bytes>>) {
+        self.cur.lock().await.clone()
+    }
+
+    /// A sender on a live connection replacing generation `seen`: another stream's new
+    /// connection if one has replaced it since, else a new one.
+    async fn replace(&self, seen: u64) -> Option<h2::client::SendRequest<Bytes>> {
+        let mut g = self.cur.lock().await;
+        if g.0 != seen {
+            return g.1.clone();
+        }
+        let redial = self.redial.clone();
+        let h = tokio::task::spawn_blocking(move || redial()).await.ok()??;
+        let send = handshake(h).await;
+        *g = (seen + 1, send.clone());
+        send
+    }
+}
+
+/// The client handshake on an upstream connection, with push disabled (EGR-TLS-006).
+async fn handshake(u: Handover) -> Option<h2::client::SendRequest<Bytes>> {
+    let u = u.into_async().ok()?;
+    let (send, conn) = h2::client::Builder::new()
+        .enable_push(false)
+        .handshake::<_, Bytes>(u)
+        .await
+        .ok()?;
+    tokio::spawn(async move {
+        let _ = conn.await;
+    });
+    Some(send)
+}
+
 /// Run the HTTP/2 bridge until the client connection ends (EGR-H2-001, EGR-H2-002).
 // @spec EGR-H2-001, EGR-H2-002, EGR-H2-008, EGR-TLS-006
-pub(crate) fn run(sh: &Arc<Shared>, client: Handover, upstream: Option<Handover>, info: ConnInfo) {
+pub(crate) fn run(
+    sh: &Arc<Shared>,
+    client: Handover,
+    upstream: Option<Handover>,
+    info: ConnInfo,
+    redial: Redial,
+) {
     let Ok(rt) = tokio::runtime::Builder::new_current_thread()
         .enable_io()
         .enable_time()
@@ -236,24 +287,19 @@ pub(crate) fn run(sh: &Arc<Shared>, client: Handover, upstream: Option<Handover>
         let Ok(client) = client.into_async() else {
             return;
         };
-        let upstream = upstream.and_then(|u| u.into_async().ok());
         // Upstream first: its SETTINGS disable push (EGR-TLS-006).
+        let had = upstream.is_some();
         let up = match upstream {
-            Some(u) => match h2::client::Builder::new()
-                .enable_push(false)
-                .handshake::<_, Bytes>(u)
-                .await
-            {
-                Ok((send, conn)) => {
-                    tokio::spawn(async move {
-                        let _ = conn.await;
-                    });
-                    Some(send)
-                }
-                Err(_) => None,
-            },
+            Some(u) => handshake(u).await,
             None => None,
         };
+        // No upstream from the start: the CONNECT's dial failed, and every stream gets `502`.
+        let up = had.then(|| {
+            Arc::new(UpState {
+                cur: tokio::sync::Mutex::new((0, up)),
+                redial: Arc::new(redial),
+            })
+        });
         let Ok(mut server) = h2::server::Builder::new()
             .max_concurrent_streams(MAX_CONCURRENT_STREAMS)
             .max_header_list_size(MAX_HEADER_LIST_SIZE)
@@ -341,7 +387,7 @@ async fn stream(
     sh: Arc<Shared>,
     req: http::Request<RecvStream>,
     mut respond: h2::server::SendResponse<Bytes>,
-    up: Option<h2::client::SendRequest<Bytes>>,
+    up: Option<Arc<UpState>>,
     info: ConnInfo,
 ) {
     let hs = info.host.as_str();
@@ -490,7 +536,7 @@ async fn stream(
         rec(&target, "error", Some("upstream_closed"));
         refuse(respond, 502, "upstream_closed", "");
     };
-    let Some(up) = up else {
+    let Some(state) = up else {
         upstream_failed(&mut respond);
         return;
     };
@@ -513,11 +559,30 @@ async fn stream(
         upstream_failed(&mut respond);
         return;
     };
-    let Ok(mut up) = up.ready().await else {
-        upstream_failed(&mut respond);
-        return;
-    };
+    // A connection that died while this stream waited for its decision has had nothing of
+    // this stream sent on it: one new connection (EGR-DST-008). A failure after `send_request`
+    // accepted the stream is never retried (EGR-H2-011).
+    // @spec EGR-DST-008, EGR-H2-011
     let end_now = body_done && early.is_empty();
+    let (seen, cur) = state.current().await;
+    let ready = match cur {
+        Some(u) => u.ready().await.ok(),
+        None => None,
+    };
+    let mut up = match ready {
+        Some(u) => u,
+        None => {
+            let Some(u) = state.replace(seen).await else {
+                upstream_failed(&mut respond);
+                return;
+            };
+            let Ok(u) = u.ready().await else {
+                upstream_failed(&mut respond);
+                return;
+            };
+            u
+        }
+    };
     let Ok((resp, up_body)) = up.send_request(out, end_now) else {
         upstream_failed(&mut respond);
         return;

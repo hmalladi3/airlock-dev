@@ -18,7 +18,6 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
-use std::time::Instant;
 
 use serde_json::{Map, Value, json};
 
@@ -360,7 +359,6 @@ fn resolve_once(tgid: Pid, path: &[u8], extra_flags: u64) -> Result<(OwnedFd, Pa
 struct Shared {
     cfg: NotifyConfig,
     agent: Pid,
-    start: Instant,
     degraded: AtomicBool,
     denying: AtomicBool,
     stop: AtomicBool,
@@ -388,7 +386,7 @@ impl Shared {
             d.insert("reason".into(), Value::String(r.into()));
         }
         a(Event {
-            ev_ns: self.start.elapsed().as_nanos() as u64,
+            ev_ns: sandbox_core::audit::time::now_ns(),
             ty: EventType::NetConnect,
             data: d,
         });
@@ -464,7 +462,6 @@ impl Supervisor {
         let shared = Arc::new(Shared {
             cfg,
             agent,
-            start: Instant::now(),
             degraded: AtomicBool::new(false),
             denying: AtomicBool::new(false),
             stop: AtomicBool::new(false),

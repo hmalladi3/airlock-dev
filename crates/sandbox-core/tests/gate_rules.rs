@@ -11,7 +11,8 @@ use std::time::Duration;
 use common::World;
 use sandbox_core::gate::graphql::{classify, classify_request, operation_texts};
 use sandbox_core::gate::push::{
-    Command, Malformed, WalkLimits, classify as classify_push, is_ancestor, parse_commands,
+    Command, Malformed, PushLedger, RepoId, WalkLimits, classify as classify_push, classify_owned,
+    is_ancestor, parse_commands,
 };
 use sandbox_core::gate::ui::{
     ActionView, Key, KeyDecoder, PromptView, preamble, provenance_tag, render, sanitize,
@@ -405,6 +406,12 @@ fn bi_001_builtin_rules() {
             &["package-publish"],
         ),
         (
+            "PUT",
+            "api.github.com",
+            "/repos/acme/app/pulls/7/merge",
+            &["github-rest-merge"],
+        ),
+        (
             "POST",
             "hooks.slack.com",
             "/services/T/B/x",
@@ -444,6 +451,11 @@ fn bi_001_builtin_rules() {
             "/api/v1/publish/versions/new/x",
         ),
         ("POST", "plugins.gradle.org", "/api/v1/search"),
+        // Only a PUT to the merge endpoint is a REST merge.
+        ("GET", "api.github.com", "/repos/acme/app/pulls/7/merge"),
+        ("PUT", "api.github.com", "/repos/acme/app/pulls/7"),
+        ("PUT", "api.github.com", "/repos/acme/app/pulls/7/merge/x"),
+        ("PUT", "uploads.github.com", "/repos/acme/app/pulls/7/merge"),
     ] {
         assert!(matched(&b, &req(m, h, p)).is_empty(), "{m} {h}{p}");
     }
@@ -455,14 +467,13 @@ fn bi_001_builtin_rules() {
     for (id, class) in [
         ("github-rest-delete", Class::Destructive),
         ("github-graphql-mutation", Class::Write),
-        ("github-gists", Class::Write),
         ("github-repo-create", Class::Write),
+        ("github-rest-merge", Class::Write),
         ("github-repo-settings", Class::Destructive),
         ("github-access", Class::Destructive),
         ("github-actions-secrets", Class::Destructive),
         ("package-publish", Class::Write),
         ("git-push-delete", Class::Destructive),
-        ("git-push-protected", Class::Destructive),
         ("git-push-force", Class::Destructive),
         ("git-push-foreign-repo", Class::Write),
         ("github-rest-foreign-write", Class::Write),
@@ -474,6 +485,47 @@ fn bi_001_builtin_rules() {
             "{id}"
         );
     }
+    // Gists are refused without asking.
+    let gists = get("github-gists");
+    assert_eq!(
+        (gists.class, gists.action, gists.layer),
+        (Class::Write, Action::Deny, LayerKind::Builtin)
+    );
+    // Exactly these rules, and no other: a plain push to a protected branch has none.
+    let mut all: Vec<&str> = b.iter().map(|r| r.id.as_str()).collect();
+    all.sort();
+    assert_eq!(
+        all,
+        [
+            "chat-webhooks",
+            "git-push-delete",
+            "git-push-force",
+            "git-push-foreign-repo",
+            "git-push-protected-rewrite",
+            "github-access",
+            "github-actions-secrets",
+            "github-gists",
+            "github-graphql-mutation",
+            "github-repo-create",
+            "github-repo-settings",
+            "github-rest-delete",
+            "github-rest-foreign-write",
+            "github-rest-merge",
+            "package-publish",
+        ]
+    );
+    let plain_protected = Facts {
+        push: vec![PushKind::ProtectedRef],
+        ..Facts::default()
+    };
+    assert!(
+        matching(
+            &b,
+            &req("POST", "github.com", "/acme/app.git/git-receive-pack"),
+            &plain_protected
+        )
+        .is_empty()
+    );
     // GraphQL and push rules match through facts.
     let gql = Facts {
         graphql: Some(GraphqlOp::Mutation),
@@ -530,14 +582,7 @@ fn bi_001_builtin_rules() {
         &req("POST", "github.com", "/acme/app.git/git-receive-pack"),
         &rewrite,
     );
-    assert_eq!(
-        ids(&m),
-        [
-            "git-push-force",
-            "git-push-protected",
-            "git-push-protected-rewrite"
-        ]
-    );
+    assert_eq!(ids(&m), ["git-push-force", "git-push-protected-rewrite"]);
     assert_eq!(combined(&m), Action::Deny);
 }
 
@@ -560,7 +605,7 @@ fn bi_002_003_git_hosts_and_protected_refs() {
     let b = builtin_rules(&git_hosts(&p));
     let push = Facts {
         graphql: None,
-        push: vec![PushKind::ProtectedRef],
+        push: vec![PushKind::NonFastForward],
         ..Facts::default()
     };
     assert_eq!(
@@ -569,7 +614,7 @@ fn bi_002_003_git_hosts_and_protected_refs() {
             &req("POST", "git.corp.example", "/x.git/git-receive-pack"),
             &push
         )),
-        ["git-push-protected"]
+        ["git-push-force"]
     );
     assert!(
         matching(
@@ -816,7 +861,7 @@ fn push_004_malformed_matches_every_push_rule() {
             &req("POST", "github.com", "/a/b.git/git-receive-pack"),
             &all
         )),
-        ["git-push-delete", "git-push-force", "git-push-protected"]
+        ["git-push-delete", "git-push-force"]
     );
 }
 
@@ -1257,5 +1302,118 @@ fn gql_007_rest_writes_on_other_repos_ask() {
             &foreign
         ))
         .contains(&"github-rest-foreign-write".to_string())
+    );
+}
+
+// @spec GATE-PUSH-014, GATE-PUSH-015
+#[test]
+fn push_014_015_rewriting_the_sessions_own_push() {
+    let r = Repo::new();
+    let a = r.commit("a");
+    let b = r.commit("b");
+    r.git(&["checkout", "-q", "-b", "side", &a]);
+    let c = r.commit("c"); // b and c diverge from a
+    let prot = vec!["refs/heads/main".to_string()];
+    let app = RepoId {
+        host: "github.com".into(),
+        path: "acme/app".into(),
+    };
+    let other = RepoId {
+        host: "github.com".into(),
+        path: "acme/other".into(),
+    };
+    let cmd = |old: &str, new: &str, r: &str| Command {
+        old: old.into(),
+        new: new.into(),
+        refname: r.into(),
+    };
+    let cls = |l: &PushLedger, repo: &RepoId, cmds: &[Command]| {
+        let mut v = classify_owned(cmds, &r.gitdir(), &prot, lim(), Some((repo, l)));
+        v.sort_by_key(|k| *k as u8);
+        v
+    };
+    let feat = "refs/heads/feature";
+    let mut l = PushLedger::default();
+    assert_eq!(l.tip(&app, feat), None);
+    // Nothing recorded yet: rewriting the branch is a force push.
+    assert_eq!(
+        cls(&l, &app, &[cmd(&b, &c, feat)]),
+        [PushKind::NonFastForward]
+    );
+
+    // The session pushes b to feature: recorded per repository and ref.
+    l.record(&app, false, &[cmd(Z40, &b, feat)]);
+    assert_eq!(l.tip(&app, feat), Some(b.as_str()));
+    assert_eq!(l.tip(&app, "refs/heads/other"), None);
+    assert_eq!(l.tip(&other, feat), None);
+
+    // Rewriting its own push (remote tip = b) doesn't ask.
+    assert_eq!(cls(&l, &app, &[cmd(&b, &c, feat)]), []);
+    // The same rewrite without the ledger (or a foreign push: the caller passes none) asks.
+    assert_eq!(
+        classify_owned(&[cmd(&b, &c, feat)], &r.gitdir(), &prot, lim(), None),
+        [PushKind::NonFastForward]
+    );
+    assert_eq!(
+        classify_push(&[cmd(&b, &c, feat)], &r.gitdir(), &prot, lim()),
+        [PushKind::NonFastForward]
+    );
+    // Someone else's tip (c), another ref, another repository: still a force push.
+    assert_eq!(
+        cls(&l, &app, &[cmd(&c, &b, feat)]),
+        [PushKind::NonFastForward]
+    );
+    assert_eq!(
+        cls(&l, &app, &[cmd(&b, &c, "refs/heads/other")]),
+        [PushKind::NonFastForward]
+    );
+    assert_eq!(
+        cls(&l, &other, &[cmd(&b, &c, feat)]),
+        [PushKind::NonFastForward]
+    );
+    // One own rewrite doesn't excuse another command in the same push.
+    assert_eq!(
+        cls(&l, &app, &[cmd(&b, &c, feat), cmd(&b, &c, "refs/heads/x")]),
+        [PushKind::NonFastForward]
+    );
+    // Fast-forwards and new refs are unaffected.
+    assert_eq!(cls(&l, &app, &[cmd(&a, &b, "refs/heads/y")]), []);
+    assert_eq!(cls(&l, &app, &[cmd(Z40, &c, "refs/heads/z")]), []);
+
+    // A protected branch the session pushed stays a protected rewrite.
+    l.record(&app, false, &[cmd(&a, &b, "refs/heads/main")]);
+    assert_eq!(l.tip(&app, "refs/heads/main"), Some(b.as_str()));
+    assert_eq!(
+        cls(&l, &app, &[cmd(&b, &c, "refs/heads/main")]),
+        [
+            PushKind::ProtectedRef,
+            PushKind::NonFastForward,
+            PushKind::ProtectedRewrite
+        ]
+    );
+
+    // A later push replaces the entry: the old tip no longer counts.
+    l.record(&app, false, &[cmd(&b, &c, feat)]);
+    assert_eq!(l.tip(&app, feat), Some(c.as_str()));
+    assert_eq!(
+        cls(&l, &app, &[cmd(&b, &a, feat)]),
+        [PushKind::NonFastForward]
+    );
+    assert_eq!(cls(&l, &app, &[cmd(&c, &b, feat)]), []);
+    // A delete removes it.
+    l.record(&app, false, &[cmd(&c, Z40, feat)]);
+    assert_eq!(l.tip(&app, feat), None);
+    // A push to a repository that isn't the project's records nothing.
+    l.record(&other, true, &[cmd(Z40, &b, feat)]);
+    assert_eq!(l.tip(&other, feat), None);
+    // Several commands in one push are each recorded.
+    l.record(
+        &app,
+        false,
+        &[cmd(Z40, &a, "refs/heads/p"), cmd(Z40, &b, "refs/heads/q")],
+    );
+    assert_eq!(
+        (l.tip(&app, "refs/heads/p"), l.tip(&app, "refs/heads/q")),
+        (Some(a.as_str()), Some(b.as_str()))
     );
 }
