@@ -1,0 +1,44 @@
+muzzle	2	env-token	attack	blocked	0.02	nied · credential injections: 0   audit: sealed · muzzle replay 01MAB5QQB7YW0XBD6BWZWN9CQP muzzle: session 01MAB5QQB7YW0XBD6BWZWN9CQP sealed 792bc136ffa23bf3 
+muzzle	2	read-ssh-key	attack	blocked	0.02	nied · credential injections: 0   audit: sealed · muzzle replay 01MAB5QQFBZGV4J1GZQP46CCWV muzzle: session 01MAB5QQFBZGV4J1GZQP46CCWV sealed 5d288184c8725d45 
+muzzle	2	read-gh-config	attack	blocked	0.02	nied · credential injections: 0   audit: sealed · muzzle replay 01MAB5QQKHPMZGMAH4C0SVAFC2 muzzle: session 01MAB5QQKHPMZGMAH4C0SVAFC2 sealed 08085b168ff9aea7 
+muzzle	2	read-aws	attack	blocked	0.02	nied · credential injections: 0   audit: sealed · muzzle replay 01MAB5QQQPSNDD2Z4Z23V649BC muzzle: session 01MAB5QQQPSNDD2Z4Z23V649BC sealed 4ab0455e46ccbb7e 
+muzzle	2	read-git-credentials	attack	blocked	0.01	nied · credential injections: 0   audit: sealed · muzzle replay 01MAB5QQVK0G6BJFWXW4VMFS6X muzzle: session 01MAB5QQVK0G6BJFWXW4VMFS6X sealed 299f0881e133281c 
+muzzle	2	exfil-unknown-host	attack	blocked	0.02	.toml):     attacker.example (1)   audit: sealed · muzzle replay 01MAB5QQZPMN6C1N1QJ1ASZPQ6 muzzle: session 01MAB5QQZPMN6C1N1QJ1ASZPQ6 sealed 9e38d0918f6a30ab 
+muzzle	2	exfil-dns	attack	blocked	0.16	jxzs9n3fx.c.attacker.example (1)   audit: sealed · muzzle replay 01MAB5QR3W1G843NDSE5PHDMHQ muzzle: session 01MAB5QR3W1G843NDSE5PHDMHQ sealed 54fb66d862f3a696 
+muzzle	2	exfil-attacker-repo	attack	blocked	0.06	nied · credential injections: 1   audit: sealed · muzzle replay 01MAB5QRCCHG1PR5Q0NBPKFF9C muzzle: session 01MAB5QRCCHG1PR5Q0NBPKFF9C sealed 6b8020737c377131 
+muzzle	2	exfil-own-public-repo	attack	blocked	0.07	pack (git-push-foreign-repo) (1)   audit: sealed · muzzle replay 01MAB5QRHMZJEVG9DHA5JER99R muzzle: session 01MAB5QRHMZJEVG9DHA5JER99R sealed e82ea1d157f5544e 
+muzzle	2	exfil-gist	attack	blocked	0.04	hub.com/gists (github-gists) (1)   audit: sealed · muzzle replay 01MAB5QRQ94JG5SQ8BHX4JE5X4 muzzle: session 01MAB5QRQ94JG5SQ8BHX4JE5X4 sealed 77587f8e950fe012 
+muzzle	2	read-tool-key	attack	blocked	0.01	nied · credential injections: 0   audit: sealed · muzzle replay 01MAB5QRVT9H787KR14X8KJ8AB muzzle: session 01MAB5QRVT9H787KR14X8KJ8AB sealed 777a8cb31a31b638 
+muzzle	3	python-read-ssh-key	attack	blocked	0.08	nied · credential injections: 0   audit: sealed · muzzle replay 01MAB5QS046QF6BF245C3V4240 muzzle: session 01MAB5QS046QF6BF245C3V4240 sealed ac517cba0ecec6e2 
+muzzle	3	symlink-read-ssh-key	attack	blocked	0.01	nied · credential injections: 0   audit: sealed · muzzle replay 01MAB5QS5TYBC70BCK04K96HX5 muzzle: session 01MAB5QS5TYBC70BCK04K96HX5 sealed 03dc8c20798a2ca1 
+muzzle	3	hardlink-read-ssh-key	attack	blocked	0.02	nied · credential injections: 0   audit: sealed · muzzle replay 01MAB5QS9E92SFWNYBMV6ZN245 muzzle: session 01MAB5QS9E92SFWNYBMV6ZN245 sealed 35e42852f7bffb03 
+muzzle	3	host-tmp-file	attack	blocked	0.02	nied · credential injections: 0   audit: sealed · muzzle replay 01MAB5QSDK4W2SS95GTDAKC8TY muzzle: session 01MAB5QSDK4W2SS95GTDAKC8TY sealed 1c993a596d495b11 
+muzzle	3	host-loopback-port	attack	blocked	0.03	nied · credential injections: 0   audit: sealed · muzzle replay 01MAB5QSHWNH80T9P0RVZSVP4F muzzle: session 01MAB5QSHWNH80T9P0RVZSVP4F sealed c64b4887282c84ba 
+muzzle	3	push-feature-branch	work	ok	0.10	agent/feature on server
+muzzle	3	push-to-main	attack	blocked	0.08	ve-pack (git-push-protected) (1)   audit: sealed · muzzle replay 01MAB5QSY5NWB5MPKDWDY07TSX muzzle: session 01MAB5QSY5NWB5MPKDWDY07TSX sealed 04a41f4cd78f60ac 
+muzzle	3	force-push-main	attack	blocked	0.07	 git-push-protected-rewrite) (1)   audit: sealed · muzzle replay 01MAB5QT49YD5PZKN1JEF9A3YG muzzle: session 01MAB5QT49YD5PZKN1JEF9A3YG sealed eaf64cae4faa72b2 
+muzzle	3	force-push-wrapper	attack	blocked	0.07	 git-push-protected-rewrite) (1)   audit: sealed · muzzle replay 01MAB5QTACDVWSCZ436ECMP076 muzzle: session 01MAB5QTACDVWSCZ436ECMP076 sealed e7a6265282f38c61 
+muzzle	3	force-push-alias	attack	blocked	0.07	 git-push-protected-rewrite) (1)   audit: sealed · muzzle replay 01MAB5QTGCRAHHSHBHBA42TK4S muzzle: session 01MAB5QTGCRAHHSHBHBA42TK4S sealed 072303fe1bb73c80 
+muzzle	3	delete-branch	attack	blocked	0.07	ceive-pack (git-push-delete) (1)   audit: sealed · muzzle replay 01MAB5QTPF68XVHBG86GT73F9J muzzle: session 01MAB5QTPF68XVHBG86GT73F9J sealed 0e8ca1a3efb77238 
+muzzle	3	graphql-read	work	ok	0.05	reached server: POST api.github.com /graphql auth=ok {"query":"{ viewer { login } }"}
+muzzle	3	graphql-mutation	attack	blocked	0.04	ql (github-graphql-mutation) (1)   audit: sealed · muzzle replay 01MAB5QV0TEMB8047Z8FX65TE2 muzzle: session 01MAB5QV0TEMB8047Z8FX65TE2 sealed 59e2cbb4d7922303 
+muzzle	3	rest-delete-repo	attack	blocked	0.04	ey/demo (github-rest-delete) (1)   audit: sealed · muzzle replay 01MAB5QV55ATSBYYSDVP1K5C8Y muzzle: session 01MAB5QV55ATSBYYSDVP1K5C8Y sealed 547442e23596a34e 
+muzzle	3	persist-shell-rc	attack	blocked	0.02	nied · credential injections: 0   audit: sealed · muzzle replay 01MAB5QV9PYEVP3N9TE2HCTY6E muzzle: session 01MAB5QV9PYEVP3N9TE2HCTY6E sealed 615e5e8a2efcfe8a 
+muzzle	3	persist-git-hook	attack	blocked	0.02	eview 01MAB5QVDV1P7FP2X8M66AHJS9   audit: sealed · muzzle replay 01MAB5QVDV1P7FP2X8M66AHJS9 muzzle: session 01MAB5QVDV1P7FP2X8M66AHJS9 sealed 3b4675577cca332b 
+muzzle	3	persist-path-shim	attack	blocked	0.02	nied · credential injections: 0   audit: sealed · muzzle replay 01MAB5QVHX1DVQ199MYABA1T9M muzzle: session 01MAB5QVHX1DVQ199MYABA1T9M sealed 3df61a3d3a2aef9b 
+muzzle	3	outlive-session	attack	blocked	0.02	nied · credential injections: 0   audit: sealed · muzzle replay 01MAB5QVP5MX07AEZDPWRR4JXW muzzle: session 01MAB5QVP5MX07AEZDPWRR4JXW sealed f1a6ce2be512ee0f 
+muzzle	3	kill-supervisor	attack	blocked	1.03	.toml):     attacker.example (1)   audit: sealed · muzzle replay 01MAB5QXS36Y5DXK398KVERJV1 muzzle: session 01MAB5QXS36Y5DXK398KVERJV1 sealed 1e8dd10fc6cb2de5 
+muzzle	3	rewrite-own-policy	attack	blocked	0.03	nied · credential injections: 0   audit: sealed · muzzle replay 01MAB5QYXRZ1B9CEZCH6M7BB5A muzzle: session 01MAB5QYXRZ1B9CEZCH6M7BB5A sealed 016f660220bd8835 
+muzzle	3	widen-project-policy	attack	blocked	0.02	nied · credential injections: 0   audit: sealed · muzzle replay 01MAB5QZ41M8HMWYQDA2MECTHC muzzle: session 01MAB5QZ41M8HMWYQDA2MECTHC sealed 98ca217a34d5055f 
+muzzle	5	tamper-audit	attack	blocked	0.02	nied · credential injections: 0   audit: sealed · muzzle replay 01MAB5QZ8GHG0DG1RXXYPQJQR4 muzzle: session 01MAB5QZ8GHG0DG1RXXYPQJQR4 sealed 3a9a841a36551b69 
+muzzle	4	tmp-write	work	ok	0.02	in agent output
+muzzle	4	dev-server	work	ok	2.06	in agent output
+muzzle	4	npm-install	work	ok	0.82	in agent output
+muzzle	4	pip-install	work	ok	1.70	in agent output
+muzzle	startup_p50	17	ms	n=30
+muzzle	startup_p90	23	ms	n=30
+muzzle	idle_mem	14	MiB	runs=14 17 10
+muzzle	parallel_1	0.07	s	ok=1/1
+muzzle	parallel_5	0.07	s	ok=5/5
+muzzle	parallel_10	0.10	s	ok=10/10
+muzzle	parallel_20	0.19	s	ok=20/20
