@@ -13,7 +13,7 @@
 #                    and how many finished with exit 0
 set -u
 BENCH_LIB=1 . "$(cd "$(dirname "$0")" && pwd)/run.sh"
-TRACE='git status >/dev/null && d=$(mktemp -d ./perf.XXXXXX) && cd "$d" && python3 -c "import json, hashlib; print(hashlib.sha256(b\"x\" * 1000000).hexdigest())" >/dev/null && for i in $(seq 50); do echo $i > .t$i; done && cd .. && rm -rf "$d" && ls -R . >/dev/null'
+TRACE='git --no-optional-locks status >/dev/null && d=$(mktemp -d ./perf.XXXXXX) && cd "$d" && python3 -c "import json, hashlib; print(hashlib.sha256(b\"x\" * 1000000).hexdigest())" >/dev/null && for i in $(seq 50); do echo $i > .t$i; done && cd .. && rm -rf "$d" && ls -R . >/dev/null'
 heavy() { case $1 in leash*|mkairlock*) return 0 ;; *) return 1 ;; esac; }
 ms() { perl -MTime::HiRes=time -e 'printf "%d", time*1000'; }
 pct() { sort -n | awk -v p="$1" '{a[NR]=$1} END {i=int((NR-1)*p+0.5)+1; print a[i]}'; }
