@@ -172,6 +172,14 @@ Addresses that fail are dropped. If none remain, the request gets `403` (`destin
 - muzzle connects to the addresses that passed, in resolver order. If an attempt hasn't succeeded within **250 ms**, it starts the next one (RFC 8305 connection-attempt delay, without the asynchronous DNS part). The overall connect timeout is 10 s.
 - muzzle connects to exactly the addresses it checked. Nothing re-resolves the name between check and connect.
 
+### Dead upstreams and held requests
+
+A Mac that sleeps mid-request (or a network that drops) leaves muzzle's upstream connection open on its side while the server has long forgotten it. The client's own keepalive only reaches muzzle over loopback, which stays healthy, so the client waited forever: in the Shortlink run (2026-12-21) a `git push` started before a sleep was still waiting an hour later.
+
+- **TCP keepalive on every upstream socket** muzzle opens (direct, through a corporate proxy, and the `nodes` lookup's): the first probe after 30 s idle, then every 10 s, and the OS drops the connection after 3 unanswered probes (about 60 s; after a wake the server usually answers the first probe with a reset).
+- **A dead upstream reaches the client.** When the upstream connection fails, every request bridged to it that has no response yet gets `502` (`upstream_closed`), and a response already under way is cut (HTTP/1.1: the client connection is closed; HTTP/2: the stream is reset with `INTERNAL_ERROR`). The client sees an error and can retry, instead of waiting.
+- **Requests held for a prompt.** Servers close idle connections (GitHub after about 60 s), so a request approved after a long prompt found its upstream gone and failed with `upstream_closed` (Shortlink run: a `gh pr merge` approved after 29 s). When the upstream connection has closed and no byte of the held request has been sent on it, muzzle connects again once (same checks, § Upstream connect) and sends the request there. If any of it was sent, or the second connection fails, the client gets `502` as before.
+
 ## Corporate Upstream Proxy
 
 Many corporate networks reach the internet only through a mandatory proxy, and some re-sign TLS with a corporate root.
@@ -393,6 +401,7 @@ For every **exact** hostname in `network.allow` (wildcards excluded), EGR append
 | axios-style `https://` forward | Originate TLS upstream; same pipeline | Reject with `400` | Common in MCP servers. Only the loopback hop is plaintext. |
 | `NO_PROXY` for the agent | Fixed: loopback on Linux, empty on macOS | Inherit the user's | Inherited exclusions only produce kernel-denied direct connects. Empty on macOS lets the proxy reach the agent's own servers, which the static profile can't. |
 | Unknown domains | Delegate to GATE (prompt or deny) before any DNS lookup; private results after a prompt approval are refused | Resolve first, so the prompt can show private addresses; always deny | The brief's break-glass requirement. Resolving a name the policy may refuse is itself an exfiltration channel through DNS labels. |
+| Dead upstream connections | TCP keepalive (30 s idle, 10 s × 3) on upstream sockets; errors passed to the client | HTTP/2 PING; per-request timeouts | Keepalive catches a peer lost to sleep or a network change without guessing how long a legitimate response may take (a long build log, a slow upload). |
 | HTTP/3 / QUIC | Not supported (UDP denied by the kernel) | — | Clients fall back to TCP. |
 
 ## Open Questions & Future Decisions

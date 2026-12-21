@@ -75,6 +75,9 @@ Terms used throughout:
 - [x] **EGR-DST-004**: The system shall discard resolved addresses that EGR-DST-002 or EGR-DST-003 forbid. If none remain, then it shall respond `403` with reason `private_address_needs_allow` when EGR-DST-003 alone discarded a private address, naming that address and the `network.allow` entry that would reach it, and otherwise with reason `destination_address_blocked`.
 - [x] **EGR-DST-005**: The system shall connect only to addresses it classified, and shall not re-resolve the host between classification and connect.
 - [x] **EGR-DST-006**: When connecting upstream, the system shall try addresses in resolver order, starting the next attempt if the current one has not succeeded within 250 ms, with an overall timeout of 10 s.
+- [ ] **EGR-DST-007**: The system shall enable TCP keepalive on every upstream socket it opens, with the first probe after 30 s idle, probes every 10 s, and the connection dropped after 3 unanswered probes.
+- [ ] **EGR-DST-008**: When a request held for a GATE decision is allowed and its upstream connection has closed before any byte of the request was sent on it, the system shall open one new upstream connection under the same destination checks and send the request there; if that connection fails, it shall respond `502` with reason `upstream_closed`.
+- [ ] **EGR-DST-009**: When an HTTP/1.1 upstream connection fails, the system shall respond `502` with reason `upstream_closed` to a request whose response head has not been sent, and otherwise close the client connection.
 
 ## Corporate Upstream Proxy
 

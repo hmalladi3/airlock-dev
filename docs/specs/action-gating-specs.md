@@ -45,29 +45,28 @@ Terms used throughout:
 - [x] **GATE-GQL-001**: The system shall take GraphQL operation text from a JSON body's `query` field, from each element's `query` field of a JSON array body, from an `application/graphql` body, or from the `query` URL parameter of a `GET` request.
 - [x] **GATE-GQL-002**: The system shall tokenize GraphQL operation text with a lexer that recognizes comments, strings and block strings, so keywords inside them are not treated as operation types.
 - [x] **GATE-GQL-003**: The system shall classify a GraphQL request as a mutation when any top-level operation definition is a `mutation` or `subscription`, regardless of `operationName`, and when the operation text cannot be lexed or parsed.
-- [x] **GATE-GQL-004**: The system shall treat a GraphQL mutation as routine on the project's repositories, and not match the built-in `github-graphql-mutation`, only when every top-level field of every mutation operation is in the routine list (LLD § Routine writes), every node ID it names resolves either to a user, bot, organization or team or to a repository (or an object in one) among the project's remotes (GATE-PUSH-009) or `[gating] push_repos`, and at least one resolves to such a repository.
+- [ ] **GATE-GQL-004**: The system shall treat a GraphQL mutation as routine on the project's repositories, and not match the built-in `github-graphql-mutation`, only when every top-level field of every mutation operation is in the routine list (LLD § Routine writes, which includes `mergePullRequest`), every node ID it names resolves either to a user, bot, organization or team or to a repository (or an object in one) among the project's remotes (GATE-PUSH-009) or `[gating] push_repos`, and at least one resolves to such a repository.
 - [x] **GATE-GQL-005**: The system shall collect the node IDs a mutation names from every string under an input key `id`, `ids` or ending in `Id` or `Ids`, and every value of a variable declared `ID`, in the JSON `variables` and in literal arguments of the operation text, and shall treat the mutation as not routine when the body isn't a single JSON object with a `query`, the variables aren't an object, the text has fragments or directives or doesn't parse, or a literal ID contains an escape.
 - [x] **GATE-GQL-006**: The system shall resolve node IDs not yet known with one read-only `nodes(ids:)` query to `api.github.com`, sent through the session's own proxy so the session's GitHub credential is injected and the request is audited, cache each result for the session, and treat the mutation as not routine when the lookup fails or takes more than 3 s.
 - [x] **GATE-GQL-007**: The system shall match `github-rest-foreign-write` for a `POST`, `PATCH` or `PUT` to `api.github.com` whose path is `/repos/{owner}/{repo}` or below, when `github.com/{owner}/{repo}` (GATE-PUSH-010 reduction) is not a project remote and matches no `[gating] push_repos` glob.
 
 ## Built-in Rules
 
-- [x] **GATE-BI-001**: The built-in base layer shall define these rules:
+- [ ] **GATE-BI-001**: The built-in base layer shall define these rules, and no other:
 
   | id | match | class | action |
   |---|---|---|---|
   | `github-rest-delete` | `api.github.com`, `DELETE` | destructive | prompt |
   | `github-graphql-mutation` | `api.github.com`, `/graphql`, `graphql = "mutation"` (a routine mutation on the project's repositories excluded, GATE-GQL-004) | write | prompt |
   | `github-rest-foreign-write` | `api.github.com`, `POST`/`PATCH`/`PUT` on `/repos/*/*/**` of a repository that isn't the project's (GATE-GQL-007) | write | prompt |
-  | `github-gists` | `api.github.com`, `POST /gists`, `POST`/`PATCH /gists/**` | write | prompt |
+  | `github-gists` | `api.github.com`, `POST /gists`, `POST`/`PATCH /gists/**` | write | deny |
   | `github-repo-create` | `api.github.com`, `POST` on `/user/repos`, `/orgs/*/repos`, `/repos/*/*/forks`, `/repos/*/*/generate` | write | prompt |
   | `github-repo-settings` | `api.github.com`, `PATCH /repos/*/*`, `POST /repos/*/*/transfer` | destructive | prompt |
   | `github-access` | `api.github.com`, `PUT /repos/*/*/collaborators/*`, `POST` on `/repos/*/*/keys`, `/user/keys`, `/user/gpg_keys`, `/user/ssh_signing_keys`, `/repos/*/*/hooks`, `/orgs/*/hooks`, `PUT /orgs/*/memberships/*` | destructive | prompt |
   | `github-actions-secrets` | `api.github.com`, `PUT` on `/repos/*/*/actions/secrets/*`, `/orgs/*/actions/secrets/*`, `/repos/*/*/environments/*/secrets/*` | destructive | prompt |
   | `package-publish` | `PUT registry.npmjs.org/**`, `POST upload.pypi.org/legacy/**`, `PUT crates.io/api/v1/crates/new`, `POST`/`PUT plugins.gradle.org/api/v1/publish/**` | write | prompt |
   | `git-push-delete` | git hosts, `git_push = "delete"` | destructive | prompt |
-  | `git-push-protected` | git hosts, `git_push = "protected_ref"` | destructive | prompt |
-  | `git-push-force` | git hosts, `git_push = "non_fast_forward"` | destructive | prompt |
+  | `git-push-force` | git hosts, `git_push = "non_fast_forward"` (a rewrite of the session's own push excluded, GATE-PUSH-015) | destructive | prompt |
   | `git-push-protected-rewrite` | git hosts, `git_push = "protected_rewrite"` | destructive | deny |
   | `git-push-foreign-repo` | git hosts, `git_push = "foreign_repo"` | write | prompt |
   | `chat-webhooks` | `POST` to `hooks.slack.com`, `discord.com` `/api/webhooks/**`, `api.telegram.org` | write | prompt |
@@ -81,7 +80,7 @@ Terms used throughout:
 - [x] **GATE-PUSH-003**: The system shall end the command section at the first flush packet, ignore push options after it, and treat a body consisting only of `0000` as having no commands.
 - [x] **GATE-PUSH-004**: If the command section is malformed or exceeds 64 KiB, then the system shall treat every `git_push` condition except `protected_rewrite` as matching.
 - [x] **GATE-PUSH-005**: The system shall classify a command as `delete` when its new-oid is all zeros, and as `protected_ref` when its ref matches a protected-ref pattern.
-- [x] **GATE-PUSH-006**: The system shall classify a command as `non_fast_forward` when its old-oid is non-zero and is not an ancestor of its new-oid according to the ancestry walk (GATE-PUSH-007).
+- [ ] **GATE-PUSH-006**: The system shall classify a command as `non_fast_forward` when its old-oid is non-zero and is not an ancestor of its new-oid according to the ancestry walk (GATE-PUSH-007), except as GATE-PUSH-015 provides.
 - [x] **GATE-PUSH-007**: The ancestry walk shall read commit objects only from the project repository's loose objects and pack files, verify each object's hash on read, and ignore the commit-graph file, `info/grafts`, `refs/replace/`, `objects/info/alternates` and the shallow file. It shall not execute `git`.
 - [x] **GATE-PUSH-008**: If either object is missing or fails verification, the repository is shallow, or the walk visits more than 100 000 commits or runs longer than 200 ms, then the system shall classify the command as `non_fast_forward`.
 
@@ -90,6 +89,8 @@ Terms used throughout:
 - [x] **GATE-PUSH-009**: At session start, the system shall read the project's remotes (every `remote.<name>.url` and `remote.<name>.pushurl`) from the project repository's config files that the Project Guard covers, with its own parser and without executing `git`, and shall keep that set unchanged for the session.
 - [x] **GATE-PUSH-010**: The system shall reduce each remote URL (`https://`, `ssh://` and scp-like `user@host:path` forms) and each `git-receive-pack` request to a host and repository path, dropping any `user[:password]@` part, lowercasing the host, treating port 443 as no port, percent-decoding the path, and removing one trailing `/` and one trailing `.git`; it shall compare paths case-insensitively on `github.com`, `gitlab.com` and `bitbucket.org`, and case-sensitively elsewhere.
 - [x] **GATE-PUSH-011**: The system shall classify a `git-receive-pack` request as `foreign_repo` when its reduced host and path equal no project remote from GATE-PUSH-009 and match no glob in the resolved `[gating] push_repos`; a session with no project repository or no remotes treats every push as `foreign_repo`.
+- [ ] **GATE-PUSH-014**: When the system forwards a `git-receive-pack` request that is not `foreign_repo` and whose command section parsed, it shall record, for the session and in memory, each command's new-oid against the request's reduced repository (GATE-PUSH-010) and ref, removing the entry for a `delete` command and replacing any earlier entry for the same repository and ref.
+- [ ] **GATE-PUSH-015**: The system shall not classify a command as `non_fast_forward` when its ref matches no protected-ref pattern, the request is not `foreign_repo`, and its old-oid equals the new-oid recorded for the same repository and ref (GATE-PUSH-014).
 - [x] **GATE-PUSH-012**: When an approval for the session is given for a `git-push-foreign-repo` prompt, the system shall key it on the reduced host and repository path, so later pushes to the same repository in that session are not prompted for this rule.
 
 ## Prompt Presentation

@@ -35,7 +35,7 @@ A session log is a sequence of **records**. Record 0 is the header (`session.sta
 |---|---|---|
 | `v` | int | Event schema version (starts at 1). |
 | `seq` | string (u64) | Monotonic, gap-free from 0, assigned by the writer in arrival order. |
-| `ev_ns` | string (u64) | Monotonic nanoseconds since session start, **stamped by the producer** when the event happened. |
+| `ev_ns` | string (u64) | Nanoseconds since session start on a monotonic clock that keeps counting while the machine sleeps (`CLOCK_MONOTONIC` on macOS, `CLOCK_BOOTTIME` on Linux), **stamped by the producer** when the event happened. |
 | `ts` | string | Wall-clock event time (RFC 3339, ns, UTC), derived from the session's start time plus `ev_ns`. |
 | `type` | string | Event type (below). |
 | `data` | object | Type-specific payload. |
@@ -43,6 +43,7 @@ A session log is a sequence of **records**. Record 0 is the header (`session.sta
 | `hash` | hex | `SHA-256(prev_bytes ‖ JCS(record without "hash"))`, where `prev_bytes` is the raw 32 bytes. |
 
 - `seq` order is arrival order at the writer, and may differ slightly from `ev_ns` order. Readers that care about causality sort by `ev_ns`. All u64 values are encoded as decimal strings, so they survive JSON parsers that lose precision above 2^53.
+- **Why a clock that counts sleep.** Rust's `Instant` stops while the machine sleeps (macOS `CLOCK_UPTIME_RAW`, Linux `CLOCK_MONOTONIC`), so `ts` fell behind the wall clock by every sleep: after a run with the Mac idling on battery, the log was 24 minutes behind GitHub's own timestamps, and its records couldn't be matched to the agent's transcript.
 - **JCS** means RFC 8785 JSON Canonicalization Scheme, exactly. Each stored line is the JCS serialization of the full record, `hash` included. The verifier rejects duplicate keys, and rejects any line that is not byte-identical to its own JCS form. A SIEM's parser and muzzle's verifier therefore cannot read different values from the same bytes.
 - **Byte strings that aren't valid UTF-8**, such as Linux paths and argv, are encoded as `{"b64": "<base64>"}` instead of plain strings.
 - **Field limits:** any string field is capped at 4 KiB, after scrubbing, cut on a UTF-8 boundary. A truncated field ends with `…[+N bytes]`. Total argv is capped at 16 KiB.

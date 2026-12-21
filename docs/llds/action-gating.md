@@ -97,7 +97,8 @@ Every decision is recorded as `gate.decision` (AUD), with rule ids, class, outco
 
 Opening a pull request is GraphQL (`gh pr create` sends `createPullRequest`), so gating every mutation made the most ordinary step of agent work ask. A mutation now goes through without asking when it is **routine** and **every object it names belongs to one of the project's repositories**; anything else keeps `github-graphql-mutation`.
 
-- **Routine fields** (the top-level fields of the mutation operation; every field must be on the list): `createPullRequest`, `updatePullRequest`, `markPullRequestReadyForReview`, `convertPullRequestToDraft`, `requestReviews`, `addPullRequestReview`, `submitPullRequestReview`, `addPullRequestReviewComment`, `addPullRequestReviewThread`, `addComment`, `updateIssueComment`, `createIssue`, `updateIssue`, `addLabelsToLabelable`, `removeLabelsFromLabelable`, `addAssigneesToAssignable`, `addReaction`, `removeReaction`. Not routine, so still asking: merging, closing, deleting, anything on settings, access, branches or protection, and every field not on the list.
+- **Routine fields** (the top-level fields of the mutation operation; every field must be on the list): `createPullRequest`, `updatePullRequest`, `markPullRequestReadyForReview`, `convertPullRequestToDraft`, `mergePullRequest`, `requestReviews`, `addPullRequestReview`, `submitPullRequestReview`, `addPullRequestReviewComment`, `addPullRequestReviewThread`, `addComment`, `updateIssueComment`, `createIssue`, `updateIssue`, `addLabelsToLabelable`, `removeLabelsFromLabelable`, `addAssigneesToAssignable`, `addReaction`, `removeReaction`. Not routine, so still asking: closing, deleting, anything on settings, access, branches or protection, and every field not on the list.
+- **Merging is routine** because it lands reviewed work on the base branch the way a fast-forward push does, and a plain push to a protected branch of the project's repositories no longer asks either (§ Built-in rules). The host's own branch protection still applies: a merge GitHub refuses (required reviews or checks) fails there.
 - **The project's repositories** are the GitHub remotes read at session start (GATE-PUSH-009) plus `[gating] push_repos`.
 - **Which objects a mutation names.** GraphQL addresses objects by opaque node ID, so muzzle collects every ID the mutation passes: each string under an input key ending in `Id` or `Ids`, from the JSON `variables` and from literal arguments in the operation text. It resolves them with one read-only query of its own, `nodes(ids: …)` asking each node's repository `nameWithOwner`, sent to `api.github.com` before the mutation leaves the proxy. Results are cached per ID for the session.
 - **People are references, not targets.** An ID that resolves to a user, bot, organization or team (a reviewer or an assignee) doesn't count against the mutation, but at least one ID must be in the project's repositories.
@@ -113,18 +114,19 @@ The REST API gets the same line. Write requests (`POST`, `PATCH`, `PUT`) to `api
 |---|---|---|---|
 | `github-rest-delete` | `api.github.com`, `DELETE` | destructive | prompt |
 | `github-graphql-mutation` | `api.github.com`, path `/graphql`, `graphql = "mutation"` | write | prompt |
-| `github-gists` | `api.github.com`, `POST`/`PATCH` `/gists/**`, `POST /gists` | write | prompt |
+| `github-gists` | `api.github.com`, `POST`/`PATCH` `/gists/**`, `POST /gists` | write | **deny** |
 | `github-repo-create` | `api.github.com`, `POST` `/user/repos`, `/orgs/*/repos`, `/repos/*/*/forks`, `/repos/*/*/generate` | write | prompt |
 | `github-repo-settings` | `api.github.com`, `PATCH /repos/*/*` (visibility, name, archive), `POST /repos/*/*/transfer` | destructive | prompt |
 | `github-access` | `api.github.com`, `PUT /repos/*/*/collaborators/*`, `POST /repos/*/*/keys`, `POST /user/keys`, `POST /user/gpg_keys`, `POST /user/ssh_signing_keys`, `PUT /orgs/*/memberships/*`, `POST /repos/*/*/hooks`, `POST /orgs/*/hooks` | destructive | prompt |
 | `github-actions-secrets` | `api.github.com`, `PUT` `/repos/*/*/actions/secrets/*`, `/orgs/*/actions/secrets/*`, `/repos/*/*/environments/*/secrets/*` | destructive | prompt |
 | `package-publish` | `PUT registry.npmjs.org/**`; `POST upload.pypi.org/legacy/**`; `PUT crates.io/api/v1/crates/new`; `POST`/`PUT plugins.gradle.org/api/v1/publish/**` (the Gradle Plugin Portal's publish API; Maven Central takes uploads on other hosts, which aren't allowed) | write | prompt |
 | `git-push-delete` | git hosts, `git_push = "delete"` | destructive | prompt |
-| `git-push-protected` | git hosts, `git_push = "protected_ref"` | destructive | prompt |
-| `git-push-force` | git hosts, `git_push = "non_fast_forward"` | destructive | prompt |
+| `git-push-force` | git hosts, `git_push = "non_fast_forward"` (a rewrite of this session's own push doesn't count, § Rewriting the session's own push) | destructive | prompt |
 | `git-push-protected-rewrite` | git hosts, `git_push = "protected_rewrite"` | destructive | **deny** |
 | `chat-webhooks` | `POST` to `hooks.slack.com`, `discord.com` path `/api/webhooks/**`, `api.telegram.org` | write | prompt |
 
+- **Gists are refused, not asked.** A gist, secret ones included, is a paste anyone with its URL can read: an exfiltration channel on an allowed host, with no routine part in coding work. A prompt for it is either fatigue or, unattended, a 60-second wait that ends in a denial anyway. So the rule denies (`gate_denied:github-gists`). A developer who wants gists in sessions sets the rule's action to `prompt` or `allow` in a `[[gate]]` entry of their user config.
+- **A plain push to a protected branch has no built-in rule.** A fast-forward push to `main` on one of the project's remotes is how agent work lands; a prompt for it taught developers to approve it unread. Rewriting or deleting a protected branch stays refused (`git-push-protected-rewrite`), and a push to a repository that isn't the project's asks (`git-push-foreign-repo`). The `protected_ref` class stays, so a `[[gate]]` entry with `git_push = "protected_ref"` and action `prompt` brings the prompt back.
 - **Git hosts** are `github.com`, `gitlab.com` and `bitbucket.org`, plus any exact host listed in `[gating] git_hosts` (user and managed layers).
 - **Protected refs** default to `refs/heads/main`, `refs/heads/master` and `refs/heads/release/**`, plus any patterns from `[gating] protected_refs`. This list is a union across layers, so the project layer may add protected refs, which only tightens.
 
@@ -141,7 +143,7 @@ A git smart-HTTP push is `POST <repo>/git-receive-pack`. GATE decodes the body (
 Each command is classified:
 - **`delete`:** new-oid is all zeros.
 - **`protected_ref`:** the ref matches a protected pattern.
-- **`non_fast_forward`:** old-oid is non-zero and isn't an ancestor of new-oid. Decided by the ancestry walk below.
+- **`non_fast_forward`:** old-oid is non-zero and isn't an ancestor of new-oid. Decided by the ancestry walk below, except for a rewrite of this session's own push (below).
 - **`protected_rewrite`:** one command is both `protected_ref` and `delete` or `non_fast_forward`: rewriting or deleting `main` or another protected branch. Its built-in rule denies without asking. An agent has no routine reason to do it, and a prompt for it is the babysitting muzzle exists to remove (and when unattended, a 60-second wait that ends in a denial anyway). The refusal names the rule; a person who means it runs the push outside the session, or sets the rule's action to `prompt` in their user config.
 - **`foreign_repo`:** the push goes to a repository that isn't one of the project's remotes (below). Unlike the others, this is decided per request, not per command.
 
@@ -156,6 +158,15 @@ A prompt-injected agent with a valid token can copy the code, or a secret, into 
 - **No repository, or no remotes:** every push is foreign and prompts. A session started outside a git repo that later runs `git init` and `git remote add` gets one prompt per new repo.
 - **Renamed repositories ask once.** When a remote points at a repository's old name, the host redirects git's first request and git sends the push to the new name, which isn't a recorded remote. Updating the remote URL (`git remote set-url`) before the session ends it.
 - **Fetch and clone are unaffected** (`git-upload-pack`), as is the GitHub API; `github-repo-create`, `github-gists` and the GraphQL mutation rule cover the API side.
+
+#### Rewriting the session's own push
+
+Agents rebase and amend their own feature branches, then force-push. Asking for that stalled an unattended run on its own work (Shortlink run, 2026-12-21: two `--force-with-lease` prompts timed out). A force push goes through without asking when the branch's current tip on the remote is a commit this session pushed there:
+
+- **What muzzle remembers.** For each `git-receive-pack` request it forwards to one of the project's remotes, muzzle records each command's new-oid against the reduced repository (GATE-PUSH-010) and the ref, in memory for the session. A delete removes the entry; a later push replaces it. A request GATE refused, or one whose command section couldn't be parsed, records nothing.
+- **The check.** A command that the walk would classify `non_fast_forward` isn't, when its ref isn't protected, the request isn't `foreign_repo`, and its old-oid equals the recorded new-oid for that repository and ref.
+- **Why old-oid can be trusted here.** The agent writes the request, but the server applies a command only if old-oid is the ref's current value (`receive-pack` compares and swaps; `--force-with-lease` relies on it). A forged old-oid makes the push fail instead of overwriting anyone's commit. If the earlier push failed, or someone pushed on top since, the remote tip isn't the recorded value, and the force push asks.
+- **Still asking:** a branch someone else pushed, or this agent in an earlier session; a repository that isn't the project's. A protected branch stays refused (`protected_rewrite`).
 
 #### Ancestry walk (forgery-resistant)
 
@@ -393,6 +404,9 @@ The outcome of each item is recorded in a `guard.review` event.
 | Force-push detection | Local ancestry walk over hash-verified objects only; anything uncertain is non-fast-forward | Server-side only; trust commit-graph | The only signal available at the proxy. Everything the agent could forge is ignored. |
 | Guard enforcement | Watch + immediate quarantine/revert + final sweep + review | Deny inside `{project}`; review only at end | Landlock can't deny there. Reverting immediately shrinks the window for unsandboxed execution to milliseconds. |
 | Guard file operations | Pinned directory handles, no-follow, storage in the protected state dir | Paths inside `.git` | A planted symlink would otherwise turn the guard's own writes into an arbitrary-file primitive. |
+| Gists | Refused by the built-in rule | Prompt | An exfiltration channel with no routine use in coding; the prompt only added fatigue or an unattended 60 s wait (user decision 2026-12-21). |
+| Plain push to a protected branch | No built-in rule; rewrite and delete stay refused | Prompt (`git-push-protected`) | Landing work on `main` is routine; the dangerous cases are rewrites (refused) and other repositories (ask). User decision 2026-12-21. |
+| Force push to a non-protected branch | Allowed when old-oid is this session's last push of that ref | Allow all; always ask | Covers an agent rewriting its own work; the server's compare-and-swap on old-oid keeps a teammate's commits from being overwritten unasked. User decision 2026-12-21. |
 | Config revert granularity | Dangerous keys only, honoring git's lock | Whole file | Keeps `git remote add` and `push -u` working, and doesn't corrupt a concurrent git write. |
 
 ## Open Questions & Future Decisions
