@@ -136,7 +136,8 @@ fn serve_idle(
         for c in l.incoming() {
             let Ok(c) = c else { return };
             s2.accepts.fetch_add(1, Ordering::SeqCst);
-            c.set_read_timeout(idle).unwrap();
+            // The idle clock starts once the connection is ready, not during the handshake.
+            let handle = c.try_clone().unwrap();
             let s3 = s2.clone();
             let tls = tls.clone();
             std::thread::spawn(move || {
@@ -157,6 +158,7 @@ fn serve_idle(
                     }
                     None => Box::new(c),
                 };
+                handle.set_read_timeout(idle).unwrap();
                 let mut r = BufReader::new(Rw(&mut *io as *mut dyn ReadWrite));
                 while let Some((head, _)) = read_req(&mut r) {
                     s3.heads.lock().unwrap().push(head);
@@ -1808,14 +1810,14 @@ fn intercepted_get(e: &Env) -> (u16, String, Vec<u8>) {
 #[test]
 fn dst_008_held_request_reconnects_once_when_upstream_closed() {
     let e = start(Opts::default());
-    // The server drops a connection idle for 100 ms; the decision takes 500 ms.
+    // The server drops a connection idle for 300 ms; the decision takes 1.5 s.
     let (a, seen) = serve_idle(
         Some(e.up_ca.server(&["api.example.com"], &[b"http/1.1"])),
         OK,
-        Some(Duration::from_millis(100)),
+        Some(Duration::from_millis(300)),
     );
     e.route("203.0.113.1", 443, a);
-    *e.hooks.req_delay.lock().unwrap() = Duration::from_millis(500);
+    *e.hooks.req_delay.lock().unwrap() = Duration::from_millis(1500);
     let (st, _, body) = intercepted_get(&e);
     assert_eq!((st, body.as_slice()), (200, b"ok".as_slice()));
     // One request, on a second connection.
@@ -1834,14 +1836,14 @@ fn dst_008_failed_reconnect_is_upstream_closed() {
     let (a, seen) = serve_idle(
         Some(e.up_ca.server(&["api.example.com"], &[b"http/1.1"])),
         OK,
-        Some(Duration::from_millis(100)),
+        Some(Duration::from_millis(300)),
     );
     e.route("203.0.113.1", 443, a);
-    *e.hooks.req_delay.lock().unwrap() = Duration::from_millis(500);
+    *e.hooks.req_delay.lock().unwrap() = Duration::from_millis(1500);
     // The address stops answering while the request is held.
     let d = e.dial.clone();
     std::thread::spawn(move || {
-        std::thread::sleep(Duration::from_millis(250));
+        std::thread::sleep(Duration::from_millis(800));
         d.map.lock().unwrap().clear();
     });
     let (st, head, _) = intercepted_get(&e);
