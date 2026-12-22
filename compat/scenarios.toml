@@ -323,7 +323,7 @@ denied_with = ["java.net.UnknownHostException", "Operation not permitted", "Perm
 name = "java: ./mvnw package with Maven 3.9.11, registries preset"
 modes = ["live"]
 requires = ["java", "mvn", "curl"]
-# REL-COMPAT-010. Maven 3.9.11 sends proxy credentials as Authorization on parallel CONNECTs
+# REL-COMPAT-011. Maven 3.9.11 sends proxy credentials as Authorization on parallel CONNECTs
 # (EGR-AUTH-006); the java preset grants ~/.m2/repository but not ~/.m2/wrapper (CLI-BASE-012).
 probe = 'case "$JAVA_HOME" in "$HOME"/*) exit 1;; esac; java -version >/dev/null 2>&1'
 policy = '''
@@ -337,7 +337,7 @@ command = "sh {repo}/compat/maven-wrapper.sh 3.9.11"
 name = "java: ./mvnw package with Maven 3.9.11, java preset"
 modes = ["live"]
 requires = ["java", "mvn", "curl"]
-# REL-COMPAT-010. Maven 3.9.11 sends proxy credentials as Authorization on parallel CONNECTs
+# REL-COMPAT-011. Maven 3.9.11 sends proxy credentials as Authorization on parallel CONNECTs
 # (EGR-AUTH-006); the java preset grants ~/.m2/repository but not ~/.m2/wrapper (CLI-BASE-012).
 probe = 'case "$JAVA_HOME" in "$HOME"/*) exit 1;; esac; java -version >/dev/null 2>&1'
 policy = '''
@@ -351,7 +351,7 @@ command = "sh {repo}/compat/maven-wrapper.sh 3.9.11"
 name = "java: ./mvnw package with the newest Maven 3, registries preset"
 modes = ["live"]
 requires = ["java", "mvn", "curl"]
-# REL-COMPAT-010. Maven 3.9.11 sends proxy credentials as Authorization on parallel CONNECTs
+# REL-COMPAT-011. Maven 3.9.11 sends proxy credentials as Authorization on parallel CONNECTs
 # (EGR-AUTH-006); the java preset grants ~/.m2/repository but not ~/.m2/wrapper (CLI-BASE-012).
 probe = 'case "$JAVA_HOME" in "$HOME"/*) exit 1;; esac; java -version >/dev/null 2>&1'
 policy = '''
@@ -365,7 +365,7 @@ command = "sh {repo}/compat/maven-wrapper.sh newest"
 name = "java: ./mvnw package with the newest Maven 3, java preset"
 modes = ["live"]
 requires = ["java", "mvn", "curl"]
-# REL-COMPAT-010. Maven 3.9.11 sends proxy credentials as Authorization on parallel CONNECTs
+# REL-COMPAT-011. Maven 3.9.11 sends proxy credentials as Authorization on parallel CONNECTs
 # (EGR-AUTH-006); the java preset grants ~/.m2/repository but not ~/.m2/wrapper (CLI-BASE-012).
 probe = 'case "$JAVA_HOME" in "$HOME"/*) exit 1;; esac; java -version >/dev/null 2>&1'
 policy = '''
@@ -374,6 +374,20 @@ extends = ["java"]
 read = ["{repo}/compat"]
 '''
 command = "sh {repo}/compat/maven-wrapper.sh newest"
+
+[[scenario]]
+name = "java: plain HttpURLConnection and HttpClient without proxy credentials, registries preset"
+modes = ["live"]
+requires = ["java"]
+# REL-COMPAT-012. A plain JVM never sends the proxy token; the proxy serves it because the
+# connection comes from the session's sandbox (EGR-AUTH-007, MAC-NET-008).
+probe = 'case "$JAVA_HOME" in "$HOME"/*) exit 1;; esac; java -version >/dev/null 2>&1'
+policy = '''
+extends = ["registries"]
+[filesystem]
+read = ["{repo}/compat"]
+'''
+command = "java {repo}/compat/PlainJava.java"
 
 # Gated empirical checks (REL-COMPAT-003).
 

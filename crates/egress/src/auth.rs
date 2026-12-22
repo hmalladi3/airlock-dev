@@ -121,6 +121,13 @@ impl FailureLimiter {
         self.count += 1;
         self.count <= FAILURE_LIMIT
     }
+    /// Whether the limit is reached at `now`: the next failure would get no response.
+    // @spec EGR-AUTH-008
+    pub fn limited(&self, now: Instant) -> bool {
+        self.window
+            .is_some_and(|w| now.saturating_duration_since(w) < Duration::from_secs(1))
+            && self.count >= FAILURE_LIMIT
+    }
 }
 
 /// Linux: the connect supervisor's published peer ports (LNX-NET-001).

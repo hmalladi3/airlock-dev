@@ -1,5 +1,5 @@
 #!/bin/sh
-# REL-COMPAT-010: build a Java project through the Maven wrapper pinned to Maven $1 ("newest":
+# REL-COMPAT-011: build a Java project through the Maven wrapper pinned to Maven $1 ("newest":
 # the newest Maven 3 release on Maven Central), with a fresh local repository so every
 # dependency downloads, in parallel, through the session's proxy.
 set -eu

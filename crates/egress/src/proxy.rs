@@ -57,6 +57,13 @@ pub trait Loopback: Send + Sync {
     fn listed(&self, port: u16) -> bool;
     /// A session process is listening on the port right now (LNX-NET-009, MAC-NET-006).
     fn session_listened(&self, port: u16) -> bool;
+    /// The client end of a proxy connection from `peer` to the proxy at `proxy` is held by a
+    /// process inside the session's sandbox right now (MAC-NET-008). Asked for a request with
+    /// no credentials (EGR-AUTH-007); Linux answers from published peer ports instead.
+    fn peer_in_session(&self, peer: SocketAddr, proxy: SocketAddr) -> bool {
+        let _ = (peer, proxy);
+        false
+    }
 }
 
 /// Rewrites intercepted response bytes (CRED's scrubber). Called with an empty slice at the end
@@ -297,6 +304,11 @@ impl Shared {
         if let Some(reason) = reason {
             ev.data
                 .insert("reason".into(), Value::String(reason.into()));
+        }
+        // The proxy-level request of a connection served by peer attribution (EGR-AUTH-007).
+        if CLIENT_PEER.get() && (r.method == "CONNECT" || r.mode == "forward") {
+            ev.data
+                .insert("client".into(), Value::String("peer".into()));
         }
         self.hooks.audit(ev);
     }
@@ -1312,6 +1324,12 @@ fn accept_loop(sh: Arc<Shared>, l: TcpListener, wake: OwnedFd) {
     }
 }
 
+thread_local! {
+    /// The request this connection thread is serving was let in by peer attribution, not the
+    /// token (EGR-AUTH-007). Each proxy connection is served on its own thread.
+    static CLIENT_PEER: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
 const NO_HOST: Rec<'static> = Rec {
     method: "",
     scheme: "",
@@ -1333,9 +1351,67 @@ fn handle(sh: &Arc<Shared>, id: u64, mut c: TcpStream, peer: SocketAddr) {
     }
     let mut buf = Vec::new();
     let mut up: Option<UpConn> = None;
-    serve_client(sh, id, &mut c, &mut buf, &mut up);
+    serve_client(sh, id, &mut c, &mut buf, &mut up, peer);
     drop(up);
+    CLIENT_PEER.set(false);
     close_gracefully(&c);
+}
+
+/// Whether the client end of the connection from `peer` is a process inside the session's
+/// sandbox (EGR-AUTH-007). On Linux every connection served got past EGR-AUTH-005's
+/// published-peer-port check, which only the session's sandboxed processes pass.
+fn peer_in_session(sh: &Shared, peer: SocketAddr, proxy: Option<SocketAddr>) -> bool {
+    if sh.peer_ports.is_some() {
+        return true;
+    }
+    match (&sh.loopback, proxy) {
+        (Some(l), Some(proxy)) => l.peer_in_session(peer, proxy),
+        _ => false,
+    }
+}
+
+/// The record of a challenged request: its destination when the target parses (EGR-AUTH-002).
+fn challenge_record(sh: &Shared, head: &Head) {
+    let rec0 = Rec {
+        method: &head.method,
+        ..NO_HOST
+    };
+    match http1::parse_target(&head.method, &head.target) {
+        Ok(http1::Target::Connect { host, port }) => match normalize(&host) {
+            Ok(h) => sh.record(
+                &Rec {
+                    scheme: "https",
+                    host: &h.as_str(),
+                    port,
+                    ..rec0
+                },
+                "challenge",
+                Some("proxy_auth_required"),
+            ),
+            Err(_) => sh.record(&rec0, "challenge", Some("proxy_auth_required")),
+        },
+        Ok(http1::Target::Absolute {
+            https,
+            host,
+            port,
+            path,
+            ..
+        }) => match normalize(&host) {
+            Ok(h) => sh.record(
+                &Rec {
+                    scheme: if https { "https" } else { "http" },
+                    host: &h.as_str(),
+                    port,
+                    target: &path,
+                    ..rec0
+                },
+                "challenge",
+                Some("proxy_auth_required"),
+            ),
+            Err(_) => sh.record(&rec0, "challenge", Some("proxy_auth_required")),
+        },
+        Err(_) => sh.record(&rec0, "challenge", Some("proxy_auth_required")),
+    }
 }
 
 fn serve_client(
@@ -1344,9 +1420,14 @@ fn serve_client(
     c: &mut TcpStream,
     buf: &mut Vec<u8>,
     up: &mut Option<UpConn>,
+    peer: SocketAddr,
 ) {
+    let proxy = c.local_addr().ok();
     let mut c = c;
+    // The peer attribution answer, asked at most once per connection (EGR-AUTH-007).
+    let mut attributed: Option<bool> = None;
     loop {
+        CLIENT_PEER.set(false);
         let (head, framing, used) = match read_head(&mut c, buf, http1::parse_request) {
             Ok(Some(h)) => h,
             Ok(None) => return,
@@ -1369,11 +1450,32 @@ fn serve_client(
             header(&head.headers, "proxy-authorization"),
             header(&head.headers, "authorization"),
         );
-        match sh.token.check(creds) {
+        let mut auth = sh.token.check(creds);
+        // No credentials: served if the peer is the session's, asked at most once per
+        // connection; a no counts as a failure, and past the limit there is no lookup and no
+        // response (EGR-AUTH-007, EGR-AUTH-008).
+        // @spec EGR-AUTH-007, EGR-AUTH-008
+        if auth == AuthResult::Missing {
+            if attributed.is_none() {
+                if lock(&sh.limiter).limited(Instant::now()) {
+                    return;
+                }
+                let yes = peer_in_session(sh, peer, proxy);
+                if !yes {
+                    lock(&sh.limiter).fail(Instant::now());
+                }
+                attributed = Some(yes);
+            }
+            if attributed == Some(true) {
+                CLIENT_PEER.set(true);
+                auth = AuthResult::Ok;
+            }
+        }
+        match auth {
             AuthResult::Ok => {}
             AuthResult::Missing => {
                 // Recorded, so a client that gives up here leaves a trace (EGR-AUTH-002).
-                sh.record(&rec0, "challenge", Some("proxy_auth_required"));
+                challenge_record(sh, &head);
                 let _ = c.write_all(&http1::response(
                     407,
                     &[("Proxy-Authenticate", "Basic realm=\"muzzle\"")],

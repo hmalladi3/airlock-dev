@@ -46,10 +46,20 @@ The listener stops accepting at shutdown (PROC-STOP-002).
 
 - A 256-bit random value, generated at startup and registered with the audit scrubber (AUD-SCRUB-003) before any record could contain it. It changes every session. A process from an earlier or crashed session can reach a reused slot port but can't use the proxy (D1).
 - The agent receives it as the userinfo of every proxy URL: `http://muzzle:<token>@127.0.0.1:<port>` (*Agent Environment Contributions*). Clients send it as `Proxy-Authorization: Basic base64("muzzle:<token>")`.
-- **Challenge first.** A `CONNECT` or forward request without `Proxy-Authorization` gets `407 Proxy Authentication Required` with `Proxy-Authenticate: Basic realm="muzzle"`, and the connection is **kept open** so the client can retry on it. git's default `http.proxyAuthMethod=anyauth` sends no credentials until it sees this challenge. Each challenge is recorded as `net.request` with decision `challenge` and reason `proxy_auth_required`: one record per challenged connection (git and Maven are challenged once per connection, then retry on it). It isn't a denial, isn't counted as one, and isn't merged by AUD's flood control, which merges only denials. Without this record a client that gives up after the challenge left no trace in the audit log (Maven, below).
+- **Clients that send no credentials.** Some clients never send the token. A plain JVM ignores the userinfo in its proxy settings; its `HttpURLConnection` answers a `407` only through a JVM-wide `Authenticator` installed by code, and its `HttpClient` (Java 11+) not even through that, only through one set on each client. Measured 2026-12-22 with OpenJDK 21.0.11 on macOS 15.6: both got `407` from an allowed host, and an `Authenticator` loaded as a Java agent fixed only `HttpURLConnection`. So a `CONNECT` or forward request with no credentials (none in `Proxy-Authorization`, none that the Maven rule below accepts) is served when the connection's peer is a process inside this session's sandbox (*Peer attribution*). The answer is decided once per connection and holds for every later request on it. The request records carry `"client":"peer"`. Credentials that are present but wrong are a failure as below, never retried this way.
+- **Challenge first.** A `CONNECT` or forward request with no credentials whose peer isn't attributed to the session gets `407 Proxy Authentication Required` with `Proxy-Authenticate: Basic realm="muzzle"`, and the connection is **kept open** so the client can retry on it. git's default `http.proxyAuthMethod=anyauth` sends no credentials until it sees this challenge. Each challenge is recorded as `net.request` with decision `challenge`, reason `proxy_auth_required`, and the request's destination (`dest`, `host`, `port`, `path` and `query_keys`, as other records have them) when its target parses: one record per challenged connection (git and Maven are challenged once per connection, then retry on it). It isn't a denial, isn't counted as one, and isn't merged by AUD's flood control, which merges only denials. Without this record a client that gives up after the challenge left no trace in the audit log (Maven, below).
 - **Credentials in the wrong header (Maven 3.9.11).** On parallel downloads Maven 3.9.11's HTTP client sends the proxy credentials on `CONNECT` as `Authorization`, not `Proxy-Authorization`, then gives up on the `407`; the build fails on the jars those connections fetch. Seen 2026-12-22 with Maven 3.9.11 (wrapper 3.3.2) and OpenJDK 21.0.11 on macOS 15.6: every failing `CONNECT` carried `Authorization: Basic` for user `muzzle`. Maven 3.9.16 and single-threaded 3.9.11 send `Proxy-Authorization` and work. So on a `CONNECT` with no `Proxy-Authorization`, Basic credentials for user `muzzle` in `Authorization` are taken as the proxy credentials, with everything that implies: a wrong token is a failure, answered, recorded and counted toward the 20-per-second limit like any other, so the second header is no way around it. Any other `Authorization` value is answered as if no credentials had come (the challenge above); it can't match the token anyway. Only `CONNECT`: its headers never reach the origin. On a forward request, `Authorization` belongs to the origin and is never read as proxy credentials. Checked against the real thing 2026-12-22 (macOS 15.6, OpenJDK 21.0.11): `./mvnw package` with Maven 3.9.11 under the `registries` preset downloaded 208 files from Maven Central with no `407`, where it had failed on 8 jars before.
 - A wrong token, a non-Basic scheme or a malformed header gets `407`, and the connection is closed. After 20 failures within one second across the listener, further failing connections are closed without a response for the rest of that second. Every failure is recorded as `net.request` with reason `client_unauthenticated` (coalesced per AUD flood control). The comparison is constant-time.
 - `Proxy-Authorization` is **never forwarded** upstream (*Header hygiene*).
+
+### Peer attribution
+
+Whether a connection's peer is a process inside this session's sandbox, asked only for a request that brings no credentials:
+
+- **Linux:** yes for every connection that passed the published-peer-port check below, because only the session's sandboxed processes can get a port published.
+- **macOS:** the platform layer finds a process holding the client end of the connection (a TCP socket whose local port is the peer port and whose foreign port is the proxy's), asks `sandbox_check` whether that process is in this slot's sandbox, and requires that it started after this session began (MAC). Membership is the kernel's answer, as for session-listened ports.
+- **No answer is no:** a process that exited, a socket nobody holds any more, a lookup error. The request gets the challenge, and the client can still send the token.
+- **Bounded cost:** a lookup that answers no counts as one authentication failure toward the 20-per-second limit (a later request on that connection reuses the answer and isn't counted again), and once the limit is reached, credential-less connections are closed without a lookup. A process outside the sandbox can't make the proxy scan processes faster than that.
 
 ### Published peer port (Linux only)
 
@@ -57,7 +67,7 @@ The connection's peer port must be one the connect supervisor published for an a
 
 The supervisor publishes the port before completing the agent's `connect()`, but the accept path and the publishing thread are different threads. An accepted connection whose peer port isn't yet published waits for up to **100 ms**. If it is still unpublished, the connection is closed and recorded with reason `client_unauthenticated`.
 
-macOS has no equivalent: Seatbelt offers no peer attribution. There the token alone authenticates clients, which is documented in the platform differences.
+macOS has no equivalent: Seatbelt offers no peer attribution at connect time. There a client is authenticated by the token, or by the after-the-fact lookup in *Peer attribution*.
 
 ## HTTP Parsing and Re-serialization
 
@@ -117,7 +127,7 @@ The proxy speaks HTTP/1.1 to clients on the plaintext listener.
 ### Decision pipeline
 
 ```
-authenticate client (token; Linux: published peer port)
+authenticate client (token, or no credentials and the peer attributed to the session; Linux: published peer port)
   ─▶ strict parse ─▶ parse target (host, port) ─▶ normalize host (POL-NET-003 rules)
   ─▶ degraded? ─yes─▶ 503 audit_degraded (AUD-FAIL-003)
   ─▶ target in a form POL bans in every layer? ─yes─▶ 403, no prompt
@@ -399,7 +409,7 @@ For every **exact** hostname in `network.allow` (wildcards excluded), EGR append
 
 | Decision | Chosen | Alternatives Considered | Rationale |
 |----------|--------|------------------------|-----------|
-| Client auth | Per-session token in the proxy URL with a `407` challenge, plus published peer port on Linux | Token only; peer port only; unix-socket proxy | Most clients send proxy-URL userinfo, some only after a challenge. Peer-port checks add defense in depth where available. Most clients can't use a unix-socket proxy. |
+| Client auth | Per-session token in the proxy URL with a `407` challenge; a client sending no credentials is served when its peer is attributed to the session; plus published peer port on Linux | Token only; peer port only; unix-socket proxy; a Java agent that answers the `407` | Most clients send proxy-URL userinfo, some only after a challenge, and some (plain JVMs) never. Attribution serves exactly the session's processes, which is what the token stands for. A Java agent would fix only `HttpURLConnection`, not `HttpClient` (measured). Peer-port checks add defense in depth where available. Most clients can't use a unix-socket proxy. |
 | HTTP/2 on intercepted sessions | `h2` end to end, stream to stream, on a per-connection current-thread tokio runtime | HTTP/1.1 only (h2-only clients such as gRPC fail); h2 to the client and HTTP/1.1 upstream (breaks trailers and gRPC); a hand-written HTTP/2 stack | Keeps client and upstream on the same protocol (EGR-TLS-003). The `h2` crate is the fuzzed implementation hyper uses; confining tokio to negotiated h2 connections leaves start-up and the HTTP/1.1 path untouched. |
 | HTTP handling | Strict parse, re-serialize, one request at a time, no cross-client upstream reuse | Forward raw bytes after inspection | Raw forwarding lets framing disagreements smuggle requests past GATE with substituted credentials attached. |
 | macOS listener | Adopt the slot's pre-bound socket | Bind in EGR | No race to rebind the stable slot port. |

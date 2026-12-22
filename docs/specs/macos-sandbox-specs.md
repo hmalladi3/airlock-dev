@@ -63,11 +63,12 @@ Terms used throughout:
 
 - [x] **MAC-NET-001**: The profile shall allow `network-outbound` to `(remote tcp "localhost:*")`, then deny it `(with no-log)` to `(remote tcp "localhost:<p>")` for each closed loopback port (MAC-NET-007), then allow it to `(remote tcp "localhost:<proxy port>")` and to `(remote tcp "localhost:<p>")` for each `network.loopback_ports` entry, and shall allow it to no other IP destination.
 - [x] **MAC-NET-007**: Before the agent starts, the system shall take the closed loopback ports as every port in POL's sensitive-service list plus the local port of every TCP socket on the machine with no foreign port, read from `net.inet.tcp.pcblist_n`; when that read fails, the profile shall instead allow `network-outbound` only to the proxy port and the `network.loopback_ports` entries.
+- [x] **MAC-NET-008**: The system shall report a proxy connection's peer as inside the session only while a process inside the session's sandbox (`sandbox_check` against the slot marker, as in MAC-NET-006) and started after the session began holds a TCP socket whose local port is the connection's peer port and whose foreign port is the proxy's port, read at the time of the check, searching tracked processes first and then all processes. A lookup that finds no such process, or fails, shall report not inside.
 - [x] **MAC-NET-002**: The profile shall allow outbound connections to unix sockets only at paths listed in `network.unix_sockets` or under `write` grants.
 - [x] **MAC-NET-003**: The profile shall allow `network-bind` and `network-inbound` only for `(local tcp "localhost:*")` and for unix sockets under `write` grants.
 - [x] **MAC-NET-004**: The profile shall not allow `mach-lookup` of `com.apple.dnssd.service` or `com.apple.SystemConfiguration.DNSConfiguration`, and shall deny access to `/private/var/run/mDNSResponder`.
 - [x] **MAC-NET-005**: The profile shall never use the `remote ip` filter.
-- [x] **MAC-NET-006**: The system shall report a loopback port as session-listened only while a process inside the session's sandbox (`sandbox_check` against the slot marker, as in PROC-STOP-006) holds a listening TCP socket on that port, read at the time of the check rather than from the sampled ledger (PROC-TRACK-006).
+- [x] **MAC-NET-006**: The system shall report a loopback port as session-listened only while a process inside the session's sandbox (`sandbox_check` against the slot marker, as in PROC-STOP-006) that started after the session began holds a listening TCP socket on that port, read at the time of the check rather than from the sampled ledger (PROC-TRACK-006).
 
 ## Profile: Escape Channels (regression)
 

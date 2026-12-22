@@ -27,7 +27,8 @@ mod mac {
     use sandbox_macos::sandbox::MacSandbox;
     use sandbox_macos::slots::{self, Claim};
     use sandbox_macos::track::{
-        MacTracker, session_listens, slot_marked, start_time_us, verify_for_signal,
+        MacTracker, session_connected, session_listens, slot_marked, start_time_us,
+        verify_for_signal,
     };
     use sha2::{Digest, Sha256};
 
@@ -1194,21 +1195,95 @@ mod mac {
             std::thread::sleep(Duration::from_millis(20));
         };
         let marker = s.claim.marker();
+        let started = start_time_us(agent).unwrap();
         // No tracker and no hint: read fresh, found through the all-processes pass.
-        let own = session_listens(port, &[], marker);
-        let hinted = session_listens(port, &[agent], marker);
+        let own = session_listens(port, &[], marker, started);
+        let hinted = session_listens(port, &[agent], marker, started);
+        // A process that started before the session began is an earlier session's survivor,
+        // marked by the same slot marker: not this session's (MAC-NET-006).
+        let survivor = session_listens(port, &[agent], marker, started + 1);
+        let survivor_all = session_listens(port, &[], marker, started + 1);
         // A host (unsandboxed) listener is never the session's.
         let host = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let hostp = host.local_addr().unwrap().port();
-        let foreign = session_listens(hostp, &[agent], marker);
+        let foreign = session_listens(hostp, &[agent], marker, 0);
         unsafe { libc::kill(agent, libc::SIGKILL) };
         wait(agent);
         assert!(own, "the agent's own listener on {port}");
         assert!(hinted);
+        assert!(!survivor, "started before the session: hinted");
+        assert!(
+            !survivor_all,
+            "started before the session: all-processes pass"
+        );
         assert!(!foreign, "host listener on {hostp}");
         assert!(
-            !session_listens(port, &[], marker),
+            !session_listens(port, &[], marker, 0),
             "gone once the agent exits"
+        );
+    }
+
+    // The client end of a proxy connection: found by its ports, fresh, only in a sandboxed
+    // process of this session.
+    // @spec MAC-NET-008
+    pub fn net_008_proxy_peer_in_session() {
+        let s = session();
+        // A stand-in for the proxy's listener.
+        let (proxy, pport) = listener();
+        let mut spec = s.spec();
+        spec.loopback_ports.push(pport);
+        let (agent, out) = s.start(
+            &spec,
+            &format!("socket 2 1 0; connect 127.0.0.1:{pport}; name; sleep 2500"),
+        );
+        let (_server_end, peer) = proxy.accept().unwrap();
+        let t0 = Instant::now();
+        let named: u16 = loop {
+            let r = read_results(&out);
+            if r.len() > 2 {
+                assert_eq!(r[1], "ok", "{r:?}");
+                break r[2].rsplit(':').next().unwrap().parse().unwrap();
+            }
+            assert!(t0.elapsed() < Duration::from_secs(5), "{r:?}");
+            std::thread::sleep(Duration::from_millis(20));
+        };
+        assert_eq!(
+            named,
+            peer.port(),
+            "the accepted peer is the agent's socket"
+        );
+        let marker = s.claim.marker();
+        let started = start_time_us(agent).unwrap();
+        let own = session_connected(peer.port(), pport, &[], marker, started);
+        let hinted = session_connected(peer.port(), pport, &[agent], marker, started);
+        // The right local port but another foreign port: not this connection.
+        let (_other, oport) = listener();
+        let wrong_proxy = session_connected(peer.port(), oport, &[agent], marker, 0);
+        // The server end, held by this (unsandboxed) process, has the ports swapped.
+        let swapped = session_connected(pport, peer.port(), &[], marker, 0);
+        // An earlier session's survivor in the same slot.
+        let survivor = session_connected(peer.port(), pport, &[agent], marker, started + 1);
+        let survivor_all = session_connected(peer.port(), pport, &[], marker, started + 1);
+        // A host process connecting to the same listener is never the session's.
+        let host = std::net::TcpStream::connect(("127.0.0.1", pport)).unwrap();
+        let hport = host.local_addr().unwrap().port();
+        let _ = proxy.accept().unwrap();
+        let foreign = session_connected(hport, pport, &[agent], marker, 0);
+        unsafe { libc::kill(agent, libc::SIGKILL) };
+        wait(agent);
+        assert!(own, "the agent's connection from {peer}");
+        assert!(hinted);
+        assert!(!wrong_proxy, "foreign port must be the proxy's");
+        assert!(!swapped, "the server end isn't the client's");
+        assert!(!survivor, "started before the session: hinted");
+        assert!(
+            !survivor_all,
+            "started before the session: all-processes pass"
+        );
+        assert!(!foreign, "host client on {hport}");
+        assert!(
+            !session_connected(peer.port(), pport, &[], marker, 0),
+            "gone once the agent exits: no holder, no"
         );
     }
 
@@ -1400,6 +1475,7 @@ mod mac {
             t!(track_005_fork_bursts_coalesced),
             t!(track_006_listener_ledger),
             t!(net_006_session_listened_fresh_and_sandboxed_only),
+            t!(net_008_proxy_peer_in_session),
             t!(stop_006_verify_start_time_or_marker),
             t!(stop_007_sweep_kills_marked_escapes_only),
             t!(perf_001_warm_cache_under_500_us).with_ignored_flag(true),

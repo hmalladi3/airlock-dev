@@ -2708,3 +2708,348 @@ fn resp_002_client_gone_is_cut_off() {
     until("the observer is told", || !cfg.ends().is_empty());
     assert_eq!(cfg.ends(), [Ended::CutOff]);
 }
+
+// ---------------------------------------------------------------------------------------------
+// Peer attribution (EGR-AUTH-007, EGR-AUTH-008)
+
+/// A platform that answers the peer question with `yes`, counting the questions.
+struct PeerLoop {
+    yes: bool,
+    asked: Mutex<Vec<(SocketAddr, SocketAddr)>>,
+}
+
+impl PeerLoop {
+    fn new(yes: bool) -> Arc<PeerLoop> {
+        Arc::new(PeerLoop {
+            yes,
+            asked: Mutex::default(),
+        })
+    }
+    fn asked(&self) -> usize {
+        self.asked.lock().unwrap().len()
+    }
+}
+
+impl Loopback for PeerLoop {
+    fn listed(&self, _: u16) -> bool {
+        false
+    }
+    fn session_listened(&self, _: u16) -> bool {
+        false
+    }
+    fn peer_in_session(&self, peer: SocketAddr, proxy: SocketAddr) -> bool {
+        self.asked.lock().unwrap().push((peer, proxy));
+        self.yes
+    }
+}
+
+fn peer_env(yes: bool) -> (Env, Arc<PeerLoop>) {
+    let l = PeerLoop::new(yes);
+    let e = start(Opts {
+        loopback: Some(l.clone()),
+        ..Opts::default()
+    });
+    (e, l)
+}
+
+fn decision(d: &serde_json::Map<String, serde_json::Value>) -> &str {
+    d.get("decision").and_then(|v| v.as_str()).unwrap_or("")
+}
+
+fn field<'a>(d: &'a serde_json::Map<String, serde_json::Value>, k: &str) -> Option<&'a str> {
+    d.get(k).and_then(|v| v.as_str())
+}
+
+const NOCREDS_CONNECT: &str =
+    "CONNECT tunnel.example.com:443 HTTP/1.1\r\nHost: tunnel.example.com:443\r\n\r\n";
+
+// A client sending no credentials whose connection the platform attributes to the session is
+// served; the platform is asked with the client's address and the proxy's.
+// @spec EGR-AUTH-007
+#[test]
+fn auth_007_attributed_peer_served_without_credentials() {
+    let (e, l) = peer_env(true);
+    let _up = e.https_upstream("203.0.113.2", &["tunnel.example.com"], &[]);
+    let mut c = e.client();
+    let me = c.local_addr().unwrap();
+    write!(c, "{NOCREDS_CONNECT}").unwrap();
+    assert_eq!(read_status(&mut c).0, 200);
+    assert_eq!(
+        *l.asked.lock().unwrap(),
+        [(me, e.proxy.addr())],
+        "asked once, about this connection"
+    );
+    until("the CONNECT is recorded", || {
+        e.hooks
+            .net_requests()
+            .iter()
+            .any(|d| field(d, "method") == Some("CONNECT") && decision(d) == "allow")
+    });
+    let r = e.hooks.net_requests();
+    let rec = r
+        .iter()
+        .find(|d| field(d, "method") == Some("CONNECT") && decision(d) == "allow")
+        .unwrap();
+    assert_eq!(field(rec, "client"), Some("peer"), "{rec:?}");
+    assert!(
+        r.iter().all(|d| decision(d) != "challenge"),
+        "no challenge: {r:?}"
+    );
+}
+
+// The answer holds for the connection: later credential-less requests on it are served
+// without asking again, and each record says so.
+// @spec EGR-AUTH-007
+#[test]
+fn auth_007_answer_held_for_the_connection() {
+    let (e, l) = peer_env(true);
+    let (a, seen) = serve(None, OK);
+    e.route("203.0.113.3", 80, a);
+    let mut c = e.client();
+    for i in 0..3 {
+        write!(
+            c,
+            "GET http://plain.example.com/{i} HTTP/1.1\r\nHost: plain.example.com\r\n\r\n"
+        )
+        .unwrap();
+        let (st, head) = read_status(&mut c);
+        assert_eq!(st, 200, "request {i}: {head}");
+        let mut b = [0u8; 2];
+        c.read_exact(&mut b).unwrap();
+    }
+    assert_eq!(l.asked(), 1, "one lookup per connection");
+    assert!(!seen.heads.lock().unwrap().is_empty());
+    until("three forward requests recorded", || {
+        e.hooks
+            .net_requests()
+            .iter()
+            .filter(|d| field(d, "method") == Some("GET") && decision(d) == "allow")
+            .count()
+            == 3
+    });
+    for d in e
+        .hooks
+        .net_requests()
+        .iter()
+        .filter(|d| field(d, "method") == Some("GET"))
+    {
+        assert_eq!(field(d, "client"), Some("peer"), "{d:?}");
+    }
+}
+
+// Not attributed: the challenge, recorded with the destination; the token on the same
+// connection still works, and that request isn't marked as a peer's.
+// @spec EGR-AUTH-007, EGR-AUTH-002
+#[test]
+fn auth_007_not_attributed_is_challenged_and_token_still_works() {
+    let (e, l) = peer_env(false);
+    let _up = e.https_upstream("203.0.113.2", &["tunnel.example.com"], &[]);
+    let mut c = e.client();
+    write!(c, "{NOCREDS_CONNECT}").unwrap();
+    let (st, head) = read_status(&mut c);
+    assert_eq!(st, 407);
+    assert!(
+        head.contains("Proxy-Authenticate: Basic realm=\"muzzle\""),
+        "{head}"
+    );
+    write!(c, "CONNECT tunnel.example.com:443 HTTP/1.1\r\nHost: tunnel.example.com:443\r\nProxy-Authorization: {}\r\n\r\n", auth(TOKEN)).unwrap();
+    assert_eq!(read_status(&mut c).0, 200, "retry with the token");
+    assert_eq!(l.asked(), 1, "the token request isn't looked up");
+    until("both recorded", || {
+        e.hooks
+            .net_requests()
+            .iter()
+            .any(|d| field(d, "method") == Some("CONNECT") && decision(d) == "allow")
+    });
+    let r = e.hooks.net_requests();
+    let ok = r
+        .iter()
+        .find(|d| field(d, "method") == Some("CONNECT") && decision(d) == "allow")
+        .unwrap();
+    assert_eq!(
+        field(ok, "client"),
+        None,
+        "authenticated by the token: {ok:?}"
+    );
+}
+
+// Credentials present, valid or not, are never looked up; wrong ones still fail even when
+// the platform would have said yes.
+// @spec EGR-AUTH-007
+#[test]
+fn auth_007_present_credentials_are_never_looked_up() {
+    let (e, l) = peer_env(true);
+    let _up = e.https_upstream("203.0.113.2", &["tunnel.example.com"], &[]);
+    let (st, _) = e.connect("tunnel.example.com:443");
+    assert_eq!(st, 200);
+    let mut c = e.client();
+    write!(c, "CONNECT tunnel.example.com:443 HTTP/1.1\r\nHost: tunnel.example.com:443\r\nProxy-Authorization: {}\r\n\r\n", auth("wrong")).unwrap();
+    assert_eq!(read_status(&mut c).0, 407);
+    assert!(eof(&mut c), "a wrong token closes the connection");
+    let mut c = e.client();
+    write!(c, "CONNECT tunnel.example.com:443 HTTP/1.1\r\nHost: tunnel.example.com:443\r\nAuthorization: {}\r\n\r\n", auth("wrong")).unwrap();
+    assert_eq!(read_status(&mut c).0, 407, "Maven's header, wrong token");
+    assert_eq!(l.asked(), 0);
+    assert!(e.hooks.has_reason("client_unauthenticated"));
+}
+
+// Authorization holding someone else's credentials is no proxy credentials: looked up.
+// @spec EGR-AUTH-007, EGR-AUTH-006
+#[test]
+fn auth_007_other_authorization_is_looked_up() {
+    let (e, l) = peer_env(true);
+    let _up = e.https_upstream("203.0.113.2", &["tunnel.example.com"], &[]);
+    let mut c = e.client();
+    write!(c, "CONNECT tunnel.example.com:443 HTTP/1.1\r\nHost: tunnel.example.com:443\r\nAuthorization: Bearer abc\r\n\r\n").unwrap();
+    assert_eq!(read_status(&mut c).0, 200);
+    assert_eq!(l.asked(), 1);
+}
+
+/// Every port is published: the Linux connect supervisor let these connections through.
+struct AllPublished;
+impl PeerPorts for AllPublished {
+    fn is_published(&self, _: u16) -> bool {
+        true
+    }
+}
+
+// Linux: a connection that passed the published-peer-port check is the session's; the
+// platform lookup isn't asked.
+// @spec EGR-AUTH-007, EGR-AUTH-005
+#[test]
+fn auth_007_linux_published_peer_is_the_sessions() {
+    let l = PeerLoop::new(false);
+    let e = start(Opts {
+        peer_ports: Some(Arc::new(AllPublished)),
+        loopback: Some(l.clone()),
+        ..Opts::default()
+    });
+    let _up = e.https_upstream("203.0.113.2", &["tunnel.example.com"], &[]);
+    let mut c = e.client();
+    write!(c, "{NOCREDS_CONNECT}").unwrap();
+    assert_eq!(read_status(&mut c).0, 200);
+    assert_eq!(l.asked(), 0, "Linux doesn't ask the lookup");
+    until("recorded as a peer's", || {
+        e.hooks
+            .net_requests()
+            .iter()
+            .any(|d| field(d, "method") == Some("CONNECT") && field(d, "client") == Some("peer"))
+    });
+}
+
+// Lookups answering no count toward the failure limit; past it, credential-less connections
+// are closed without a response and without a lookup.
+// @spec EGR-AUTH-008, EGR-AUTH-004
+#[test]
+fn auth_008_failed_lookups_count_toward_the_limit() {
+    let (e, l) = peer_env(false);
+    let t0 = Instant::now();
+    let mut statuses = vec![];
+    for _ in 0..25 {
+        let mut c = e.client();
+        write!(c, "{NOCREDS_CONNECT}").unwrap();
+        statuses.push(read_status(&mut c).0);
+    }
+    assert!(
+        t0.elapsed() < Duration::from_millis(900),
+        "within one second: {:?}",
+        t0.elapsed()
+    );
+    assert_eq!(&statuses[..20], &[407; 20]);
+    assert_eq!(
+        &statuses[20..],
+        &[0; 5],
+        "past 20: closed without a response"
+    );
+    assert_eq!(l.asked(), 20, "no lookup once the limit is reached");
+}
+
+// A connection's no is reused for its later requests and counted once: many challenges on
+// one connection don't trip the limit for the next one.
+// @spec EGR-AUTH-008
+#[test]
+fn auth_008_reused_answer_is_not_counted_again() {
+    let (e, l) = peer_env(false);
+    let mut c = e.client();
+    for i in 0..25 {
+        write!(c, "{NOCREDS_CONNECT}").unwrap();
+        assert_eq!(read_status(&mut c).0, 407, "challenge {i}");
+    }
+    assert_eq!(l.asked(), 1);
+    let mut c2 = e.client();
+    write!(c2, "{NOCREDS_CONNECT}").unwrap();
+    assert_eq!(
+        read_status(&mut c2).0,
+        407,
+        "still answered: the limit isn't reached"
+    );
+    assert_eq!(l.asked(), 2);
+}
+
+// The challenge record names where the request was going.
+// @spec EGR-AUTH-002
+#[test]
+fn auth_002_challenge_record_carries_the_destination() {
+    let e = start(Opts::default());
+    let mut c = e.client();
+    write!(c, "{NOCREDS_CONNECT}").unwrap();
+    assert_eq!(read_status(&mut c).0, 407);
+    write!(
+        c,
+        "GET http://plain.example.com/x?q=1 HTTP/1.1\r\nHost: plain.example.com\r\n\r\n"
+    )
+    .unwrap();
+    assert_eq!(read_status(&mut c).0, 407);
+    // A target that doesn't parse: the challenge, recorded without a destination.
+    write!(c, "CONNECT nohostport HTTP/1.1\r\nHost: x\r\n\r\n").unwrap();
+    assert_eq!(read_status(&mut c).0, 407);
+    until("three challenges", || {
+        e.hooks
+            .net_requests()
+            .iter()
+            .filter(|d| decision(d) == "challenge")
+            .count()
+            == 3
+    });
+    let ch: Vec<_> = e
+        .hooks
+        .net_requests()
+        .into_iter()
+        .filter(|d| decision(d) == "challenge")
+        .collect();
+    assert_eq!(
+        field(&ch[0], "dest"),
+        Some("tunnel.example.com:443"),
+        "{:?}",
+        ch[0]
+    );
+    assert_eq!(
+        field(&ch[0], "host"),
+        Some("tunnel.example.com"),
+        "{:?}",
+        ch[0]
+    );
+    assert_eq!(
+        field(&ch[1], "dest"),
+        Some("plain.example.com:80"),
+        "{:?}",
+        ch[1]
+    );
+    assert_eq!(
+        field(&ch[1], "host"),
+        Some("plain.example.com"),
+        "{:?}",
+        ch[1]
+    );
+    assert_eq!(field(&ch[1], "path"), Some("/x"), "{:?}", ch[1]);
+    assert_eq!(
+        ch[1].get("query_keys"),
+        Some(&serde_json::json!(["q"])),
+        "keys only, never values: {:?}",
+        ch[1]
+    );
+    assert_eq!(field(&ch[2], "dest"), None, "{:?}", ch[2]);
+    for d in &ch {
+        assert_eq!(field(d, "reason"), Some("proxy_auth_required"));
+    }
+}

@@ -907,6 +907,9 @@ struct SessionLoopback {
     /// The tracked processes, refreshed by the supervision loop: scanned first.
     #[cfg(target_os = "macos")]
     tracked: Mutex<Vec<sandbox_core::proc::Pid>>,
+    /// Processes that started before this, µs since the epoch, belong to an earlier session.
+    #[cfg(target_os = "macos")]
+    since_us: u64,
 }
 impl egress::proxy::Loopback for SessionLoopback {
     fn listed(&self, port: u16) -> bool {
@@ -922,8 +925,25 @@ impl egress::proxy::Loopback for SessionLoopback {
                 .lock()
                 .unwrap_or_else(|e| e.into_inner())
                 .clone();
-            sandbox_macos::track::session_listens(port, &hint, &self.marker)
+            sandbox_macos::track::session_listens(port, &hint, &self.marker, self.since_us)
         }
+    }
+    /// The client end of a proxy connection is a session process (MAC-NET-008). Linux never
+    /// asks: its published peer ports already say so (EGR-AUTH-007).
+    #[cfg(target_os = "macos")]
+    fn peer_in_session(&self, peer: std::net::SocketAddr, proxy: std::net::SocketAddr) -> bool {
+        let hint = self
+            .tracked
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone();
+        sandbox_macos::track::session_connected(
+            peer.port(),
+            proxy.port(),
+            &hint,
+            &self.marker,
+            self.since_us,
+        )
     }
 }
 
@@ -1637,6 +1657,9 @@ pub fn run(args: RunArgs, env: SessionEnv) -> i32 {
         marker: claim.marker().to_path_buf(),
         #[cfg(target_os = "macos")]
         tracked: Mutex::new(vec![]),
+        // Start times have µs resolution; the clock read before spawn may round up.
+        #[cfg(target_os = "macos")]
+        since_us: sandbox_macos::track::epoch_us(start_wall).saturating_sub(1_000),
     });
 
     #[cfg(target_os = "linux")]

@@ -369,6 +369,34 @@ fn pre_008_claude_env_in_session() -> Result<(), Failed> {
 
 // A session leaves its slot's temp dir empty (gh's and uv's dirs included), so the next
 // session's start has nothing to remove (macOS; on Linux the dir itself is removed).
+// A session process that sends the proxy no credentials is recognized as the session's: its
+// CONNECT to a host the policy doesn't allow gets the policy's 403, not the 407 challenge,
+// and the record says how it was let in (Linux: published peer port; macOS: the lookup).
+// @spec EGR-AUTH-007, MAC-NET-008
+fn auth_007_session_process_without_credentials() -> Result<(), Failed> {
+    let w = world();
+    let r = session(
+        &w,
+        &[],
+        &["--non-interactive"],
+        "proxy_nocreds example.invalid:443",
+    );
+    check(r.code == 0, r.stderr.clone())?;
+    let l = probe_lines(&w);
+    check(l == ["ok 403"], format!("{l:?}"))?;
+    let recs = &logs(&w)[0];
+    check(
+        recs.iter().any(|e| {
+            ty(e) == "net.request"
+                && e["data"]["method"] == "CONNECT"
+                && e["data"]["host"] == "example.invalid"
+                && e["data"]["client"] == "peer"
+                && e["data"]["decision"] == "deny"
+        }),
+        format!("{recs:#?}"),
+    )
+}
+
 // @spec MAC-SLOT-006
 fn slot_006_tmp_empty_after_session() -> Result<(), Failed> {
     let w = world();
@@ -814,6 +842,10 @@ fn main() {
     }
     let t = |name: &'static str, f: fn() -> Result<(), Failed>| Trial::test(name, f);
     muzzle_testkit::main(vec![
+        t(
+            "auth_007_session_process_without_credentials",
+            auth_007_session_process_without_credentials,
+        ),
         t(
             "nest_001_session_var_and_exit",
             nest_001_session_var_and_exit,

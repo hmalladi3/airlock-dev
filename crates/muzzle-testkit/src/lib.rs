@@ -517,6 +517,32 @@ fn run_op(w: &[&str], sock: &mut libc::c_int) -> String {
                 "ok".into()
             }
             "print" => format!("ok {}", w[1..].join(" ")),
+            // A client that sends the proxy no credentials (a plain JVM): `CONNECT <target>` to
+            // the proxy named by `HTTPS_PROXY`, ignoring its userinfo; the response's status.
+            "proxy_nocreds" => {
+                let v = std::env::var("HTTPS_PROXY").unwrap_or_default();
+                let hostport = v
+                    .trim_start_matches("http://")
+                    .rsplit('@')
+                    .next()
+                    .unwrap_or("")
+                    .trim_end_matches('/')
+                    .to_string();
+                use std::io::{Read, Write};
+                match std::net::TcpStream::connect(&hostport) {
+                    Err(e) => format!("errno {}", e.raw_os_error().unwrap_or(0)),
+                    Ok(mut c) => {
+                        let _ = c.set_read_timeout(Some(std::time::Duration::from_secs(10)));
+                        let t = w[1];
+                        let _ = write!(c, "CONNECT {t} HTTP/1.1\r\nHost: {t}\r\n\r\n");
+                        let mut b = [0u8; 12];
+                        match c.read_exact(&mut b) {
+                            Ok(()) => format!("ok {}", String::from_utf8_lossy(&b[9..12])),
+                            Err(_) => "ok none".into(),
+                        }
+                    }
+                }
+            }
             // A read-only tree as Go's module cache leaves it: `{dir}/sub/f`, file 0444, dirs
             // 0555. `{dir}` is `$TMPDIR/<name>`.
             "mkdir_ro" => {
