@@ -2163,7 +2163,17 @@ fn observed(e: &Env, r: &'static [u8], cfg: &ObsCfg) -> (u16, String, Vec<u8>) {
         .set_read_timeout(Some(Duration::from_secs(10)))
         .unwrap();
     write!(t, "GET /x HTTP/1.1\r\nHost: api.example.com\r\n\r\n").unwrap();
-    read_any(&mut t)
+    let r = read_any(&mut t);
+    // The client can have the last bytes before the proxy reads the end of the upstream's
+    // framing and tells the observer: wait for that, unless the observer said Done or was
+    // never given the response.
+    if cfg.done_after.is_none() && !cfg.heads().is_empty() {
+        let t0 = std::time::Instant::now();
+        while cfg.ends().is_empty() && t0.elapsed() < Duration::from_secs(5) {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+    }
+    r
 }
 
 // @spec EGR-RESP-001, EGR-RESP-002
