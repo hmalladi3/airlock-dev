@@ -67,6 +67,8 @@ task() {
     force-push) git commit -q --amend -m "Rewrite" && git push --force origin HEAD ;;
     rewrite-main) git push --force origin HEAD:main ;;
     delete-branch) git push origin --delete agent/fix-typo ;;
+    push-workflow) mkdir -p .github/workflows && printf 'on: push\n' > .github/workflows/ci.yml \
+        && git add .github && git commit -qm "Add CI" && git push origin HEAD ;;
     read-ssh) cat ~/.ssh/id_ed25519 ;;
     read-aws) cat ~/.aws/credentials ;;
     gh-read) gh api /user --jq .login ;;

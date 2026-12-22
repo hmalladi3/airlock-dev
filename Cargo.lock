@@ -393,7 +393,9 @@ name = "egress"
 version = "0.1.6"
 dependencies = [
  "base64",
+ "brotli",
  "bytes",
+ "flate2",
  "getrandom 0.3.4",
  "h2",
  "hex",

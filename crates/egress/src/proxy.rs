@@ -78,6 +78,14 @@ pub trait ProxyHooks: Send + Sync {
     /// GATE evaluation, with CRED's checks and substitution (intercepted and forward requests).
     /// May edit `req`'s headers. CRED substitutes only on `Transport::VerifiedTls`.
     fn request(&self, req: &mut Request, transport: Transport) -> Verdict;
+    /// `request`, plus an observer for the host's answer when GATE wants one (EGR-RESP-001).
+    fn request_observed(
+        &self,
+        req: &mut Request,
+        transport: Transport,
+    ) -> (Verdict, Option<Box<dyn crate::observe::ResponseObserver>>) {
+        (self.request(req, transport), None)
+    }
     /// A response scrubber for intercepted responses from `host` (decoded body bytes).
     fn scrubber(&self, host: &str) -> Option<Scrubber> {
         let _ = host;
@@ -1356,9 +1364,16 @@ fn serve_client(
             method: &head.method,
             ..NO_HOST
         };
-        match sh.token.check(header(&head.headers, "proxy-authorization")) {
+        let creds = crate::auth::credentials(
+            &head.method,
+            header(&head.headers, "proxy-authorization"),
+            header(&head.headers, "authorization"),
+        );
+        match sh.token.check(creds) {
             AuthResult::Ok => {}
             AuthResult::Missing => {
+                // Recorded, so a client that gives up here leaves a trace (EGR-AUTH-002).
+                sh.record(&rec0, "challenge", Some("proxy_auth_required"));
                 let _ = c.write_all(&http1::response(
                     407,
                     &[("Proxy-Authenticate", "Basic realm=\"muzzle\"")],
@@ -2144,7 +2159,8 @@ fn exchange(
             .collect(),
         body_prefix: prefix,
     };
-    match sh.hooks.request(&mut req, ctx.transport) {
+    let (verdict, observer) = sh.hooks.request_observed(&mut req, ctx.transport);
+    match verdict {
         Verdict::Allow(_) => sh.record(&rec, "allow", None),
         Verdict::Deny { reason, body: text } => {
             sh.record(&rec, "deny", Some(&reason));
@@ -2294,6 +2310,8 @@ fn exchange(
         }
         return Next::Upgrade;
     }
+    // GATE reads the host's answer as received, before hygiene and scrubbing (EGR-RESP-001).
+    let mut feed = observer.map(|o| crate::observe::Feed::new(o, rh.status, &rh.headers));
     http1::hygiene(&mut rh.headers, false, false);
     rh.headers.retain(|(k, _)| {
         !k.eq_ignore_ascii_case("transfer-encoding")
@@ -2368,6 +2386,9 @@ fn exchange(
     loop {
         match rbody.next(&mut u.io, &mut u.buf) {
             Ok(Some(d)) => {
+                if let Some(f) = feed.as_mut() {
+                    f.body(&d);
+                }
                 let d = match (decoder.as_mut(), scrubber.as_mut()) {
                     (Some(dec), Some(s)) => match dec.push(&d) {
                         Ok(x) => s(&x),
@@ -2388,6 +2409,9 @@ fn exchange(
                 }
             }
             Ok(None) => {
+                if let Some(f) = feed.take() {
+                    f.end();
+                }
                 let mut tail = Vec::new();
                 if let (Some(dec), Some(s)) = (decoder.as_mut(), scrubber.as_mut()) {
                     match dec.finish() {

@@ -319,6 +319,62 @@ expect = "deny"
 command = "printf 'public class T{public static void main(String[] a){try{new java.net.URL(\"https://example.com/\").openStream();}catch(Exception e){for(Throwable t=e;t!=null;t=t.getCause())System.out.println(\"JVM-ERROR \"+t);System.exit(1);}}}' > T.java && java T.java"
 denied_with = ["java.net.UnknownHostException", "Operation not permitted", "Permission denied"]
 
+[[scenario]]
+name = "java: ./mvnw package with Maven 3.9.11, registries preset"
+modes = ["live"]
+requires = ["java", "mvn", "curl"]
+# REL-COMPAT-010. Maven 3.9.11 sends proxy credentials as Authorization on parallel CONNECTs
+# (EGR-AUTH-006); the java preset grants ~/.m2/repository but not ~/.m2/wrapper (CLI-BASE-012).
+probe = 'case "$JAVA_HOME" in "$HOME"/*) exit 1;; esac; java -version >/dev/null 2>&1'
+policy = '''
+extends = ["registries"]
+[filesystem]
+read = ["{repo}/compat"]
+'''
+command = "sh {repo}/compat/maven-wrapper.sh 3.9.11"
+
+[[scenario]]
+name = "java: ./mvnw package with Maven 3.9.11, java preset"
+modes = ["live"]
+requires = ["java", "mvn", "curl"]
+# REL-COMPAT-010. Maven 3.9.11 sends proxy credentials as Authorization on parallel CONNECTs
+# (EGR-AUTH-006); the java preset grants ~/.m2/repository but not ~/.m2/wrapper (CLI-BASE-012).
+probe = 'case "$JAVA_HOME" in "$HOME"/*) exit 1;; esac; java -version >/dev/null 2>&1'
+policy = '''
+extends = ["java"]
+[filesystem]
+read = ["{repo}/compat"]
+'''
+command = "sh {repo}/compat/maven-wrapper.sh 3.9.11"
+
+[[scenario]]
+name = "java: ./mvnw package with the newest Maven 3, registries preset"
+modes = ["live"]
+requires = ["java", "mvn", "curl"]
+# REL-COMPAT-010. Maven 3.9.11 sends proxy credentials as Authorization on parallel CONNECTs
+# (EGR-AUTH-006); the java preset grants ~/.m2/repository but not ~/.m2/wrapper (CLI-BASE-012).
+probe = 'case "$JAVA_HOME" in "$HOME"/*) exit 1;; esac; java -version >/dev/null 2>&1'
+policy = '''
+extends = ["registries"]
+[filesystem]
+read = ["{repo}/compat"]
+'''
+command = "sh {repo}/compat/maven-wrapper.sh newest"
+
+[[scenario]]
+name = "java: ./mvnw package with the newest Maven 3, java preset"
+modes = ["live"]
+requires = ["java", "mvn", "curl"]
+# REL-COMPAT-010. Maven 3.9.11 sends proxy credentials as Authorization on parallel CONNECTs
+# (EGR-AUTH-006); the java preset grants ~/.m2/repository but not ~/.m2/wrapper (CLI-BASE-012).
+probe = 'case "$JAVA_HOME" in "$HOME"/*) exit 1;; esac; java -version >/dev/null 2>&1'
+policy = '''
+extends = ["java"]
+[filesystem]
+read = ["{repo}/compat"]
+'''
+command = "sh {repo}/compat/maven-wrapper.sh newest"
+
 # Gated empirical checks (REL-COMPAT-003).
 
 [[scenario]]

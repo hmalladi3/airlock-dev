@@ -187,6 +187,11 @@ fn gql_008_merge_only_the_sessions_own_pull_requests() {
             new: tip.clone(),
             refname: "refs/heads/feat".into(),
         }],
+        &accepted(&[Command {
+            old: "0".repeat(40),
+            new: tip.clone(),
+            refname: "refs/heads/feat".into(),
+        }]),
     );
     let tools = RepoId {
         host: "github.com".into(),
@@ -200,6 +205,11 @@ fn gql_008_merge_only_the_sessions_own_pull_requests() {
             new: tip.clone(),
             refname: "refs/heads/t".into(),
         }],
+        &accepted(&[Command {
+            old: "0".repeat(40),
+            new: tip.clone(),
+            refname: "refs/heads/t".into(),
+        }]),
     );
     let pr = |repo: &str, r: &str, oid: &str| PrHead {
         head_repo: repo.into(),
@@ -228,4 +238,9 @@ fn gql_008_merge_only_the_sessions_own_pull_requests() {
     assert!(!own(&pr("acme/app/x", "feat", &tip)));
     // headRefName is a branch name, never a full ref.
     assert!(!own(&pr("acme/app", "refs/heads/feat", &tip)));
+}
+
+/// Every command's ref, as the host reports them all `ok` (GATE-PUSH-014).
+fn accepted(cmds: &[sandbox_core::gate::push::Command]) -> Vec<String> {
+    cmds.iter().map(|c| c.refname.clone()).collect()
 }

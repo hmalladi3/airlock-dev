@@ -495,8 +495,11 @@ fn run_009_idle_sleep_assertion() -> Result<(), Failed> {
         .arg(self_exe())
         .args(["--probe", "sleep", "3000"]);
     let mut child = c.spawn().unwrap();
+    // Poll for as long as the session runs: under a loaded test run, start-up alone can take
+    // seconds.
     let mut during = String::new();
-    for _ in 0..25 {
+    let t0 = std::time::Instant::now();
+    while child.try_wait().unwrap().is_none() && t0.elapsed() < std::time::Duration::from_secs(30) {
         std::thread::sleep(std::time::Duration::from_millis(100));
         during = assertions();
         if during.contains("muzzle session ") {

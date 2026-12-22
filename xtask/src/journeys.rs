@@ -29,11 +29,6 @@ use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
 pub const MARKER: &str = "/etc/muzzle-journey-vm";
-/// Give each journey the stand-in GitHub's repository as new: one commit on `main`.
-const RESET_REPO: &str = "R=/var/muzzle-journeys/git/journey; W=$(mktemp -d) && rm -rf $R/demo.git && mkdir -p $R && \
-    git -C $W init -q -b main && printf '# demo\\n\\nA tiny project for muzzle journeys. Teh quick brown fox.\\n' > $W/README.md && \
-    git -C $W add . && git -C $W -c user.name=Journey -c user.email=j@example.invalid commit -qm initial && \
-    git clone -q --bare $W $R/demo.git && git -C $R/demo.git config http.receivepack true && rm -rf $W";
 const DEFAULT_TIMEOUT: Duration = Duration::from_secs(30);
 
 #[derive(Debug, Clone)]
@@ -821,7 +816,7 @@ pub fn run_suite(repo: &Path, only: Option<&str>) -> i32 {
     let before_each = format!(
         "install -m 0755 /usr/local/libexec/muzzle-release /usr/local/bin/muzzle && \
          install -d -m 0755 /usr/local/share/muzzle-journeys && \
-         cp -R {}/agents /usr/local/share/muzzle-journeys/ && chmod -R a+rX /usr/local/share/muzzle-journeys &&          {RESET_REPO}",
+         cp -R {}/agents /usr/local/share/muzzle-journeys/ && chmod -R a+rX /usr/local/share/muzzle-journeys",
         dir.display()
     );
     let mut failed = 0;
@@ -834,6 +829,15 @@ pub fn run_suite(repo: &Path, only: Option<&str>) -> i32 {
             continue;
         }
         ran += 1;
+        // Each journey gets the stand-in GitHub's repository as new, made the one way the
+        // stand-in makes it (hooks included, REL-JOUR-008).
+        if let Err(e) =
+            crate::ghserver::make_repo(Path::new("/var/muzzle-journeys/git"), "journey", "demo")
+        {
+            failed += 1;
+            println!("FAIL {}: resetting the stand-in repository: {e}\n", j.name);
+            continue;
+        }
         let o = run_one(j, &format!("aj{}", n + 1), &before_each);
         match &o.failure {
             None => println!("pass {} ({:.1} s)", o.name, o.secs),

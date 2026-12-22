@@ -19,10 +19,11 @@ Terms used throughout:
 ## Client Authentication
 
 - [x] **EGR-AUTH-001**: At session start, the system shall generate a 256-bit proxy token from a cryptographically secure source, and register it with the audit scrubber before any audit record could contain it.
-- [x] **EGR-AUTH-002**: When a `CONNECT` or forward request arrives without a `Proxy-Authorization` header, the system shall respond `407` with `Proxy-Authenticate: Basic realm="muzzle"` and keep the connection open for a retry.
+- [x] **EGR-AUTH-002**: When a `CONNECT` or forward request arrives without a `Proxy-Authorization` header (and, for `CONNECT`, without credentials EGR-AUTH-006 accepts), the system shall respond `407` with `Proxy-Authenticate: Basic realm="muzzle"`, keep the connection open for a retry, and record `net.request` with decision `challenge` and reason `proxy_auth_required`, which is not a denial.
 - [x] **EGR-AUTH-003**: If a request's `Proxy-Authorization` is not Basic credentials with user `muzzle` and the session's proxy token, then the system shall respond `407`, close the connection, and record `net.request` with reason `client_unauthenticated`. The token comparison shall be constant-time.
 - [x] **EGR-AUTH-004**: If more than 20 authentication failures occur within one second across the listener, then the system shall close further connections that fail authentication without a response for the rest of that second.
 - [x] **EGR-AUTH-005**: On Linux, the system shall serve a proxy connection only if its peer port has been published by the connect supervisor (LNX-NET-001). It shall wait up to 100 ms for publication, then close the connection and record `net.request` with reason `client_unauthenticated`.
+- [x] **EGR-AUTH-006**: When a `CONNECT` request carries no `Proxy-Authorization` header and an `Authorization` header holding Basic credentials for user `muzzle`, the system shall treat that header as the request's `Proxy-Authorization` (EGR-AUTH-003, including its failure response, record and count toward EGR-AUTH-004); an `Authorization` header holding anything else shall be answered as EGR-AUTH-002 provides. The system shall never read a forward request's `Authorization` as proxy credentials.
 
 ## HTTP Parsing and Re-serialization
 
@@ -167,6 +168,13 @@ Terms used throughout:
 - [x] **EGR-GIT-002**: When git is first needed and its version is below 2.31, the system shall emit one warning notice to the CLI that SSH remotes won't be rewritten.
 - [x] **EGR-GIT-003**: After spawning the agent, the system shall parse the user's global git config and the project's git config without executing anything, and emit one warning notice to the CLI per `insteadOf` or `pushInsteadOf` rule that rewrites an allowed host's HTTPS URL into an SSH form, naming the file and key.
 - [x] **EGR-GIT-004**: When the system denies a git smart-HTTP push request (`POST` to a path ending `/git-receive-pack` whose body starts with push commands), it shall respond `200` with `Content-Type: application/x-git-receive-pack-result` and a report-status of `unpack ok` and `ng <ref> muzzle: denied (<reason>)` for each pushed ref; when the request's capabilities include `side-band-64k` or `side-band`, the report shall be sent on band 1, preceded by each line of the denial text on band 2; over HTTP/1.1 the rest of the request body shall be read and discarded first.
+
+## Response Observers
+
+- [x] **EGR-RESP-001**: When the system forwards an intercepted request for which GATE supplied a response observer, it shall pass the observer the final response's status and headers once, then the response body in order as received from upstream (before CRED's scrubber), de-chunked and decompressed when `Content-Encoding` is `gzip`, `deflate` or `br`, each run before forwarding the corresponding bytes to the client, over HTTP/1.1 and HTTP/2, and shall forward the response to the client exactly as it would without an observer.
+- [x] **EGR-RESP-002**: The system shall tell a response observer once how the response ended: `complete` when the body ended by its framing, or `cut_off` when the body ended early, the upstream connection failed, either side reset the stream, decoding failed, the client went away, or the observer panicked; after `cut_off` it shall pass the observer nothing more, and an observer's panic shall not affect the response.
+- [x] **EGR-RESP-003**: The system shall not pass an interim `1xx` response to a response observer, and when a request is sent again on a redialed upstream (EGR-DST-008, EGR-H2-011), shall pass only the response to the request as last sent.
+- [x] **EGR-RESP-004**: The system shall decode a response for its observer incrementally, passing at most 64 KiB of decoded bytes per call and holding no more decoded output than that between calls; once the decoded bytes passed would exceed the observer's declared limit, it shall report `cut_off` (EGR-RESP-002) and stop decoding for it; once the observer reports that it is done, it shall stop decoding and pass it nothing more. Decoding for an observer shall never refuse or alter the response.
 
 ## Performance
 

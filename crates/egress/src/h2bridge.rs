@@ -497,9 +497,9 @@ async fn stream(
     };
     // The pipeline may wait for the developer: off the connection's thread (EGR-H2-006).
     let sh2 = sh.clone();
-    let Ok((req, verdict)) = tokio::task::spawn_blocking(move || {
-        let v = sh2.hooks.request(&mut req, Transport::VerifiedTls);
-        (req, v)
+    let Ok((req, verdict, observer)) = tokio::task::spawn_blocking(move || {
+        let (v, o) = sh2.hooks.request_observed(&mut req, Transport::VerifiedTls);
+        (req, v, o)
     })
     .await
     else {
@@ -605,6 +605,14 @@ async fn stream(
     };
     let (rparts, mut rbody) = resp.into_parts();
     let mut headers = rparts.headers;
+    // GATE reads the host's answer as received, before scrubbing (EGR-RESP-001).
+    let mut feed = observer.map(|o| {
+        let pairs: Vec<(String, Vec<u8>)> = headers
+            .iter()
+            .map(|(k, v)| (k.as_str().to_string(), v.as_bytes().to_vec()))
+            .collect();
+        crate::observe::Feed::new(o, rparts.status.as_u16(), &pairs)
+    });
     // CRED scrubbing under the HTTP/1.1 plan; DATA frames replace its framing (EGR-H2-010).
     let mut scrubber = sh.hooks.scrubber(&hs);
     let mut decoder = None;
@@ -651,6 +659,9 @@ async fn stream(
         return;
     };
     if end {
+        if let Some(f) = feed.take() {
+            f.end();
+        }
         return;
     }
     while let Some(d) = rbody.data().await {
@@ -659,6 +670,9 @@ async fn stream(
             return;
         };
         let n = d.len();
+        if let Some(f) = feed.as_mut() {
+            f.body(&d);
+        }
         let d = match (decoder.as_mut(), scrubber.as_mut()) {
             (Some(dec), Some(s)) => match dec.push(&d) {
                 Ok(x) => Bytes::from(s(&x)),
@@ -674,6 +688,9 @@ async fn stream(
         }
         // Upstream capacity only once the client has taken the bytes (EGR-H2-009).
         let _ = rbody.flow_control().release_capacity(n);
+    }
+    if let Some(f) = feed.take() {
+        f.end();
     }
     let mut tail = Vec::new();
     if let (Some(dec), Some(s)) = (decoder.as_mut(), scrubber.as_mut()) {

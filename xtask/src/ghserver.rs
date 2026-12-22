@@ -471,8 +471,38 @@ pub fn make_repo(root: &Path, owner: &str, repo: &str) -> Result<(), String> {
         ],
     )?;
     git(&bare, &["config", "http.receivepack", "true"])?;
+    write_pre_receive(&bare)?;
     let _ = std::fs::remove_dir_all(&work);
     Ok(())
+}
+
+/// GitHub refuses a push that adds, changes or deletes a workflow file when the token lacks the
+/// `workflow` scope, and the stand-in's tokens never have it (REL-JOUR-008). Its words, recorded
+/// from GitHub on 2026-12-22, go on band 2; git's report says `ng <ref> pre-receive hook
+/// declined` for every ref of the push.
+// @spec REL-JOUR-008
+const PRE_RECEIVE: &str = r#"#!/bin/sh
+z=0000000000000000000000000000000000000000
+while read old new ref; do
+  [ "$new" = "$z" ] && continue
+  if [ "$old" = "$z" ]; then commits=$(git rev-list "$new" --not --all); else commits=$(git rev-list "$old..$new"); fi
+  for c in $commits; do
+    f=$(git diff-tree --no-commit-id --name-only -r --root "$c" | grep '^\.github/workflows/' | head -n 1)
+    if [ -n "$f" ]; then
+      echo "refusing to allow an OAuth App to create or update workflow \`$f\` without \`workflow\` scope" >&2
+      exit 1
+    fi
+  done
+done
+exit 0
+"#;
+
+fn write_pre_receive(bare: &Path) -> Result<(), String> {
+    use std::os::unix::fs::PermissionsExt;
+    let p = bare.join("hooks/pre-receive");
+    std::fs::create_dir_all(bare.join("hooks")).map_err(|e| e.to_string())?;
+    std::fs::write(&p, PRE_RECEIVE).map_err(|e| e.to_string())?;
+    std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755)).map_err(|e| e.to_string())
 }
 
 /// The answer to a `nodes(ids:)` query, if the body is one.

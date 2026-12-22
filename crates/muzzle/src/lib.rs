@@ -15,6 +15,7 @@ pub mod interactive;
 pub mod nest;
 pub mod ostore;
 pub mod output;
+pub mod pushobs;
 pub mod random;
 pub mod run;
 pub mod secret;

@@ -216,14 +216,21 @@ pub struct PushLedger {
 }
 
 impl PushLedger {
-    /// Record a forwarded push to `repo`: each command's new value replaces the ref's entry and
-    /// a delete removes it. A push outside the project (`foreign`) records nothing.
+    /// Record the host's answer to a push to `repo`: each command whose ref the host
+    /// `accepted` replaces the ref's entry, or removes it for a delete; a rejected ref keeps its
+    /// entry. A push outside the project (`foreign`) records nothing.
     // @spec GATE-PUSH-014
-    pub fn record(&mut self, repo: &RepoId, foreign: bool, commands: &[Command]) {
+    pub fn record(
+        &mut self,
+        repo: &RepoId,
+        foreign: bool,
+        commands: &[Command],
+        accepted: &[String],
+    ) {
         if foreign {
             return;
         }
-        for c in commands {
+        for c in commands.iter().filter(|c| accepted.contains(&c.refname)) {
             let k = (repo.clone(), c.refname.clone());
             if zero(&c.new) {
                 self.tips.remove(&k);
@@ -238,6 +245,240 @@ impl PushLedger {
         self.tips
             .get(&(repo.clone(), refname.to_string()))
             .map(String::as_str)
+    }
+}
+
+/// The report-status's own limit (GATE-PUSH-016), counted in band-1 payload under a sideband.
+pub const REPORT_LIMIT: usize = 64 * 1024;
+/// The push response observer's decoded limit (GATE-PUSH-021).
+pub const REPORT_DECODED_LIMIT: usize = 1024 * 1024;
+
+/// What reading a push response has decided so far.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ReportStep {
+    /// Keep feeding the body.
+    More,
+    /// Done: the refs to record (`Some`, possibly empty), or record nothing (`None`).
+    Done(Option<Vec<String>>),
+}
+
+/// Where the outer (sideband) framing is.
+#[derive(Debug)]
+enum Outer {
+    /// Collecting a packet's 4-byte length and band byte.
+    Head(Vec<u8>),
+    /// Inside a band-1 packet: this many payload bytes left.
+    Band1(usize),
+    /// Inside a band-2 packet: skip this many bytes.
+    Skip(usize),
+}
+
+/// Reads a push response's report-status (GATE-PUSH-016 to -021). Holds at most the
+/// report-status itself (64 KiB); progress is skipped as it arrives.
+#[derive(Debug)]
+pub struct ReportReader {
+    report_cap: bool,
+    sideband: bool,
+    refs: Vec<String>,
+    outer: Outer,
+    /// The report-status bytes not yet parsed.
+    rep: Vec<u8>,
+    /// Report-status bytes taken so far, parsed or not.
+    taken: usize,
+    unpacked: bool,
+    /// Refs reported `ok`, in order; `None` marks one dropped by a v2 option.
+    oks: Vec<Option<String>>,
+    done: Option<ReportStep>,
+}
+
+fn pkt_len(h: &[u8]) -> Option<usize> {
+    let t = std::str::from_utf8(h).ok()?;
+    if !t.bytes().all(|c| c.is_ascii_hexdigit()) {
+        return None;
+    }
+    usize::from_str_radix(t, 16).ok()
+}
+
+impl ReportReader {
+    /// A reader for the response to the push whose decoded request body starts with
+    /// `request_body` (its first command line carries the capabilities).
+    // @spec GATE-PUSH-016, GATE-PUSH-017, GATE-PUSH-018, GATE-PUSH-019, GATE-PUSH-020
+    pub fn new(request_body: &[u8]) -> ReportReader {
+        let caps: Vec<String> = request_body
+            .get(..4)
+            .and_then(pkt_len)
+            .filter(|n| *n > 4)
+            .and_then(|n| request_body.get(4..n))
+            .and_then(|line| line.iter().position(|c| *c == 0).map(|z| &line[z + 1..]))
+            .map(|c| {
+                String::from_utf8_lossy(c)
+                    .split_whitespace()
+                    .map(str::to_string)
+                    .collect()
+            })
+            .unwrap_or_default();
+        let has = |n: &str| caps.iter().any(|c| c == n);
+        let refs = parse_commands(request_body, true)
+            .map(|cs| cs.into_iter().map(|c| c.refname).collect())
+            .unwrap_or_default();
+        ReportReader {
+            report_cap: has("report-status") || has("report-status-v2"),
+            sideband: has("side-band-64k") || has("side-band"),
+            refs,
+            outer: Outer::Head(Vec::new()),
+            rep: Vec::new(),
+            taken: 0,
+            unpacked: false,
+            oks: Vec::new(),
+            done: None,
+        }
+    }
+
+    fn finish(&mut self, s: ReportStep) -> ReportStep {
+        self.done = Some(s.clone());
+        s
+    }
+
+    /// The response status and `Content-Type`.
+    pub fn head(&mut self, status: u16, content_type: Option<&[u8]>) -> ReportStep {
+        if let Some(d) = &self.done {
+            return d.clone();
+        }
+        let media_ok = content_type
+            .and_then(|c| std::str::from_utf8(c).ok())
+            .and_then(|c| c.split(';').next())
+            .is_some_and(|m| {
+                m.trim()
+                    .eq_ignore_ascii_case("application/x-git-receive-pack-result")
+            });
+        if !self.report_cap || status != 200 || !media_ok {
+            return self.finish(ReportStep::Done(None));
+        }
+        ReportStep::More
+    }
+
+    /// The next run of decoded body bytes.
+    pub fn body(&mut self, bytes: &[u8]) -> ReportStep {
+        if let Some(d) = &self.done {
+            return d.clone();
+        }
+        if !self.sideband {
+            return self.take(bytes);
+        }
+        let mut i = 0;
+        while i < bytes.len() {
+            match &mut self.outer {
+                Outer::Head(h) => {
+                    h.push(bytes[i]);
+                    i += 1;
+                    if h.len() == 4 {
+                        let Some(n) = pkt_len(h) else {
+                            return self.finish(ReportStep::Done(None));
+                        };
+                        match n {
+                            // The sideband's closing flush before the report ended.
+                            0 => return self.finish(ReportStep::Done(None)),
+                            4 => h.clear(),
+                            1..=3 => return self.finish(ReportStep::Done(None)),
+                            _ => {}
+                        }
+                    } else if h.len() == 5 {
+                        let n = pkt_len(&h[..4]).unwrap_or(0) - 5;
+                        match h[4] {
+                            1 => self.outer = Outer::Band1(n),
+                            2 => self.outer = Outer::Skip(n),
+                            _ => return self.finish(ReportStep::Done(None)),
+                        }
+                    }
+                }
+                Outer::Skip(n) => {
+                    let k = (*n).min(bytes.len() - i);
+                    *n -= k;
+                    i += k;
+                    if *n == 0 {
+                        self.outer = Outer::Head(Vec::new());
+                    }
+                }
+                Outer::Band1(n) => {
+                    let k = (*n).min(bytes.len() - i);
+                    let rest = *n - k;
+                    let chunk = &bytes[i..i + k];
+                    i += k;
+                    self.outer = if rest == 0 {
+                        Outer::Head(Vec::new())
+                    } else {
+                        Outer::Band1(rest)
+                    };
+                    if let d @ ReportStep::Done(_) = self.take(chunk) {
+                        return d;
+                    }
+                }
+            }
+            if let Outer::Band1(0) | Outer::Skip(0) = self.outer {
+                self.outer = Outer::Head(Vec::new());
+            }
+        }
+        ReportStep::More
+    }
+
+    /// Report-status bytes, in order.
+    fn take(&mut self, bytes: &[u8]) -> ReportStep {
+        let room = (REPORT_LIMIT + 1).saturating_sub(self.taken);
+        let k = bytes.len().min(room);
+        self.rep.extend_from_slice(&bytes[..k]);
+        self.taken += k;
+        while let Some(h) = self.rep.get(..4) {
+            let Some(n) = pkt_len(h) else {
+                return self.finish(ReportStep::Done(None));
+            };
+            let consumed_before = self.taken - self.rep.len();
+            if n == 0 {
+                // The report's flush: it must end within the limit.
+                if consumed_before + 4 > REPORT_LIMIT || !self.unpacked {
+                    return self.finish(ReportStep::Done(None));
+                }
+                let ok: Vec<String> = self
+                    .oks
+                    .iter()
+                    .flatten()
+                    .filter(|r| self.refs.contains(r))
+                    .cloned()
+                    .collect();
+                return self.finish(ReportStep::Done(Some(ok)));
+            }
+            if n < 4 {
+                return self.finish(ReportStep::Done(None));
+            }
+            if self.rep.len() < n {
+                break;
+            }
+            let line = self.rep[4..n].to_vec();
+            self.rep.drain(..n);
+            let line = line.strip_suffix(b"\n").unwrap_or(&line);
+            let text = String::from_utf8_lossy(line);
+            if !self.unpacked {
+                if text != "unpack ok" {
+                    return self.finish(ReportStep::Done(None));
+                }
+                self.unpacked = true;
+            } else if let Some(r) = text.strip_prefix("ok ") {
+                self.oks.push(Some(r.to_string()));
+            } else if text.starts_with("ng ") {
+                self.oks.push(None);
+            } else if let Some(o) = text.strip_prefix("option ") {
+                if o != "forced-update"
+                    && let Some(last) = self.oks.last_mut()
+                {
+                    *last = None;
+                }
+            } else {
+                return self.finish(ReportStep::Done(None));
+            }
+        }
+        if self.taken > REPORT_LIMIT {
+            return self.finish(ReportStep::Done(None));
+        }
+        ReportStep::More
     }
 }
 

@@ -298,10 +298,14 @@ pub fn cache_env(
         Some(o) if !o.trim().is_empty() => format!("{o} {repo_opt}"),
         _ => repo_opt,
     };
+    // The wrapper's home and the repository are granted separately: the java preset grants
+    // only the repository, and ./mvnw writes `wrapper` (CLI-BASE-012).
+    // @spec CLI-BASE-012
     add(
-        m2.join("repository"),
-        vec![("MAVEN_USER_HOME", s(dir.join("m2"))), ("MAVEN_OPTS", opts)],
+        m2.join("wrapper"),
+        vec![("MAVEN_USER_HOME", s(dir.join("m2")))],
     );
+    add(m2.join("repository"), vec![("MAVEN_OPTS", opts)]);
     add(
         cargo_real(home, env).join("registry"),
         vec![("CARGO_HOME", s(dir.join("cargo")))],

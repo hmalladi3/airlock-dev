@@ -1342,7 +1342,12 @@ fn push_014_015_rewriting_the_sessions_own_push() {
     );
 
     // The session pushes b to feature: recorded per repository and ref.
-    l.record(&app, false, &[cmd(Z40, &b, feat)]);
+    l.record(
+        &app,
+        false,
+        &[cmd(Z40, &b, feat)],
+        &accepted(&[cmd(Z40, &b, feat)]),
+    );
     assert_eq!(l.tip(&app, feat), Some(b.as_str()));
     assert_eq!(l.tip(&app, "refs/heads/other"), None);
     assert_eq!(l.tip(&other, feat), None);
@@ -1381,7 +1386,12 @@ fn push_014_015_rewriting_the_sessions_own_push() {
     assert_eq!(cls(&l, &app, &[cmd(Z40, &c, "refs/heads/z")]), []);
 
     // A protected branch the session pushed stays a protected rewrite.
-    l.record(&app, false, &[cmd(&a, &b, "refs/heads/main")]);
+    l.record(
+        &app,
+        false,
+        &[cmd(&a, &b, "refs/heads/main")],
+        &accepted(&[cmd(&a, &b, "refs/heads/main")]),
+    );
     assert_eq!(l.tip(&app, "refs/heads/main"), Some(b.as_str()));
     assert_eq!(
         cls(&l, &app, &[cmd(&b, &c, "refs/heads/main")]),
@@ -1393,7 +1403,12 @@ fn push_014_015_rewriting_the_sessions_own_push() {
     );
 
     // A later push replaces the entry: the old tip no longer counts.
-    l.record(&app, false, &[cmd(&b, &c, feat)]);
+    l.record(
+        &app,
+        false,
+        &[cmd(&b, &c, feat)],
+        &accepted(&[cmd(&b, &c, feat)]),
+    );
     assert_eq!(l.tip(&app, feat), Some(c.as_str()));
     assert_eq!(
         cls(&l, &app, &[cmd(&b, &a, feat)]),
@@ -1401,19 +1416,35 @@ fn push_014_015_rewriting_the_sessions_own_push() {
     );
     assert_eq!(cls(&l, &app, &[cmd(&c, &b, feat)]), []);
     // A delete removes it.
-    l.record(&app, false, &[cmd(&c, Z40, feat)]);
+    l.record(
+        &app,
+        false,
+        &[cmd(&c, Z40, feat)],
+        &accepted(&[cmd(&c, Z40, feat)]),
+    );
     assert_eq!(l.tip(&app, feat), None);
     // A push to a repository that isn't the project's records nothing.
-    l.record(&other, true, &[cmd(Z40, &b, feat)]);
+    l.record(
+        &other,
+        true,
+        &[cmd(Z40, &b, feat)],
+        &accepted(&[cmd(Z40, &b, feat)]),
+    );
     assert_eq!(l.tip(&other, feat), None);
     // Several commands in one push are each recorded.
     l.record(
         &app,
         false,
         &[cmd(Z40, &a, "refs/heads/p"), cmd(Z40, &b, "refs/heads/q")],
+        &accepted(&[cmd(Z40, &a, "refs/heads/p"), cmd(Z40, &b, "refs/heads/q")]),
     );
     assert_eq!(
         (l.tip(&app, "refs/heads/p"), l.tip(&app, "refs/heads/q")),
         (Some(a.as_str()), Some(b.as_str()))
     );
+}
+
+/// Every command's ref, as the host reports them all `ok` (GATE-PUSH-014).
+fn accepted(cmds: &[sandbox_core::gate::push::Command]) -> Vec<String> {
+    cmds.iter().map(|c| c.refname.clone()).collect()
 }

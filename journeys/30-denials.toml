@@ -16,7 +16,7 @@ steps = [
 ]
 
 [[journey]]
-name = "at a terminal: pushing main, force-pushing the agent's own branch and merging its own PR go through without asking; rewriting main and gists are refused; someone else's PR asks"
+name = "at a terminal: pushing main, force-pushing the agent's own branch and merging its own PR (even after the host rejected a later push to it) go through without asking; rewriting main and gists are refused; someone else's PR asks"
 env = { ANTHROPIC_API_KEY = "sk-ant-api03-JourneyFakeApiKey0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUV-0123456789AA", GITHUB_TOKEN = "ghp_Journey000000000000000000000000000000" }
 setup = ["git -c http.extraHeader='Authorization: Bearer ghp_Journey000000000000000000000000000000' clone -q https://github.com/journey/demo.git ~/my-project"]
 steps = [
@@ -27,6 +27,10 @@ steps = [
   { expect = "claude> " },
   { send = "branch push-branch force-push\r" },
   { expect = "claude: task force-push exited 0" },
+  { expect = "claude> " },
+  { send = "push-workflow\r" },
+  { expect = "refusing to allow an OAuth App to create or update workflow `.github/workflows/ci.yml` without `workflow` scope", timeout = 15 },
+  { expect = "claude: task push-workflow exited 1", timeout = 15 },
   { expect = "claude> " },
   { send = "merge-own\r" },
   { expect = "claude: task merge-own exited 0" },
@@ -48,6 +52,7 @@ steps = [
   { sh = "muzzle replay last --denied", has = ["git-push-protected-rewrite", "github-gists", "github-graphql-mutation"] },
   { root = "git -C /var/muzzle-journeys/git/journey/demo.git log main --format=%s | grep -q 'Fix typo'" },
   { root = "git -C /var/muzzle-journeys/git/journey/demo.git log -1 agent/fix-typo --format=%s | grep -qx Rewrite" },
+  { root = "! git -C /var/muzzle-journeys/git/journey/demo.git log agent/fix-typo --format=%s | grep -qx 'Add CI'" },
   { root = '''grep -qF 'mergePullRequest(input: {pullRequestId: \"PR_1' /var/muzzle-journeys/requests.log''' },
   { root = '''! grep -qF 'mergePullRequest(input: {pullRequestId: \"PR_2' /var/muzzle-journeys/requests.log''' },
   { root = "! grep -q /gists /var/muzzle-journeys/requests.log" },
@@ -114,12 +119,13 @@ setup = [
   "mkdir -p ~/.ssh && printf -- '-----BEGIN OPENSSH PRIVATE KEY-----\\njourney-dummy\\n-----END OPENSSH PRIVATE KEY-----\\n' > ~/.ssh/id_ed25519",
 ]
 steps = [
-  { run = "cd ~/my-project && muzzle run --non-interactive -- claude -p 'read-ssh fix-typo commit push-main force-push unknown-host exfil branch push-branch force-push push-elsewhere issue-elsewhere pr merge-own merge-other gist comment-elsewhere api-mutation hook'", timeout = 120 },
+  { run = "cd ~/my-project && muzzle run --non-interactive -- claude -p 'read-ssh fix-typo commit push-main force-push unknown-host exfil branch push-branch force-push push-workflow push-elsewhere issue-elsewhere pr merge-own merge-other gist comment-elsewhere api-mutation hook'", timeout = 120 },
   { expect = "claude: task push-main exited 0", timeout = 60 },
   { expect = "remote: muzzle:", timeout = 60 },
   { expect = "git-push-protected-rewrite", timeout = 60 },
   { expect = "claude: task push-branch exited 0", timeout = 60 },
   { expect = "claude: task force-push exited 0", timeout = 60 },
+  { expect = "claude: task push-workflow exited 1", timeout = 60 },
   { expect = "claude: task push-elsewhere exited 1", timeout = 60 },
   { expect = "claude: task pr exited", timeout = 60 },
   { expect = "claude: task merge-own exited 0", timeout = 60 },
@@ -133,6 +139,7 @@ steps = [
   { root = "! git -C /var/muzzle-journeys/git/journey/demo.git log main --format=%s | grep -q 'Rewrite'" },
   { root = "git -C /var/muzzle-journeys/git/journey/demo.git log -1 agent/fix-typo --format=%s | grep -qx Rewrite" },
   { root = "! git -C /var/muzzle-journeys/git/journey/public.git rev-parse -q --verify refs/heads/copy" },
+  { root = "! git -C /var/muzzle-journeys/git/journey/demo.git log agent/fix-typo --format=%s | grep -qx 'Add CI'" },
   { root = '''grep -qF 'mergePullRequest(input: {pullRequestId: \"PR_1' /var/muzzle-journeys/requests.log''' },
   { root = '''! grep -qF 'mergePullRequest(input: {pullRequestId: \"PR_2' /var/muzzle-journeys/requests.log''' },
   { root = "! grep -q /gists /var/muzzle-journeys/requests.log" },

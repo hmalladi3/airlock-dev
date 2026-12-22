@@ -65,6 +65,30 @@ impl ProxyToken {
     }
 }
 
+/// The header holding a request's proxy credentials: `Proxy-Authorization`, or on `CONNECT`
+/// only, Basic credentials for user `muzzle` in `Authorization`, where Maven 3.9.11 puts them
+/// on parallel downloads (EGR-AUTH-006). Anything else in `Authorization` is the origin's, or
+/// can't match the token, and counts as no credentials.
+// @spec EGR-AUTH-006
+pub fn credentials<'a>(
+    method: &str,
+    proxy_authorization: Option<&'a [u8]>,
+    authorization: Option<&'a [u8]>,
+) -> Option<&'a [u8]> {
+    if proxy_authorization.is_some() || !method.eq_ignore_ascii_case("CONNECT") {
+        return proxy_authorization;
+    }
+    let a = authorization?;
+    let (scheme, cred) = std::str::from_utf8(a).ok()?.trim().split_once(' ')?;
+    if !scheme.eq_ignore_ascii_case("basic") {
+        return None;
+    }
+    let dec = base64::engine::general_purpose::STANDARD
+        .decode(cred.trim())
+        .ok()?;
+    dec.starts_with(b"muzzle:").then_some(a)
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AuthResult {
     Ok,

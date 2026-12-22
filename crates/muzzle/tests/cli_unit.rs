@@ -1770,7 +1770,8 @@ fn base_005_006_per_session_caches() {
     for k in ["GOPATH", "GOMODCACHE", "GOCACHE"] {
         assert!(!mac.contains(&k.to_string()), "{k}: {mac:?}");
     }
-    // The java preset: Maven and Gradle keep their real homes; MAVEN_OPTS isn't touched.
+    // The java preset: Gradle and the Maven repository keep their real homes; the Maven
+    // wrapper's home isn't granted, so it moves (CLI-BASE-012).
     assert_eq!(
         names(&keys(
             Platform::Linux,
@@ -1780,7 +1781,7 @@ fn base_005_006_per_session_caches() {
                 "/h/.gradle/wrapper"
             ]
         )),
-        without(&["GRADLE_USER_HOME", "MAVEN_USER_HOME", "MAVEN_OPTS"])
+        without(&["GRADLE_USER_HOME", "MAVEN_OPTS"])
     );
     // The rust preset.
     assert_eq!(
@@ -2051,5 +2052,60 @@ fn base_011_gradle_properties_file() {
     assert_eq!(
         std::fs::read_to_string(&p).unwrap(),
         "systemProp.http.proxyHost=127.0.0.1\nsystemProp.http.proxyPort=50123\nsystemProp.http.proxyUser=muzzle\nsystemProp.http.proxyPassword=t0k\\\\en\nsystemProp.https.proxyHost=127.0.0.1\nsystemProp.https.proxyPort=50123\nsystemProp.https.proxyUser=muzzle\nsystemProp.https.proxyPassword=t0k\\\\en\nsystemProp.jdk.http.auth.tunneling.disabledSchemes=\n"
+    );
+}
+
+// The Maven wrapper's home and the Maven repository are covered separately.
+// @spec CLI-BASE-012
+#[test]
+fn base_012_maven_wrapper_and_repository_decided_separately() {
+    use std::path::PathBuf;
+    let home = Path::new("/h");
+    let maven = |write: &[&str], e: &[(&str, &str)]| -> Vec<(String, String)> {
+        let w: Vec<PathBuf> = write.iter().map(PathBuf::from).collect();
+        seed::cache_env(
+            Platform::Linux,
+            home,
+            Path::new("/h/.cache"),
+            Path::new("/h/.local/share"),
+            Path::new("/t"),
+            &w,
+            &env(e),
+        )
+        .into_iter()
+        .filter(|(k, _)| k == "MAVEN_USER_HOME" || k == "MAVEN_OPTS")
+        .collect()
+    };
+    let user_home = || ("MAVEN_USER_HOME".to_string(), "/t/cache/m2".to_string());
+    let repo_opt = || {
+        (
+            "MAVEN_OPTS".to_string(),
+            "-Dmaven.repo.local=/t/cache/m2/repository".to_string(),
+        )
+    };
+    // Neither granted: both move.
+    assert_eq!(maven(&[], &[]), [user_home(), repo_opt()]);
+    // The java preset (repository only): the wrapper moves, the repository stays.
+    assert_eq!(maven(&["/h/.m2/repository"], &[]), [user_home()]);
+    // The wrapper only: the repository moves.
+    assert_eq!(maven(&["/h/.m2/wrapper"], &[]), [repo_opt()]);
+    // Both, or all of ~/.m2: neither moves.
+    assert_eq!(maven(&["/h/.m2/repository", "/h/.m2/wrapper"], &[]), []);
+    assert_eq!(maven(&["/h/.m2"], &[]), []);
+    // A grant elsewhere in ~/.m2 covers neither.
+    assert_eq!(maven(&["/h/.m2/other"], &[]), [user_home(), repo_opt()]);
+    // An inherited MAVEN_USER_HOME decides where both really are.
+    assert_eq!(
+        maven(&["/mh/wrapper"], &[("MAVEN_USER_HOME", "/mh")]),
+        [repo_opt()]
+    );
+    assert_eq!(
+        maven(&["/mh/repository"], &[("MAVEN_USER_HOME", "/mh")]),
+        [user_home()]
+    );
+    assert_eq!(
+        maven(&["/h/.m2/wrapper"], &[("MAVEN_USER_HOME", "/mh")]),
+        [user_home(), repo_opt()],
+        "the inherited home, not ~/.m2"
     );
 }

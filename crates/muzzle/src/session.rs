@@ -488,7 +488,7 @@ struct Hub {
     /// Node owners already looked up this session.
     node_owners: Mutex<std::collections::HashMap<String, crate::ghnodes::Owner>>,
     /// What this session last pushed to each ref of the project's repositories (GATE-PUSH-014).
-    ledger: Mutex<gate::push::PushLedger>,
+    ledger: Arc<Mutex<gate::push::PushLedger>>,
 }
 
 /// A parsed push: its target repository, whether that is outside the project, its commands.
@@ -735,11 +735,24 @@ impl ProxyHooks for Hub {
         }
     }
     fn request(&self, req: &mut Request, transport: Transport) -> Verdict {
+        self.request_observed(req, transport).0
+    }
+    /// An allowed push to one of the project's repositories is recorded from the host's
+    /// answer, not when it is forwarded (GATE-PUSH-014).
+    // @spec GATE-PUSH-014
+    fn request_observed(
+        &self,
+        req: &mut Request,
+        transport: Transport,
+    ) -> (Verdict, Option<Box<dyn egress::observe::ResponseObserver>>) {
         let (Some(g), Some(b)) = (self.gate(), self.broker()) else {
-            return Verdict::Deny {
-                reason: "shutting_down".into(),
-                body: "muzzle: the session is ending".into(),
-            };
+            return (
+                Verdict::Deny {
+                    reason: "shutting_down".into(),
+                    body: "muzzle: the session is ending".into(),
+                },
+                None,
+            );
         };
         let (facts, target) = self.facts(req);
         let v = gate::pipeline::evaluate(
@@ -751,14 +764,19 @@ impl ProxyHooks for Hub {
             &self.cancel,
             self.degraded.load(Ordering::SeqCst),
         );
-        // @spec GATE-PUSH-014
-        if let (Verdict::Allow(_), Some(t)) = (&v, target) {
-            self.ledger
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .record(&t.repo, t.foreign, &t.commands);
-        }
-        v
+        let observer = match (&v, target, req.body_prefix.as_ref()) {
+            (Verdict::Allow(_), Some(t), Some(body)) if !t.foreign => {
+                Some(Box::new(crate::pushobs::PushObserver::new(
+                    self.ledger.clone(),
+                    t.repo,
+                    t.commands,
+                    &body.bytes,
+                ))
+                    as Box<dyn egress::observe::ResponseObserver>)
+            }
+            _ => None,
+        };
+        (v, observer)
     }
     fn scrubber(&self, host: &str) -> Option<egress::proxy::Scrubber> {
         let b = self.broker()?;

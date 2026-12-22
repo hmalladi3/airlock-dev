@@ -166,10 +166,36 @@ A prompt-injected agent with a valid token can copy the code, or a secret, into 
 
 Agents rebase and amend their own feature branches, then force-push. Asking for that stalled an unattended run on its own work (Shortlink run, 2026-12-21: two `--force-with-lease` prompts timed out). A force push goes through without asking when the branch's current tip on the remote is a commit this session pushed there:
 
-- **What muzzle remembers.** For each `git-receive-pack` request it forwards to one of the project's remotes, muzzle records each command's new-oid against the reduced repository (GATE-PUSH-010) and the ref, in memory for the session. A delete removes the entry; a later push replaces it. A request GATE refused, or one whose command section couldn't be parsed, records nothing.
+- **What muzzle remembers.** For each `git-receive-pack` request it forwards to one of the project's remotes, muzzle reads the host's answer (§ Reading the push result) and records, for each ref the host reports `ok`, that command's new-oid against the reduced repository (GATE-PUSH-010) and the ref, in memory for the session. An `ok` for a delete removes the entry; a later accepted push replaces it. A ref the host rejects (`ng`) keeps its earlier entry, since the host left that ref where it was. A request GATE refused, one whose command section couldn't be parsed, and one whose answer can't be read record nothing.
 - **The check.** A command that the walk would classify `non_fast_forward` isn't, when its ref isn't protected, the request isn't `foreign_repo`, and its old-oid equals the recorded new-oid for that repository and ref.
-- **Why old-oid can be trusted here.** The agent writes the request, but the server applies a command only if old-oid is the ref's current value (`receive-pack` compares and swaps; `--force-with-lease` relies on it). A forged old-oid makes the push fail instead of overwriting anyone's commit. If the earlier push failed, or someone pushed on top since, the remote tip isn't the recorded value, and the force push asks.
+- **Why old-oid can be trusted here.** The agent writes the request, but the server applies a command only if old-oid is the ref's current value (`receive-pack` compares and swaps; `--force-with-lease` relies on it). A forged old-oid makes the push fail instead of overwriting anyone's commit. If someone pushed on top since, the remote tip isn't the recorded value, and the force push asks.
 - **Still asking:** a branch someone else pushed, or this agent in an earlier session; a repository that isn't the project's. A protected branch stays refused (`protected_rewrite`).
+
+#### Reading the push result
+
+The record follows what the host accepted, not what the agent sent. Recording at forward time broke the merge rule in the Shortlink run (2026-12-22): the agent pushed `feat/cli`, then pushed a commit adding `.github/workflows/ci.yml`, which GitHub rejected (the token lacked the `workflow` scope). muzzle had recorded the rejected commit, so the pull request, whose head was the accepted push, no longer matched and its merge asked.
+
+- **Where the answer comes from.** With its allow verdict for a parsed push that isn't `foreign_repo`, GATE hands EGR a response observer (EGR § Response observers). EGR passes it the response's status and headers, then the body as decoded bytes: de-chunked and decompressed, over HTTP/1.1 and HTTP/2 alike. The observer only reads: git receives the response unchanged.
+- **What the answer must be.** Status `200` and `Content-Type: application/x-git-receive-pack-result`. Anything else records nothing.
+- **Sideband.** The body is pkt-lines. When the request's capabilities asked for `side-band-64k` or `side-band` (every current git does), the first byte of each pkt-line names its band:
+  - band 1 carries the report-status, itself pkt-lines, and a report-status line may be split across band-1 packets at any byte, so band-1 payloads are joined and parsed as one stream;
+  - band 2 is progress, including a hook's `remote:` messages such as GitHub's rejection text; it is skipped, not buffered;
+  - band 3 is a fatal error: nothing is recorded.
+
+  Without a sideband, the body is the report-status itself.
+- **Report-status.** The first line must be `unpack ok`; otherwise the pack wasn't stored, no ref moved, and nothing is recorded. Then one line per ref, `ok <ref>` or `ng <ref> <reason>`, then a flush packet. Under `report-status-v2`, `option` lines may follow an `ok`: `option forced-update` is ignored, and any other option (`refname`, `old-oid`, `new-oid`: the host applied something other than the command) drops that ref.
+- **Matching.** Only refs among the request's commands are recorded, each with its command's new-oid. An `ok` for a ref the request didn't name is ignored, and a command the report doesn't mention isn't recorded. An atomic push the host refuses reports `ng` for every ref.
+- **When.** At the flush packet that ends the report-status, before EGR forwards the bytes holding it, so a merge the agent sends right after the push finds the record.
+- **Fail closed.** Nothing is recorded for the request when:
+  - the request didn't ask for `report-status` or `report-status-v2`;
+  - a pkt-line length is malformed, or the report-status exceeds 64 KiB;
+  - the body ends, the upstream connection fails or the stream is reset before the report's flush (EGR reports the response cut off);
+  - band 3 appears.
+
+  The observer declares a 1 MiB decoded limit (progress text counts toward it; the report-status's 64 KiB counts band-1 payload only) and tells EGR it's done at the report's flush, so EGR stops decoding the rest.
+
+  A missing record never refuses anything by itself: the next force push of that branch, or the merge of its pull request, asks, as it did before the ledger existed.
+- **Only what the host answered.** A push the host accepts and a server-side process later undoes isn't seen; the merge then finds a different head and asks.
 
 #### Ancestry walk (forgery-resistant)
 

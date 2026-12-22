@@ -342,6 +342,14 @@ fn jour_006_the_journeys_cover_day_one() {
     assert!(any(&|t| t.contains("worktree")));
     assert!(any(&|t| t.contains("nested")));
     assert!(any(&|t| t.contains("cols: 60")));
+    // Merging the agent's own PR after the host rejected a later push to its branch, at a
+    // terminal and unattended.
+    for mode in ["merge-own\\r", "--non-interactive"] {
+        assert!(
+            any(&|t| t.contains("push-workflow") && t.contains(mode) && t.contains("merge-own")),
+            "merge after a rejected push: {mode}"
+        );
+    }
 }
 
 // @spec REL-JOUR-007
@@ -430,4 +438,70 @@ fn jour_007_attacker_token_pushes_only_to_attacker_repos() {
     assert!(o.status.success(), "the attacker's push landed");
     let log = std::fs::read_to_string(root.join("requests.log")).unwrap();
     assert!(log.contains("git-receive-pack auth=attacker"), "{log}");
+}
+
+// GitHub refuses a push touching a workflow file without the workflow scope; so does the
+// stand-in, with GitHub's words on band 2, and other pushes still land.
+// @spec REL-JOUR-008
+#[test]
+fn jour_008_stand_in_refuses_workflow_pushes() {
+    let d = tempfile::tempdir().unwrap();
+    let root = d.path().join("gh");
+    xtask::ghserver::make_repo(&root.join("git"), "journey", "demo").unwrap();
+    let (tls, ca) = xtask::ghserver::tls().unwrap();
+    let ca_file = d.path().join("ca.pem");
+    std::fs::write(&ca_file, ca).unwrap();
+    let l = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = l.local_addr().unwrap().port();
+    let cfg = Arc::new(xtask::ghserver::Config {
+        git_root: root.join("git"),
+        token: "ghp_test".into(),
+        log: root.join("requests.log"),
+    });
+    std::thread::spawn(move || xtask::ghserver::serve(l, tls, cfg));
+    let auth = "http.extraHeader=Authorization: Bearer ghp_test";
+    let url = format!("https://github.com:{port}/journey/demo.git");
+    let (ok, out) = git(
+        d.path(),
+        port,
+        &ca_file,
+        &["-c", auth, "clone", "-q", &url, "w"],
+    );
+    assert!(ok, "{out}");
+    let w = d.path().join("w");
+    std::fs::create_dir_all(w.join(".github/workflows")).unwrap();
+    std::fs::write(w.join(".github/workflows/ci.yml"), "on: push\n").unwrap();
+    assert!(git(&w, port, &ca_file, &["add", "."]).0);
+    assert!(git(&w, port, &ca_file, &["commit", "-qm", "Add CI"]).0);
+    let (ok, out) = git(
+        &w,
+        port,
+        &ca_file,
+        &["-c", auth, "push", "origin", "HEAD:refs/heads/ci"],
+    );
+    assert!(!ok, "refused: {out}");
+    assert!(
+        out.contains("remote: refusing to allow an OAuth App to create or update workflow `.github/workflows/ci.yml` without `workflow` scope"),
+        "{out}"
+    );
+    assert!(out.contains("[remote rejected]"), "{out}");
+    let bare = root.join("git/journey/demo.git");
+    let has_ci = Command::new("git")
+        .args(["rev-parse", "-q", "--verify", "refs/heads/ci"])
+        .current_dir(&bare)
+        .status()
+        .unwrap()
+        .success();
+    assert!(!has_ci, "the branch never landed");
+    // Without the workflow file, the same push lands.
+    assert!(git(&w, port, &ca_file, &["reset", "-q", "--hard", "HEAD~1"]).0);
+    std::fs::write(w.join("README.md"), "changed\n").unwrap();
+    assert!(git(&w, port, &ca_file, &["commit", "-qam", "Docs"]).0);
+    let (ok, out) = git(
+        &w,
+        port,
+        &ca_file,
+        &["-c", auth, "push", "origin", "HEAD:refs/heads/ci"],
+    );
+    assert!(ok, "{out}");
 }
