@@ -63,8 +63,23 @@ fn git(dir: &Path, args: &[&str]) {
     );
 }
 
+/// A session runs one guard per process, but this binary runs many at once (20 in the lane
+/// tests) beside other tests, and a guard holds about one descriptor per worktree entry. Raise
+/// the soft descriptor limit so the default 1024 on Linux runners doesn't fail a test.
+fn raise_fd_limit() {
+    static ONCE: std::sync::Once = std::sync::Once::new();
+    ONCE.call_once(|| unsafe {
+        let mut r: libc::rlimit = std::mem::zeroed();
+        if libc::getrlimit(libc::RLIMIT_NOFILE, &mut r) == 0 {
+            r.rlim_cur = r.rlim_max.min(10240);
+            libc::setrlimit(libc::RLIMIT_NOFILE, &r);
+        }
+    });
+}
+
 impl P {
     fn new() -> P {
+        raise_fd_limit();
         let d = tempfile::tempdir().unwrap();
         let root = fs::canonicalize(d.path()).unwrap();
         let project = root.join("repo");
