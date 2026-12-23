@@ -497,10 +497,17 @@ fn ci_004_os_matrices() {
         !nightly().contains("- run: . \"$HOME/.cargo/env\" && cargo test"),
         "the distro suite runs as root"
     );
-    has_all(
-        "ci.yml",
-        &ci(),
-        &["macos-15-intel", "macos-15", "macos-26]"],
+    has_all("ci.yml", &ci(), &["macos-15-intel", "macos-26]"]);
+    // macOS 15 on arm64 is tested in the al-mac15 VM before every push, not in CI: GitHub's
+    // `macos-15` arm64 pool rarely gave this account a runner. Only the Intel leg names it.
+    let c = ci();
+    let bare: Vec<&str> = c
+        .lines()
+        .filter(|l| l.replace("macos-15-intel", "").contains("macos-15"))
+        .collect();
+    assert!(
+        bare.is_empty(),
+        "ci.yml still uses macos-15 arm64: {bare:?}"
     );
 }
 
@@ -1804,7 +1811,7 @@ fn ci_008_nix_build() {
         j,
         &[
             "ubuntu-24.04",
-            "macos-15",
+            "macos-26",
             "nix build",
             "./result/bin/muzzle version",
         ],
@@ -1835,7 +1842,7 @@ fn ci_009_journeys_on_hosted_runners() {
         job,
         &[
             "ubuntu-24.04",
-            "macos-15",
+            "macos-26",
             "fail-fast: false",
             "MUZZLE_BUILD_COMMIT=journey-rebuilt",
             "sudo JOURNEY_THROWAWAY=1 bash journeys/guest.sh",
