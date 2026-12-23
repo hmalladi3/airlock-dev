@@ -135,6 +135,7 @@ Terms used throughout:
 - [x] **EGR-CA-001**: When no muzzle CA exists for the user, the system shall generate one: ECDSA P-256, `CA:TRUE` with `pathlen:0`, `keyUsage keyCertSign, cRLSign`, a subject key identifier, 10-year validity, and subject `CN=muzzle local interception CA (<username>@<hostname>)`.
 - [x] **EGR-CA-002**: The system shall store the CA private key at `<state dir>/ca/ca.key` with mode `0600`, and shall never write it anywhere else.
 - [x] **EGR-CA-003**: When `muzzle trust rotate` runs, the system shall generate a new CA and rebuild the trust dir. If the previous CA is installed in the login keychain, it shall remove it and install the new one.
+- [x] **EGR-CA-004**: When several sessions start at once and no CA exists, the system shall generate exactly one CA, holding an exclusive `flock` on `<state dir>/ca/ca.lock` while it checks for the CA and generates it, so every session signs with the CA whose certificate is on disk and in the trust files.
 
 ## Trust Files
 
