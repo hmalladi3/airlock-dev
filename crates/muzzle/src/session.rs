@@ -1106,6 +1106,49 @@ fn first_run(
 }
 
 /// Run a session (see [`crate::run::session`]).
+/// The one-line reason a session stops when its guard can't start (GATE-GRD-025).
+pub fn guard_start_error(e: &std::io::Error) -> String {
+    let cause: String = e
+        .to_string()
+        .chars()
+        .map(|c| if c == '\n' || c == '\r' { ' ' } else { c })
+        .collect();
+    match e.raw_os_error() {
+        Some(libc::EMFILE) | Some(libc::ENFILE) => format!(
+            "the project guard can't start: {cause}; raise the open-file limit (ulimit -n) and run again"
+        ),
+        _ => format!("the project guard can't start: {cause}"),
+    }
+}
+
+/// Where the macOS sandbox's start-up warnings go (MAC-SLOT-004, MAC-CACHE-004).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct SandboxWarnings {
+    /// Printed as warning notices.
+    pub print: Vec<String>,
+    /// Recorded in `sandbox.applied`.
+    pub record: Vec<String>,
+}
+
+/// The slot fallback's warning is only recorded: past 16 sessions every start would print it,
+/// and it costs about 5 ms. Profile-preparation warnings (the private API missing) are printed
+/// and recorded.
+// @spec MAC-SLOT-004, MAC-CACHE-004
+pub fn sandbox_warnings(slot: Option<&str>, prepare: &[String]) -> SandboxWarnings {
+    let prepare: Vec<String> = prepare
+        .iter()
+        .map(|w| w.trim_start_matches("muzzle: ").to_string())
+        .collect();
+    SandboxWarnings {
+        print: prepare.clone(),
+        record: slot
+            .map(str::to_string)
+            .into_iter()
+            .chain(prepare)
+            .collect(),
+    }
+}
+
 pub fn run(args: RunArgs, env: SessionEnv) -> i32 {
     // Start the audit clock at the session's wall-clock start, so every producer's `ev_ns`
     // shares one base.
@@ -1142,6 +1185,9 @@ pub fn run(args: RunArgs, env: SessionEnv) -> i32 {
     // First run: Claude sign-in and certificate trust, asked before any signal is blocked so
     // `claude setup-token` and `security` run normally (CLI-SETUP).
     first_run(&args, &home, &snapshot, &cwd, terminal.as_ref(), &eprint);
+    // Raise the open-file limit before any thread exists; the agent gets the original back
+    // (PROC-SPAWN-012, PROC-SPAWN-013).
+    sandbox_core::proc::limits::raise_nofile();
     // Block signals before any thread exists (PROC-SPAWN-001).
     if let Err(e) = signals::block_supervisor_signals() {
         eprint(&format!("muzzle: cannot block signals: {e}\n"));
@@ -1719,10 +1765,11 @@ pub fn run(args: RunArgs, env: SessionEnv) -> i32 {
             &profile.text,
         ) {
             Ok((prep, warnings)) => {
-                for w in warnings {
+                let routed = sandbox_warnings(claim.warning(), &warnings);
+                for w in routed.print {
                     notices.emit(Notice {
                         severity: Severity::Warning,
-                        text: w.trim_start_matches("muzzle: ").to_string(),
+                        text: w,
                         fix: None,
                     });
                 }
@@ -1731,7 +1778,7 @@ pub fn run(args: RunArgs, env: SessionEnv) -> i32 {
                 let applied = sandbox_core::spec::Applied {
                     mechanisms: vec!["seatbelt".into()],
                     skipped,
-                    warnings: vec![],
+                    warnings: routed.record,
                     lost: det.lost.clone(),
                 };
                 (
@@ -1882,13 +1929,14 @@ pub fn run(args: RunArgs, env: SessionEnv) -> i32 {
         hub.clone(),
     ) {
         Ok(g) => Some(g),
+        // Never unguarded: a hook the agent plants would run on the host (GATE-GRD-025).
+        // @spec GATE-GRD-025
         Err(e) => {
-            notices.emit(Notice {
-                severity: Severity::Warning,
-                text: format!("guard unavailable: {e}"),
-                fix: None,
-            });
-            None
+            return seal_abort(
+                &mut audit_state,
+                AbortReason::GuardUnavailable,
+                guard_start_error(&e),
+            );
         }
     };
 

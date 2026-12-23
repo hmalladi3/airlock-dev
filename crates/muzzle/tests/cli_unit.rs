@@ -2109,3 +2109,129 @@ fn base_012_maven_wrapper_and_repository_decided_separately() {
         "the inherited home, not ~/.m2"
     );
 }
+
+// ---------------------------------------------------------------------------------------------
+// macOS sandbox warnings: where each goes (MAC-SLOT-004, MAC-CACHE-004)
+
+use muzzle_cli::session::{SandboxWarnings, sandbox_warnings};
+
+const SLOT: &str =
+    "all 16 session slots are in use; this session's profile is compiled without the cache";
+const API: &str = "muzzle: the private sandbox API is unavailable; using sandbox_init";
+
+// Neither: nothing printed, nothing recorded.
+// @spec MAC-SLOT-004, MAC-CACHE-004
+#[test]
+fn mac_warnings_none() {
+    assert_eq!(
+        sandbox_warnings(None, &[]),
+        SandboxWarnings {
+            print: vec![],
+            record: vec![]
+        }
+    );
+}
+
+// The slot fallback is recorded and never printed.
+// @spec MAC-SLOT-004
+#[test]
+fn slot_004_warning_recorded_not_printed() {
+    assert_eq!(
+        sandbox_warnings(Some(SLOT), &[]),
+        SandboxWarnings {
+            print: vec![],
+            record: vec![SLOT.to_string()]
+        }
+    );
+}
+
+// The public-API fallback is printed and recorded, without the `muzzle: ` prefix in either.
+// @spec MAC-CACHE-004
+#[test]
+fn cache_004_warning_printed_and_recorded() {
+    let w = sandbox_warnings(None, &[API.to_string()]);
+    let plain = API.trim_start_matches("muzzle: ").to_string();
+    assert_eq!(
+        w,
+        SandboxWarnings {
+            print: vec![plain.clone()],
+            record: vec![plain]
+        }
+    );
+}
+
+// Both: the slot warning first in the record, only the API warning printed.
+// @spec MAC-SLOT-004, MAC-CACHE-004
+#[test]
+fn mac_warnings_both() {
+    let w = sandbox_warnings(Some(SLOT), &[API.to_string()]);
+    let plain = API.trim_start_matches("muzzle: ").to_string();
+    assert_eq!(
+        w,
+        SandboxWarnings {
+            print: vec![plain.clone()],
+            record: vec![SLOT.to_string(), plain]
+        }
+    );
+}
+
+// Several prepare warnings keep their order; one without the prefix is kept as is.
+// @spec MAC-CACHE-004
+#[test]
+fn cache_004_several_warnings_in_order() {
+    let w = sandbox_warnings(None, &["muzzle: first".to_string(), "second".to_string()]);
+    let want = vec!["first".to_string(), "second".to_string()];
+    assert_eq!(
+        w,
+        SandboxWarnings {
+            print: want.clone(),
+            record: want
+        }
+    );
+}
+
+// ---------------------------------------------------------------------------------------------
+// The guard's start-up error (GATE-GRD-025)
+
+use muzzle_cli::session::guard_start_error;
+
+// Out of descriptors, per process or system-wide: the cause, then the fix.
+// @spec GATE-GRD-025
+#[test]
+fn grd_025_error_out_of_descriptors() {
+    for (errno, text) in [
+        (libc::EMFILE, "Too many open files (os error 24)"),
+        (libc::ENFILE, "Too many open files in system (os error 23)"),
+    ] {
+        assert_eq!(
+            guard_start_error(&std::io::Error::from_raw_os_error(errno)),
+            format!(
+                "the project guard can't start: {text}; raise the open-file limit (ulimit -n) and run again"
+            )
+        );
+    }
+}
+
+// Any other cause: named, with no open-file advice; always one line.
+// @spec GATE-GRD-025
+#[test]
+fn grd_025_error_other_causes() {
+    for (e, text) in [
+        (
+            std::io::Error::from_raw_os_error(libc::ENOTDIR),
+            "Not a directory (os error 20)",
+        ),
+        (
+            std::io::Error::from_raw_os_error(libc::EACCES),
+            "Permission denied (os error 13)",
+        ),
+        (
+            std::io::Error::other("baseline unreadable\nsecond line"),
+            "baseline unreadable second line",
+        ),
+    ] {
+        let m = guard_start_error(&e);
+        assert_eq!(m, format!("the project guard can't start: {text}"));
+        assert!(!m.contains('\n'));
+    }
+}

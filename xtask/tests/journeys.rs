@@ -573,3 +573,41 @@ fn jour_008_stand_in_refuses_workflow_pushes() {
     );
     assert!(ok, "{out}");
 }
+
+// The open-file journeys: 300 worktrees under a 256 soft limit stay guarded, and a hard limit
+// too low stops before the agent. Both OSes.
+// @spec PROC-SPAWN-012, GATE-GRD-025
+#[test]
+fn jour_open_file_limit_journeys() {
+    let all = all_journeys();
+    let text: Vec<String> = all.iter().map(journey_text).collect();
+    let find = |needle: &str| {
+        all.iter()
+            .zip(&text)
+            .find(|(j, _)| j.name.contains(needle))
+            .unwrap_or_else(|| panic!("journey {needle}"))
+    };
+    let (j, t) = find("300 lanes under macOS's default 256 open files");
+    assert_eq!(j.platforms, ["macos", "linux"]);
+    for want in [
+        "seq 300",
+        "ulimit -Sn 256",
+        "hook-shared",
+        "exit=0",
+        "hook-quarantined",
+        "guard unavailable",
+    ] {
+        assert!(t.contains(want), "{want}");
+    }
+    let (j, t) = find("guard can't start");
+    assert_eq!(j.platforms, ["macos", "linux"]);
+    for want in [
+        "seq 300",
+        "ulimit -n 200",
+        "exit=125",
+        "no-hook",
+        "claude: task",
+    ] {
+        assert!(t.contains(want), "{want}");
+    }
+}

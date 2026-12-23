@@ -19,6 +19,8 @@ Terms used throughout:
 - [x] **PROC-SPAWN-008**: The child shall `exec` only after the supervisor signals readiness over the handshake. If `exec` fails, the child shall report the errno over the handshake before exiting.
 - [x] **PROC-SPAWN-009**: The system shall build the agent's environment from the supervisor's environment, minus the variables the credential broker strips, plus the variables contributed by the egress proxy, the credential broker, the platform sandbox, and the CLI (`MUZZLE_SESSION`).
 - [x] **PROC-SPAWN-010**: After building the agent's environment, the supervisor shall overwrite its own initial environment strings in memory.
+- [x] **PROC-SPAWN-012**: Before creating any thread, the supervisor shall raise its soft `RLIMIT_NOFILE` to its hard limit, and on macOS to no more than `kern.maxfilesperproc`. If the raise fails, then it shall continue with the limit it has.
+- [x] **PROC-SPAWN-013**: Before `exec`, the child shall set its soft `RLIMIT_NOFILE` back to the value the supervisor started with.
 - [x] **PROC-SPAWN-011**: On Linux, the supervisor shall set `PR_SET_CHILD_SUBREAPER` before forking the agent.
 
 ## Pty Relay

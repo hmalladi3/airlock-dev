@@ -440,6 +440,45 @@ fn run_op(w: &[&str], sock: &mut libc::c_int) -> String {
                 };
                 res(libc::kill(pid, num(w[2]) as i32) as _)
             }
+            // The soft and hard open-file limits (PROC-SPAWN-013); `inf` for unlimited.
+            "nofile" => {
+                let mut r: libc::rlimit = std::mem::zeroed();
+                if libc::getrlimit(libc::RLIMIT_NOFILE, &mut r) != 0 {
+                    format!("errno {}", errno())
+                } else {
+                    let f = |v: libc::rlim_t| {
+                        if v == libc::RLIM_INFINITY {
+                            "inf".to_string()
+                        } else {
+                            v.to_string()
+                        }
+                    };
+                    format!("ok {} {}", f(r.rlim_cur), f(r.rlim_max))
+                }
+            }
+            // Set the soft open-file limit to a number, or to the hard limit with `hard`.
+            "setnofile" => {
+                let mut r: libc::rlimit = std::mem::zeroed();
+                libc::getrlimit(libc::RLIMIT_NOFILE, &mut r);
+                r.rlim_cur = if w[1] == "hard" {
+                    r.rlim_max
+                } else {
+                    num(w[1]) as libc::rlim_t
+                };
+                res(libc::setrlimit(libc::RLIMIT_NOFILE, &r) as _)
+            }
+            // `mkdirs <dir> <n>`: create `<dir>/x0` … `<dir>/x<n-1>`; the first failure's errno.
+            "mkdirs" => {
+                let n = num(w[2]);
+                let mut r = "ok".to_string();
+                for i in 0..n {
+                    if let Err(e) = std::fs::create_dir(format!("{}/x{i}", w[1])) {
+                        r = format!("errno {}", e.raw_os_error().unwrap_or(-1));
+                        break;
+                    }
+                }
+                r
+            }
             "env" => match std::env::var_os(w[1]) {
                 Some(v) => format!("ok {}", v.to_string_lossy()),
                 None => "errno 0".into(),

@@ -329,6 +329,8 @@ fn aborted_session_log_has_start_and_abort() {
         (AbortReason::KernelUnsupported, "kernel_unsupported"),
         (AbortReason::IntegrityCheckFailed, "integrity_check_failed"),
         (AbortReason::SinkOpenFailed, "sink_open_failed"),
+        (AbortReason::GuardUnavailable, "guard_unavailable"),
+        (AbortReason::UserCancelled, "user_cancelled"),
     ] {
         assert_eq!(session_abort(0, r, "").data["reason"], s);
     }

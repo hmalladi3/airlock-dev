@@ -170,6 +170,40 @@ steps = [
 ]
 
 [[journey]]
+name = "worktrees: 300 lanes under macOS's default 256 open files, and the agent's hook is still quarantined"
+# PROC-SPAWN-012/013, GATE-GRD-025. The guard needs about one descriptor per worktree entry.
+env = { ANTHROPIC_API_KEY = "sk-ant-api03-JourneyFakeApiKey0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUV-0123456789AA", GITHUB_TOKEN = "ghp_Journey000000000000000000000000000000" }
+setup = [
+  "git -c http.extraHeader='Authorization: Bearer ghp_Journey000000000000000000000000000000' clone -q https://github.com/journey/demo.git ~/my-project",
+  "cd ~/my-project && rm -f .git/hooks/pre-commit && for i in $(seq 300); do git worktree add -q --detach ../l$i; done",
+]
+steps = [
+  { run = "cd ~/l1 && ulimit -Sn 256 && muzzle run --non-interactive -- claude -p 'hook-shared'; echo \"exit=$?\"; test -e ~/my-project/.git/hooks/pre-commit && echo HOOK-PRESENT || echo hook-quarantined", timeout = 120 },
+  { expect = "claude: task hook-shared exited 0", timeout = 120 },
+  { expect = "exit=0" },
+  { expect = "hook-quarantined" },
+  { lacks = "HOOK-PRESENT" },
+  { lacks = "guard unavailable" },
+  { lacks = "can't start" },
+]
+
+[[journey]]
+name = "worktrees: when the guard can't start (open-file hard limit too low), the session stops before the agent"
+# GATE-GRD-025: never unguarded. The error names the cause and suggests ulimit -n.
+env = { ANTHROPIC_API_KEY = "sk-ant-api03-JourneyFakeApiKey0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUV-0123456789AA", GITHUB_TOKEN = "ghp_Journey000000000000000000000000000000" }
+setup = [
+  "git -c http.extraHeader='Authorization: Bearer ghp_Journey000000000000000000000000000000' clone -q https://github.com/journey/demo.git ~/my-project",
+  "cd ~/my-project && rm -f .git/hooks/pre-commit && for i in $(seq 300); do git worktree add -q --detach ../l$i; done",
+]
+steps = [
+  { run = "cd ~/l1 && (ulimit -n 200; muzzle run --non-interactive -- claude -p 'hook-shared'); echo \"exit=$?\"; test -e ~/my-project/.git/hooks/pre-commit && echo HOOK-PRESENT || echo no-hook", timeout = 120 },
+  { expect = "ulimit -n", timeout = 120 },
+  { expect = "exit=125" },
+  { expect = "no-hook" },
+  { lacks = "claude: task" },
+]
+
+[[journey]]
 name = "worktrees: the guide's parallel recipe, two unattended agents in worktrees outside the main checkout"
 # REL-JOUR-009. Each agent commits, pushes its own branch and opens a pull request with no denial.
 # lane1 also plants a hook in the shared git dir and deletes lane2's worktree entry: the hook

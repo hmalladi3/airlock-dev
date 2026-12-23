@@ -29,6 +29,8 @@ Guiding principles:
 supervisor main(), before any thread exists:
   0. block SIGCHLD, SIGTERM, SIGINT, SIGHUP, SIGQUIT, SIGTSTP, SIGCONT, SIGWINCH in the process mask
      (all later threads inherit the mask; the main loop receives these via signalfd/kqueue)
+     raise the soft RLIMIT_NOFILE to the hard limit (macOS: no higher than kern.maxfilesperproc),
+     remembering the soft limit muzzle started with
   1. resolve policy (POL); open audit (AUD); Linux: PR_SET_DUMPABLE 0
      macOS: claim slot; compile or load the cached profile (MAC)
   2. start the proxy (EGR) and other threads
@@ -37,7 +39,8 @@ supervisor main(), before any thread exists:
   5. build everything the child needs: argv, env array, BPF program, Landlock path fds / profile bytecode
   6. socketpair() for the handshake; fork() from the main thread
      child (async-signal-safe only; no allocation, no locks):
-       a. restore an empty signal mask and SIG_DFL for every signal the supervisor ignored or handled
+       a. restore an empty signal mask and SIG_DFL for every signal the supervisor ignored or handled;
+          restore the soft RLIMIT_NOFILE muzzle started with
        b. setsid(); if pty: TIOCSCTTY on the slave, dup2 slave → 0,1,2
        c. close every fd ≥ 3 except the handshake fd (close_range on Linux, closefrom on macOS)
        d. Linux: PR_SET_PDEATHSIG(SIGKILL); if getppid() ≠ supervisor pid → _exit(1)
@@ -53,6 +56,7 @@ supervisor main(), before any thread exists:
 
 - **Fork on the main thread**, which lives until cleanup is complete. That matters because `PR_SET_PDEATHSIG` is tied to the thread that forked.
 - **The child only applies prepared artifacts.** No compiling, no allocating, no locking. This is why MAC compiles before the fork.
+- **The open-file limit is raised for muzzle only.** A session holds a few descriptors per open proxy connection and, in a repository with linked worktrees, about one per worktree entry for the guard (GATE-GRD-020; 110 with 100 worktrees). macOS's default soft limit is 256, so a session in a repository with a few hundred worktrees would run out. The supervisor raises its soft limit to the hard limit at start, as the Go runtime does; macOS rejects a soft limit above `kern.maxfilesperproc`, so that is the cap there. If the raise fails, muzzle keeps the limit it has. The child puts the original soft limit back before `exec` (one `setrlimit` call, async-signal-safe): programs that use `select()` break on descriptors above 1024, so the agent sees the limit the developer's shell gave it.
 - **Inherited file descriptors are closed** (step c). A connected socket inherited from the developer's shell or editor would otherwise let the agent bypass connect supervision.
 - **Environment.** The agent's environment is the supervisor's environment, minus CRED-stripped variables, plus contributions:
   - EGR: proxy URLs carrying the per-session token, CA variables, `GIT_CONFIG_*`;
@@ -165,6 +169,7 @@ muzzle's own failures (policy, kernel, audit) use exit codes owned by the CLI LL
 | Linux tree containment | Subreaper + `PDEATHSIG` + pidfd-verified kills until none remain | PID namespace; required cgroup | A PID namespace needs a user namespace (rejected in HLD). cgroups aren't universal. |
 | macOS identification | Slot marker via `sandbox_check` | Heuristics (ppid=1, start time) | Exact, so escapes can be killed safely. |
 | Port sweep target | Only slot-marked processes | Any process started after the session on a ledger port | Never kill the developer's own servers. |
+| Open-file limit | Supervisor raises its soft limit to the hard limit; the child restores the original before `exec` | Keep the inherited limit; raise it for the agent too | Hundreds of worktrees need more than macOS's 256; `select()`-based programs break above 1024, so the agent keeps what it was given. User decision 2026-12-22. |
 | Inherited fds | `close_range`/`closefrom` in the child | Trust CLOEXEC | Ambient connected sockets would bypass supervision. |
 | Signal state | Mask blocked before threads; child resets mask and dispositions | Set late | Avoids stolen `SIGCHLD`, and agents starting with blocked or ignored signals. |
 | Exit on signal death | Re-raise | `128 + signo` only | Shell loops and `make` detect `WIFSIGNALED`. |

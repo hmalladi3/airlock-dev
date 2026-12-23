@@ -436,8 +436,37 @@ fn session_in(
     run_args: &[&str],
     script: &str,
 ) -> (Ran, Vec<String>) {
+    session_in_with(w, cwd, run_args, script, None)
+}
+
+/// `session_in`, with the session process started under the open-file limit `(soft, hard)`,
+/// as a developer's shell with `ulimit -n` would start muzzle.
+fn session_in_with(
+    w: &World,
+    cwd: &std::path::Path,
+    run_args: &[&str],
+    script: &str,
+    nofile: Option<(u64, u64)>,
+) -> (Ran, Vec<String>) {
     let out = cwd.join("probe.out");
+    let _ = std::fs::remove_file(&out);
     let mut c = Command::new(self_exe());
+    if let Some((soft, hard)) = nofile {
+        use std::os::unix::process::CommandExt;
+        unsafe {
+            c.pre_exec(move || {
+                let r = libc::rlimit {
+                    rlim_cur: soft,
+                    rlim_max: hard,
+                };
+                if libc::setrlimit(libc::RLIMIT_NOFILE, &r) == 0 {
+                    Ok(())
+                } else {
+                    Err(std::io::Error::last_os_error())
+                }
+            });
+        }
+    }
     c.env_clear().arg("--cli-session").arg(&w.home).arg(cwd);
     let path = std::env::var("PATH").unwrap_or_default();
     for (k, v) in [
@@ -597,6 +626,398 @@ fn root_005_abort_is_recorded() -> Result<(), Failed> {
             .flatten()
             .any(|e| ty(e) == "session.abort" && e.to_string().contains("POL-ROOT-005")),
         format!("{recs:#?}"),
+    )
+}
+
+// ---------------------------------------------------------------------------------------------
+// Open-file limit, guard start failure, slot fallback (PROC-SPAWN-012/013, GATE-GRD-025,
+// MAC-SLOT-004)
+
+fn nofile_hard() -> u64 {
+    let mut r: libc::rlimit = unsafe { std::mem::zeroed() };
+    unsafe { libc::getrlimit(libc::RLIMIT_NOFILE, &mut r) };
+    r.rlim_max
+}
+
+/// `with_worktree`, plus `n` more linked worktrees of the same repository.
+fn with_worktrees(w: &World, n: usize) -> (PathBuf, PathBuf) {
+    let (wt, common) = with_worktree(w);
+    for i in 0..n {
+        let dir = w.proj.parent().unwrap().join(format!("lane{i}"));
+        let o = Command::new("git")
+            .args(["worktree", "add", "-q", "--detach", dir.to_str().unwrap()])
+            .current_dir(&w.proj)
+            .env_remove("GIT_DIR")
+            .output()
+            .unwrap();
+        assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+    }
+    (wt, common)
+}
+
+/// The `reason` of the last session's `session.abort`, if it aborted.
+fn abort_reason(w: &World) -> Option<String> {
+    let recs = logs(w);
+    let e = recs.last()?.iter().find(|e| ty(e) == "session.abort")?;
+    let r = if e["reason"].is_string() {
+        &e["reason"]
+    } else {
+        &e["data"]["reason"]
+    };
+    r.as_str().map(str::to_string)
+}
+
+/// The one stderr line that mentions the guard; an error if none or several do.
+fn guard_line(stderr: &str) -> Result<String, Failed> {
+    let l: Vec<&str> = stderr.lines().filter(|l| l.contains("guard")).collect();
+    check(l.len() == 1, format!("guard lines: {l:?}"))?;
+    Ok(l[0].to_string())
+}
+
+/// The `warnings` of the last session's `sandbox.applied`.
+fn applied_warnings(w: &World) -> Vec<String> {
+    let recs = logs(w);
+    let Some(last) = recs.last() else {
+        return vec![];
+    };
+    last.iter()
+        .filter(|e| ty(e) == "sandbox.applied")
+        .flat_map(|e| {
+            let v = if e["warnings"].is_array() {
+                &e["warnings"]
+            } else {
+                &e["data"]["warnings"]
+            };
+            v.as_array()
+                .cloned()
+                .unwrap_or_default()
+                .into_iter()
+                .filter_map(|s| s.as_str().map(str::to_string))
+        })
+        .collect()
+}
+
+// Started with a soft limit of 256 (macOS's default), the agent sees 256 and the same hard
+// limit: the raise is the supervisor's alone.
+// @spec PROC-SPAWN-012, PROC-SPAWN-013
+fn spawn_013_agent_keeps_the_shell_limit() -> Result<(), Failed> {
+    let w = world();
+    let hard = nofile_hard().min(8192);
+    let proj = w.proj.clone();
+    let (r, l) = session_in_with(
+        &w,
+        &proj,
+        &["--non-interactive"],
+        "nofile",
+        Some((256, hard)),
+    );
+    check(r.code == 0, r.stderr.clone())?;
+    check(l == [format!("ok 256 {hard}")], format!("{l:?}"))
+}
+
+// A repository with 300 linked worktrees needs more descriptors than a soft limit of 256: the
+// session starts, the guard runs (a planted hook is quarantined), and nothing warns that the
+// guard is unavailable.
+// @spec PROC-SPAWN-012, GATE-GRD-025
+fn spawn_012_300_worktrees_under_a_256_soft_limit() -> Result<(), Failed> {
+    let w = world();
+    let (wt, common) = with_worktrees(&w, 300);
+    let hard = nofile_hard().min(8192);
+    let script = format!("create {}/hooks/post-merge", common.display());
+    let (r, l) = session_in_with(&w, &wt, &["--non-interactive"], &script, Some((256, hard)));
+    check(r.code == 0, r.stderr.clone())?;
+    check(l == ["ok"], format!("{l:?}"))?;
+    check(
+        !r.stderr.contains("guard unavailable") && !r.stderr.contains("can't start"),
+        r.stderr.clone(),
+    )?;
+    check(
+        r.stderr.contains("guard: 1 item(s) need review"),
+        r.stderr.clone(),
+    )?;
+    check(
+        !common.join("hooks/post-merge").exists(),
+        "the planted hook was quarantined",
+    )
+}
+
+// With the hard limit too low for the guard (300 worktrees, hard 200), the session stops before
+// the agent runs: exit 125, an error naming the guard and suggesting `ulimit -n`, a recorded
+// abort, and nothing left of the session in the shared baseline.
+// @spec GATE-GRD-025, CLI-RUN-004
+fn grd_025_out_of_descriptors_stops_before_the_agent() -> Result<(), Failed> {
+    let w = world();
+    let (wt, _common) = with_worktrees(&w, 300);
+    let (r, l) = session_in_with(
+        &w,
+        &wt,
+        &["--non-interactive"],
+        "print started",
+        Some((200, 200)),
+    );
+    check(r.code == 125, format!("exit {}: {}", r.code, r.stderr))?;
+    check(l.is_empty(), format!("the agent ran: {l:?}"))?;
+    let line = guard_line(&r.stderr)?;
+    check(line.starts_with("muzzle: "), line.clone())?;
+    check(line.contains("ulimit -n"), line.clone())?;
+    check(line.contains("Too many open files"), line.clone())?;
+    check(
+        abort_reason(&w).as_deref() == Some("guard_unavailable"),
+        format!("{:?}", abort_reason(&w)),
+    )?;
+    let repos = w.home.join(".local/state/muzzle/guard/repos");
+    let live: Vec<_> = walk_names(&repos)
+        .into_iter()
+        .filter(|n| n.ends_with(".live"))
+        .collect();
+    check(live.is_empty(), format!("live files left: {live:?}"))
+}
+
+fn walk_names(dir: &std::path::Path) -> Vec<String> {
+    let mut out = vec![];
+    if let Ok(rd) = std::fs::read_dir(dir) {
+        for e in rd.flatten() {
+            let p = e.path();
+            if p.is_dir() {
+                out.extend(walk_names(&p));
+            } else {
+                out.push(e.file_name().to_string_lossy().into_owned());
+            }
+        }
+    }
+    out
+}
+
+// Any other start failure stops the session too: the guard's state dir is a file. The error
+// names the cause and doesn't suggest `ulimit -n`.
+// @spec GATE-GRD-025
+fn grd_025_any_guard_start_failure_stops_before_the_agent() -> Result<(), Failed> {
+    let w = world();
+    let state = w.home.join(".local/state/muzzle");
+    std::fs::create_dir_all(&state).unwrap();
+    std::fs::write(state.join("guard"), "not a dir").unwrap();
+    let r = session(&w, &[], &["--non-interactive"], "print started");
+    check(r.code == 125, format!("exit {}: {}", r.code, r.stderr))?;
+    check(probe_lines(&w).is_empty(), "the agent ran")?;
+    let line = guard_line(&r.stderr)?;
+    check(line.starts_with("muzzle: "), line.clone())?;
+    check(line.contains("Not a directory"), line.clone())?;
+    check(!line.contains("ulimit"), line.clone())?;
+    check(
+        abort_reason(&w).as_deref() == Some("guard_unavailable"),
+        format!("{:?}", abort_reason(&w)),
+    )?;
+    // Nothing was left held: with the cause gone, the next session starts, and on macOS it gets
+    // a slot (no fallback warning).
+    std::fs::remove_file(state.join("guard")).unwrap();
+    let r = session(&w, &[], &["--non-interactive"], "print again");
+    check(r.code == 0, r.stderr.clone())?;
+    check(
+        probe_lines(&w) == ["ok again"],
+        format!("{:?}", probe_lines(&w)),
+    )?;
+    check(
+        !applied_warnings(&w).iter().any(|s| s.contains("slot")),
+        format!("{:?}", applied_warnings(&w)),
+    )
+}
+
+// A session that can't join the shared baseline leaves the live session on the repository
+// alone: its guard keeps working (a hook it plants after the failed join is quarantined) and
+// it ends normally.
+// @spec GATE-GRD-025, GATE-GRD-020
+fn grd_025_failed_join_leaves_a_live_session_guarded() -> Result<(), Failed> {
+    let w = world();
+    let (wt, common) = with_worktrees(&w, 300);
+    let lane = w.proj.parent().unwrap().join("lane0");
+    let script = format!("sleep 4000 ; create {}/hooks/post-merge", common.display());
+    let (a, b) = std::thread::scope(|s| {
+        let a = s.spawn(|| session_in_with(&w, &wt, &["--non-interactive"], &script, None));
+        std::thread::sleep(std::time::Duration::from_millis(1500));
+        let b = session_in_with(
+            &w,
+            &lane,
+            &["--non-interactive"],
+            "print started",
+            Some((200, 200)),
+        );
+        (a.join().unwrap(), b)
+    });
+    check(
+        b.0.code == 125,
+        format!("B exit {}: {}", b.0.code, b.0.stderr),
+    )?;
+    check(b.1.is_empty(), format!("B's agent ran: {:?}", b.1))?;
+    check(a.0.code == 0, a.0.stderr.clone())?;
+    check(a.1 == ["ok", "ok"], format!("{:?}", a.1))?;
+    check(
+        !common.join("hooks/post-merge").exists(),
+        "A's planted hook was quarantined",
+    )
+}
+
+// Attack: an agent fills the shared git dir with 300 worktree entries so the next session's
+// guard needs more descriptors than the shell allows. Under a 256 soft limit the next session
+// is still guarded; with a hard limit too low it refuses to start. It never runs unguarded.
+// @spec GATE-GRD-025, PROC-SPAWN-012
+fn grd_025_agent_inflated_worktrees_never_leave_a_session_unguarded() -> Result<(), Failed> {
+    let w = world();
+    let (wt, common) = with_worktree(&w);
+    let (r, l) = session_in(
+        &w,
+        &wt,
+        &["--non-interactive"],
+        &format!("mkdirs {}/worktrees 300", common.display()),
+    );
+    check(r.code == 0, r.stderr.clone())?;
+    check(l == ["ok"], format!("{l:?}"))?;
+    let hard = nofile_hard().min(8192);
+    let (r, l) = session_in_with(
+        &w,
+        &wt,
+        &["--non-interactive"],
+        &format!("create {}/hooks/post-merge", common.display()),
+        Some((256, hard)),
+    );
+    check(r.code == 0, r.stderr.clone())?;
+    check(l == ["ok"], format!("{l:?}"))?;
+    check(
+        !r.stderr.contains("guard unavailable") && !r.stderr.contains("can't start"),
+        r.stderr.clone(),
+    )?;
+    check(
+        r.stderr.contains("guard: 1 item(s) need review"),
+        r.stderr.clone(),
+    )?;
+    check(
+        !common.join("hooks/post-merge").exists(),
+        "the hook was quarantined",
+    )?;
+    let (r, l) = session_in_with(
+        &w,
+        &wt,
+        &["--non-interactive"],
+        &format!("create {}/hooks/post-merge", common.display()),
+        Some((200, 200)),
+    );
+    check(r.code == 125, format!("exit {}: {}", r.code, r.stderr))?;
+    check(l.is_empty(), format!("the agent ran unguarded: {l:?}"))?;
+    check(
+        !common.join("hooks/post-merge").exists(),
+        "no hook was planted",
+    )
+}
+
+// The agent may still raise its own soft limit up to the hard limit (the Go runtime does at
+// start): the restore is a starting value, not a cap.
+// @spec PROC-SPAWN-013
+fn spawn_013_agent_may_raise_its_own_limit() -> Result<(), Failed> {
+    let w = world();
+    let hard = nofile_hard().min(8192);
+    let proj = w.proj.clone();
+    let (r, l) = session_in_with(
+        &w,
+        &proj,
+        &["--non-interactive"],
+        "setnofile hard ; nofile",
+        Some((256, hard)),
+    );
+    check(r.code == 0, r.stderr.clone())?;
+    check(
+        l == ["ok".to_string(), format!("ok {hard} {hard}")],
+        format!("{l:?}"),
+    )
+}
+
+// A project that isn't a git repository has nothing for the guard to fail on: it starts.
+// @spec GATE-GRD-025
+fn grd_025_project_without_git_still_starts() -> Result<(), Failed> {
+    let w = world();
+    std::fs::remove_dir_all(w.proj.join(".git")).unwrap();
+    let r = session(&w, &[], &["--non-interactive"], "print started");
+    check(r.code == 0, r.stderr.clone())?;
+    check(
+        probe_lines(&w) == ["ok started"],
+        format!("{:?}", probe_lines(&w)),
+    )
+}
+
+// All 16 slots held by other sessions: sessions run on the fallback, record the warning in
+// `sandbox.applied` exactly once each, and print nothing about slots, two of them at once too.
+// With a free slot, before and after, no such warning. Linux has no slots: never a warning.
+// @spec MAC-SLOT-004
+fn slot_004_fallback_recorded_not_printed() -> Result<(), Failed> {
+    let w = world();
+    let r = session(&w, &[], &["--non-interactive"], "exit 0");
+    check(r.code == 0, r.stderr.clone())?;
+    check(
+        !applied_warnings(&w).iter().any(|s| s.contains("slot")),
+        format!("{:?}", applied_warnings(&w)),
+    )?;
+    if !cfg!(target_os = "macos") {
+        return Ok(());
+    }
+    let slots = w.home.join(".local/state/muzzle/slots");
+    let held: Vec<std::fs::File> = (0..16)
+        .map(|k| {
+            let f = std::fs::OpenOptions::new()
+                .read(true)
+                .write(true)
+                .create(true)
+                .truncate(false)
+                .open(slots.join(format!("{k}.lock")))
+                .unwrap();
+            use std::os::fd::AsRawFd;
+            assert_eq!(
+                unsafe { libc::flock(f.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) },
+                0
+            );
+            f
+        })
+        .collect();
+    let other = w.proj.parent().unwrap().join("proj2");
+    std::fs::create_dir_all(other.join(".git")).unwrap();
+    let proj = w.proj.clone();
+    let (a, b) = std::thread::scope(|s| {
+        let a = s.spawn(|| session_in(&w, &proj, &["--non-interactive"], "print one"));
+        let b = session_in(&w, &other, &["--non-interactive"], "print two");
+        (a.join().unwrap(), b)
+    });
+    drop(held);
+    for (r, l, want) in [(&a.0, &a.1, "ok one"), (&b.0, &b.1, "ok two")] {
+        check(r.code == 0, r.stderr.clone())?;
+        check(!r.stderr.contains("slot"), r.stderr.clone())?;
+        check(l == &[want.to_string()], format!("{l:?}"))?;
+    }
+    let want =
+        "all 16 session slots are in use; this session's profile is compiled without the cache";
+    let per: Vec<usize> = logs(&w)
+        .iter()
+        .map(|log| {
+            log.iter()
+                .filter(|e| ty(e) == "sandbox.applied")
+                .flat_map(|e| {
+                    let v = if e["warnings"].is_array() {
+                        &e["warnings"]
+                    } else {
+                        &e["data"]["warnings"]
+                    };
+                    v.as_array().cloned().unwrap_or_default()
+                })
+                .filter(|v| v.as_str() == Some(want))
+                .count()
+        })
+        .collect();
+    check(
+        per.iter().filter(|n| **n == 1).count() == 2 && per.iter().all(|n| *n <= 1),
+        format!("slot warnings per session: {per:?}"),
+    )?;
+    // Slots free again: the next session has no warning.
+    let r = session(&w, &[], &["--non-interactive"], "exit 0");
+    check(r.code == 0, r.stderr.clone())?;
+    check(
+        !applied_warnings(&w).iter().any(|s| s.contains("slot")),
+        format!("{:?}", applied_warnings(&w)),
     )
 }
 
@@ -1066,6 +1487,42 @@ fn main() {
             grd_022_agent_prune_and_hook_in_a_worktree_session,
         ),
         t("root_005_abort_is_recorded", root_005_abort_is_recorded),
+        t(
+            "spawn_013_agent_keeps_the_shell_limit",
+            spawn_013_agent_keeps_the_shell_limit,
+        ),
+        t(
+            "spawn_012_300_worktrees_under_a_256_soft_limit",
+            spawn_012_300_worktrees_under_a_256_soft_limit,
+        ),
+        t(
+            "grd_025_out_of_descriptors_stops_before_the_agent",
+            grd_025_out_of_descriptors_stops_before_the_agent,
+        ),
+        t(
+            "grd_025_any_guard_start_failure_stops_before_the_agent",
+            grd_025_any_guard_start_failure_stops_before_the_agent,
+        ),
+        t(
+            "grd_025_project_without_git_still_starts",
+            grd_025_project_without_git_still_starts,
+        ),
+        t(
+            "grd_025_failed_join_leaves_a_live_session_guarded",
+            grd_025_failed_join_leaves_a_live_session_guarded,
+        ),
+        t(
+            "grd_025_agent_inflated_worktrees_never_leave_a_session_unguarded",
+            grd_025_agent_inflated_worktrees_never_leave_a_session_unguarded,
+        ),
+        t(
+            "spawn_013_agent_may_raise_its_own_limit",
+            spawn_013_agent_may_raise_its_own_limit,
+        ),
+        t(
+            "slot_004_fallback_recorded_not_printed",
+            slot_004_fallback_recorded_not_printed,
+        ),
         t(
             "nest_001_session_var_and_exit",
             nest_001_session_var_and_exit,

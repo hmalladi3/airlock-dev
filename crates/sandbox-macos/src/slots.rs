@@ -54,6 +54,13 @@ impl Claim {
             Claim::Fallback { marker, .. } => marker,
         }
     }
+    /// The fallback's warning, `None` for a slot (MAC-SLOT-004).
+    pub fn warning(&self) -> Option<&str> {
+        match self {
+            Claim::Slot(_) => None,
+            Claim::Fallback { warning, .. } => Some(warning),
+        }
+    }
     /// The slot index, `None` for the fallback.
     pub fn index(&self) -> Option<u32> {
         match self {

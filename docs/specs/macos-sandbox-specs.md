@@ -16,13 +16,13 @@ Terms used throughout:
 - [x] **MAC-SLOT-002**: When a slot is used for the first time, the system shall choose its proxy port at random from 49152–65535 and persist it in `<state dir>/slots/ports.toml`.
 - [x] **MAC-SLOT-003**: At session start, the system shall empty the slot's temp dir `<state dir>/slots/<k>/tmp` without following symlinks, and set `TMPDIR` in the agent's environment to it.
 - [x] **MAC-SLOT-006**: When a session that claimed a slot ends, the system shall empty the slot's temp dir without following symlinks before releasing the slot, so the next session's start-time emptying (MAC-SLOT-003) normally finds it empty.
-- [x] **MAC-SLOT-004**: If no slot can be claimed, then the system shall use an ephemeral proxy port, a per-session temp dir and an uncached profile compile, and shall record a `sandbox.applied` warning.
+- [x] **MAC-SLOT-004**: If no slot can be claimed, then the system shall use an ephemeral proxy port, a per-session temp dir and an uncached profile compile, and shall record a `sandbox.applied` warning naming the 16 slots in use, without printing it on the terminal.
 - [x] **MAC-SLOT-005**: The profile shall contain no value that varies between sessions that use the same slot and the same resolved policy.
 - [x] **MAC-SLOT-007**: When emptying a slot's temp dir (MAC-SLOT-003, MAC-SLOT-006), the system shall add owner write and search permission to each directory it descends into (Go's module cache is read-only) before removing its entries, without following symlinks; if the temp dir still can't be emptied at session start, it shall skip that slot and try the next one.
 - [x] **MAC-CACHE-001**: The system shall look up compiled profile bytecode at `<state dir>/sbcache/<profile_sha256>-<slot>-<os_build>.sb.bin`, where `profile_sha256` is the SHA-256 of the generated profile text, and verify the bytecode against its stored SHA-256 before use.
 - [x] **MAC-CACHE-002**: If no valid cached bytecode exists, or applying cached bytecode fails, then the system shall compile the profile, store the bytecode and its SHA-256 in the cache, and use the new bytecode.
 - [x] **MAC-CACHE-003**: The system shall compile the profile in the supervisor before `fork`. The pre-exec child shall only apply ready bytecode with `sandbox_apply`.
-- [x] **MAC-CACHE-004**: If `sandbox_compile_string` or `sandbox_apply` cannot be resolved at runtime, then the system shall apply the profile text with `sandbox_init` in the child, and record a `sandbox.applied` warning.
+- [x] **MAC-CACHE-004**: If `sandbox_compile_string` or `sandbox_apply` cannot be resolved at runtime, then the system shall apply the profile text with `sandbox_init` in the child, record a `sandbox.applied` warning, and print it as a warning notice (CLI-OUT-002).
 - [x] **MAC-CACHE-005**: If compiling or applying the profile fails by every available method, then the system shall abort the session.
 
 ## Profile: Base Operations
