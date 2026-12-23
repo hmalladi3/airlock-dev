@@ -1649,7 +1649,15 @@ fn grd_020_lock_not_inherited_by_child_processes() {
     assert!(!lock_free(&live), "held while the session runs");
     let mut child = Cmd::new("sleep").arg("30").spawn().unwrap();
     g.stop();
-    let free = lock_free(&live);
+    // Other tests in this process fork children; between fork and exec each briefly holds a
+    // copy of every descriptor, close-on-exec or not. An inherited lock would last the 30 s the
+    // child lives, so a few seconds of retrying still tells the two apart.
+    let t0 = Instant::now();
+    let mut free = lock_free(&live);
+    while !free && t0.elapsed() < Duration::from_secs(3) {
+        std::thread::sleep(Duration::from_millis(50));
+        free = lock_free(&live);
+    }
     child.kill().unwrap();
     child.wait().unwrap();
     assert!(free, "a child process still holds the session's lock");
