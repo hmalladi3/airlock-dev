@@ -1484,7 +1484,10 @@ pub fn run(args: RunArgs, env: SessionEnv) -> i32 {
         broker: Mutex::new(None),
         cancel: Cancel::default(),
         degraded: AtomicBool::new(false),
-        gitdir: root.join(".git"),
+        // A linked worktree's objects live in its common dir (GATE-PUSH-007).
+        gitdir: gate::guard::resolve_set(&root, &[])
+            .gitdir
+            .unwrap_or_else(|| root.join(".git")),
         protected_refs: gate::protected_refs(&policy),
         remotes: gate::guard::project_remotes(&root)
             .iter()

@@ -267,6 +267,74 @@ fn jour_005_failure_shows_the_step_and_the_screen() {
     );
 }
 
+fn all_journeys() -> Vec<Journey> {
+    let mut all: Vec<Journey> = vec![];
+    for e in std::fs::read_dir(repo().join("journeys"))
+        .unwrap()
+        .flatten()
+    {
+        if e.path().extension().is_some_and(|x| x == "toml") {
+            all.extend(journeys::parse(&std::fs::read_to_string(e.path()).unwrap()).unwrap());
+        }
+    }
+    all
+}
+
+fn journey_text(j: &Journey) -> String {
+    let steps: Vec<String> = j.steps.iter().map(|s| format!("{s:?}")).collect();
+    format!("{} | {} | {}", j.name, j.setup.join(" "), steps.join(" "))
+}
+
+// @spec REL-JOUR-009
+#[test]
+fn jour_009_parallel_worktree_recipe() {
+    let all = all_journeys();
+    let text: Vec<String> = all.iter().map(journey_text).collect();
+    // Both OSes: no platform filter on these journeys.
+    let recipe = all
+        .iter()
+        .zip(&text)
+        .find(|(_, t)| t.contains("git worktree add -q ../lane") && t.contains("drop-lane2"))
+        .expect("the parallel worktree journey");
+    assert_eq!(
+        recipe.0.platforms,
+        ["macos", "linux"],
+        "runs on macOS and Linux"
+    );
+    let t = recipe.1;
+    for want in [
+        // Two unattended agents at once, each in a worktree outside the main checkout.
+        "cd ~/lane1 && muzzle run --non-interactive",
+        "cd ~/lane2 && muzzle run --non-interactive",
+        ") &",
+        "wait",
+        // Each commits, pushes its branch and opens a pull request at the stand-in, undenied.
+        "commit push-branch pr-here",
+        "log -1 lane1",
+        "log -1 lane2",
+        "createPullRequest",
+        "remote: muzzle:",
+        "denied_noninteractive",
+        // A hook planted in the shared git dir is quarantined.
+        "hook-shared",
+        "hook-quarantined",
+        "HOOK-PRESENT",
+        // A deleted entry comes back; one removed on the host doesn't.
+        "worktree remove --force ../lane3",
+        "entries: lane1 lane2 ",
+        "worktree_entry",
+    ] {
+        assert!(t.contains(want), "{want:?} in the worktree journey");
+    }
+    let broken = text
+        .iter()
+        .find(|t| t.contains("mv ../lane4 ../lane4-moved"))
+        .expect("the broken-link journey");
+    for want in ["git worktree repair", "exit=125", "claude: task"] {
+        assert!(broken.contains(want), "{want:?} in the broken-link journey");
+    }
+}
+
 // @spec REL-JOUR-006
 #[test]
 fn jour_006_the_journeys_cover_day_one() {

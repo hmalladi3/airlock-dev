@@ -89,6 +89,19 @@ Under `--unsafe-no-kernel-sandbox`, none of muzzle's files are kernel-protected 
 
 The walk ends *before* the canonical home and at `/`. If neither marker is found, the current directory is the root. A root equal to the canonical home, to `/`, or to an ancestor of home fails resolution. An `muzzle.toml` above a repository's `.git` therefore never captures sibling repositories.
 
+### Linked worktrees
+
+A checkout made with `git worktree add ../x` keeps almost nothing of git in `{project}`. Its `.git` is a one-line file pointing at an admin dir `<common>/worktrees/<name>/` inside the main repository's git dir (the **common dir**), and git reads and writes objects, refs, the index and config there. Without access to it, every git command in the session fails, and GATE can read neither the remotes nor the hooks. One agent per worktree is the guide's own recipe for running many agents on one repository (REL), so a worktree must work like an ordinary checkout.
+
+- **When the project is a linked worktree,** the built-in base layer grants `write` on its canonical common dir. A linked worktree is recognized by the same test as trust sharing (POL-TRUST-012): `{project}/.git` is a file naming a gitdir under `<common>/worktrees/`, and that gitdir's `gitdir` file names `{project}/.git`. Only `git worktree add` in the real repository writes that pair, so a cloned repository can't name an arbitrary directory with a `.git` file and get it granted. The common dir is the parent of `worktrees/` in that verified path; git's `commondir` file is not consulted. Either file may hold a relative path (git 2.48+ with `worktree.useRelativePaths`); each resolves against the directory holding its file, and the comparison is between canonical paths, so a checkout reached through a symlink passes and a moved one fails. A symlinked entry in the common dir can't widen the grant: the back-pointer must sit where the agent couldn't write it, so the grant lands only on a directory the agent can already write.
+- **The whole common dir, not parts of it.** git creates lock files (`config.lock`, `packed-refs.lock`) in the common dir's root, and a Landlock grant on a directory covers everything below it, so on Linux any grant that lets git work also covers `hooks/` and `config`. The same grant on both OSes keeps them identical. A checkout's own `.git` inside `{project}` is already fully writable, so this matches the ordinary case: GATE's Project Guard covers the common dir's hooks and config exactly as it covers an in-project `.git`. Other worktrees' admin dirs and local branches are writable too. An agent can disturb another worktree's git state, as it could in a single checkout; it can't reach another worktree's files.
+- **A worktree that can't be granted stops the session before spawn** (exit 125, with the reason and the fix). This happens when `{project}/.git` names a gitdir under a `worktrees/` dir but the back-pointer check fails (the repository or the worktree was moved: `git worktree repair`), or when the common dir can't be granted: it is, lies inside or contains a protected or persistence path (a write grant above a sealed path is rejected for every grant), contains muzzle's own dirs, or is the home or an ancestor of it. A common dir under `/tmp` is granted like any other: on Linux, a grant under `/tmp` turns the private `/tmp` off (LNX § Private `/tmp`), so the repository stays visible (user decision 2026-12-22). git can't work there, every push would count as foreign, and an unattended run would spend a whole agent run finding that out. A `.git` file that names no `worktrees/` dir (a submodule) is left as before: no grant, and the session starts.
+- **Fixed for the session.** The grant is decided once at session start. Rewriting `{project}/.git` during the session changes no grant (GATE re-resolves only what it guards).
+- **No denies inside it.** Like `{project}`, the common dir can't hold `deny` or `deny_write` entries (POL-MERGE-006), because Landlock can't revoke access beneath a granted directory.
+- **Nothing else of the main checkout.** Only the common dir is granted: the main checkout's working tree and other worktrees' working trees are not.
+- `policy explain` lists the grant with its provenance (`builtin: linked worktree`).
+- **Submodules are not covered.** A submodule checkout's `.git` file points into `<superproject>/.git/modules/`, with no back-pointer pair to verify. Open question.
+
 ## File Syntax
 
 TOML, with `deny_unknown_fields` everywhere. The file size limit is 256 KiB. An empty file is an empty layer. A leading UTF-8 byte-order mark is rejected rather than silently stripped, because the trusted bytes and the parsed bytes must be the same.
@@ -353,6 +366,7 @@ When the writer **creates** `muzzle.toml` during a session that used a preset hi
 | Env var expansion in paths | Not supported | `$VAR` | Policy must not depend on ambient state. |
 | Hot reload | None; policy fixed per session | Watch and re-resolve | No disagreement between the sandbox's and proxy's views of policy. Break-glass covers changes within a session. |
 | Config location on macOS | XDG on both OSes | `~/Library/Application Support` | One documented path for both platforms. |
+| Linked worktree's git dir | Built-in `write` on the whole verified common dir, guarded by GATE like an in-project `.git` | Only `objects/`, `refs/`, `logs/` and the own admin dir; whole dir on Linux and a deny on other worktrees' admin dirs on macOS; no grant (worktrees unsupported) | Lock files in the common dir's root and Landlock's inheritance make any working Linux grant the whole dir; the same grant on both OSes keeps parity; an in-project `.git` is already writable and guarded. User decision 2026-12-22 (bench smoke lanes found every git step failing in worktrees). |
 
 ## Open Questions & Future Decisions
 
@@ -368,6 +382,7 @@ When the writer **creates** `muzzle.toml` during a session that used a preset hi
 ### Deferred
 1. **Allow ceilings for managed layers** ("only these domains, whatever local allows say"). Not in v1 merge. The enterprise build will need a resolver strategy, or a later POL change.
 2. **Presets referencing presets** (`extends` chains). Disallowed in v1 to keep resolution flat.
+3. **Submodule checkouts as the project.** A submodule's `.git` file points into `<superproject>/.git/modules/<name>` with no back-pointer pair to verify, so its git dir gets no grant and git fails there. Needs its own verification rule before any grant.
 
 ## References
 

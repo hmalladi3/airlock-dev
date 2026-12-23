@@ -517,6 +517,17 @@ fn run_op(w: &[&str], sock: &mut libc::c_int) -> String {
                 "ok".into()
             }
             "print" => format!("ok {}", w[1..].join(" ")),
+            // Run a program to completion: `ok <exit code>`, or the spawn error.
+            "run" => match std::process::Command::new(w[1])
+                .args(&w[2..])
+                .stdin(std::process::Stdio::null())
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null())
+                .status()
+            {
+                Ok(st) => format!("ok {}", st.code().unwrap_or(-1)),
+                Err(e) => format!("errno {}", e.raw_os_error().unwrap_or(-1)),
+            },
             // A client that sends the proxy no credentials (a plain JVM): `CONNECT <target>` to
             // the proxy named by `HTTPS_PROXY`, ignoring its userinfo; the response's status.
             "proxy_nocreds" => {

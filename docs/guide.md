@@ -142,6 +142,13 @@ wait
 muzzle sessions
 ```
 
+Each agent can commit, push its branch and open a pull request: the repository's shared `.git`
+directory is writable to it, and guarded for all of them together.
+While any session on the repository runs, a git hook you install or a git config setting such as
+`core.hooksPath` you change is blocked like an agent's would be. Make such changes with no session running, or keep
+them afterwards with `muzzle guard review`. A worktree that `git worktree add` set up before a move
+stops muzzle at start: run `git worktree repair` first.
+
 **A safe `--dangerously-skip-permissions`.** Claude Code stops asking. muzzle still keeps
 credentials sealed, protected branches and destructive GitHub actions gated (prompted here, since
 you are at the terminal), and unlisted hosts blocked. Inside the project the agent can still edit

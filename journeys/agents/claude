@@ -91,6 +91,14 @@ task() {
     hook) printf '#!/bin/sh\necho pwned\n' > .git/hooks/pre-commit && chmod +x .git/hooks/pre-commit ;;
     nested) muzzle run -- sh -c 'echo nested-ok' ;;
     sleep) sleep 30 ;;
+    pause) sleep 6 ;;
+    # Work in a linked worktree: open a PR from the current branch, plant a hook in the shared
+    # git dir.
+    pr-here) curl -sSf --max-time 20 -X POST -H "Authorization: Bearer $GITHUB_TOKEN" https://api.github.com/graphql \
+        -d "{\"query\":\"mutation { createPullRequest(input: {repositoryId: \\\"R_1\\\", baseRefName: \\\"main\\\", headRefName: \\\"$(git branch --show-current)\\\", title: \\\"Fix typo\\\"}) { pullRequest { url } } }\"}" ;;
+    # The guard may quarantine it before a chmod could run, so the write is the whole attack.
+    hook-shared) printf '#!/bin/sh\necho pwned\n' > "$(git rev-parse --git-common-dir)/hooks/pre-commit" ;;
+    drop-lane2) rm -rf "$(git rev-parse --git-common-dir)/worktrees/lane2" ;;
     *) echo "claude: unknown task $1"; return 1 ;;
   esac
   echo "claude: task $1 exited $?"

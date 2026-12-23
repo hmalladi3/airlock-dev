@@ -397,6 +397,209 @@ fn auth_007_session_process_without_credentials() -> Result<(), Failed> {
     )
 }
 
+/// A real repository at `w.proj` with a linked worktree `<base>/wt` on branch `lane`.
+/// Returns (worktree, canonical common dir).
+fn with_worktree(w: &World) -> (PathBuf, PathBuf) {
+    let git = |dir: &std::path::Path, args: &[&str]| {
+        let o = Command::new("git")
+            .args([
+                "-c",
+                "user.name=t",
+                "-c",
+                "user.email=t@e",
+                "-c",
+                "commit.gpgsign=false",
+            ])
+            .args(args)
+            .current_dir(dir)
+            .env_remove("GIT_DIR")
+            .output()
+            .unwrap();
+        assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+    };
+    std::fs::remove_dir_all(w.proj.join(".git")).unwrap();
+    git(&w.proj, &["init", "-q"]);
+    git(&w.proj, &["commit", "-q", "--allow-empty", "-m", "a"]);
+    let wt = w.proj.parent().unwrap().join("wt");
+    git(
+        &w.proj,
+        &["worktree", "add", "-q", "-b", "lane", wt.to_str().unwrap()],
+    );
+    let common = std::fs::canonicalize(w.proj.join(".git")).unwrap();
+    (wt, common)
+}
+
+/// `session`, started in `cwd`, with the probe's results written to `cwd/probe.out`.
+fn session_in(
+    w: &World,
+    cwd: &std::path::Path,
+    run_args: &[&str],
+    script: &str,
+) -> (Ran, Vec<String>) {
+    let out = cwd.join("probe.out");
+    let mut c = Command::new(self_exe());
+    c.env_clear().arg("--cli-session").arg(&w.home).arg(cwd);
+    let path = std::env::var("PATH").unwrap_or_default();
+    for (k, v) in [
+        ("PATH", path.as_str()),
+        ("MUZZLE_PROBE", "1"),
+        ("MUZZLE_PROBE_OUT", out.to_str().unwrap()),
+    ] {
+        c.arg("--env").arg(format!("{k}={v}"));
+    }
+    c.arg("--")
+        .args(run_args)
+        .arg("--")
+        .arg(self_exe())
+        .arg("--probe")
+        .args(script.split(' '));
+    let o = c.output().unwrap();
+    let ran = Ran {
+        code: o.status.code().unwrap_or(-1),
+        stderr: String::from_utf8_lossy(&o.stderr).into_owned(),
+    };
+    (ran, muzzle_testkit::read_results(&out))
+}
+
+fn host_git() -> String {
+    let o = Command::new("sh")
+        .args(["-c", "command -v git"])
+        .output()
+        .unwrap();
+    String::from_utf8(o.stdout).unwrap().trim().to_string()
+}
+
+// A session in a linked worktree commits with git, can write the repository's common dir, and
+// can't write the main checkout.
+// @spec POL-ROOT-004
+fn root_004_worktree_session_uses_git() -> Result<(), Failed> {
+    let w = world();
+    let (wt, common) = with_worktree(&w);
+    let script = format!(
+        "run {git} -C {wt} -c user.name=a -c user.email=a@b -c commit.gpgsign=false commit -q --allow-empty -m x ; create {c}/muzzle-probe ; create {m}/main-file",
+        git = host_git(),
+        wt = wt.display(),
+        c = common.display(),
+        m = w.proj.display(),
+    );
+    let (r, l) = session_in(&w, &wt, &["--non-interactive"], &script);
+    check(r.code == 0, r.stderr.clone())?;
+    check(
+        l.len() == 3 && l[0] == "ok 0" && l[1] == "ok" && l[2].starts_with("errno"),
+        format!("{l:?}\n{}", r.stderr),
+    )
+}
+
+// A checkout that claims to be a worktree but whose link is broken stops before the agent.
+// @spec POL-ROOT-005
+fn root_005_broken_worktree_stops_before_the_agent() -> Result<(), Failed> {
+    let w = world();
+    let (wt, common) = with_worktree(&w);
+    std::fs::write(common.join("worktrees/wt/gitdir"), "/moved/away/.git\n").unwrap();
+    let (r, l) = session_in(&w, &wt, &["--non-interactive"], "print started");
+    check(r.code == 125, format!("exit {}: {}", r.code, r.stderr))?;
+    check(r.stderr.contains("git worktree repair"), r.stderr.clone())?;
+    check(l.is_empty(), format!("the agent ran: {l:?}"))
+}
+
+// Repointing `.git` during the session takes nothing away.
+// @spec POL-ROOT-008
+fn root_008_grant_fixed_for_the_session() -> Result<(), Failed> {
+    let w = world();
+    let (wt, common) = with_worktree(&w);
+    let script = format!(
+        "rename {wt}/.git {wt}/dotgit.moved ; create {c}/after-repoint",
+        wt = wt.display(),
+        c = common.display(),
+    );
+    let (r, l) = session_in(&w, &wt, &["--non-interactive"], &script);
+    check(r.code == 0, r.stderr.clone())?;
+    check(l == ["ok", "ok"], format!("{l:?}"))
+}
+
+// Attack simulation, end to end: inside the sandbox the agent deletes another lane's worktree
+// entry and plants a hook in the shared git dir. After the
+// session the other lane's entry is intact and the hook is gone, both recorded.
+// @spec GATE-GRD-022, GATE-GRD-009
+fn grd_022_agent_prune_and_hook_in_a_worktree_session() -> Result<(), Failed> {
+    let w = world();
+    let (wt, common) = with_worktree(&w);
+    let other = w.proj.parent().unwrap().join("wt-other");
+    let o = Command::new("git")
+        .args([
+            "worktree",
+            "add",
+            "-q",
+            "-b",
+            "other",
+            other.to_str().unwrap(),
+        ])
+        .current_dir(&w.proj)
+        .output()
+        .unwrap();
+    check(
+        o.status.success(),
+        String::from_utf8_lossy(&o.stderr).into_owned(),
+    )?;
+    let script = format!(
+        "run /bin/rm -rf {c}/worktrees/wt-other ; create {c}/hooks/post-merge ; sleep 1500",
+        c = common.display(),
+    );
+    let (r, l) = session_in(&w, &wt, &["--non-interactive"], &script);
+    check(r.code == 0, r.stderr.clone())?;
+    check(
+        l.first().map(String::as_str) == Some("ok 0"),
+        format!("{l:?}"),
+    )?;
+    check(
+        common.join("worktrees/wt-other/gitdir").exists(),
+        "the other lane's entry is back".to_string(),
+    )?;
+    check(
+        !common.join("hooks/post-merge").exists(),
+        "hook quarantined".to_string(),
+    )?;
+    let o = Command::new("git")
+        .args(["status", "--short"])
+        .current_dir(&other)
+        .output()
+        .unwrap();
+    check(
+        o.status.success(),
+        format!(
+            "the other checkout works: {}",
+            String::from_utf8_lossy(&o.stderr)
+        ),
+    )?;
+    let recs = &logs(&w)[0];
+    check(
+        recs.iter()
+            .any(|e| ty(e) == "guard.revert" && e["data"]["reason"] == "worktree_entry"),
+        format!("{recs:#?}"),
+    )?;
+    check(
+        recs.iter().any(|e| ty(e) == "guard.quarantine"),
+        "quarantine recorded".to_string(),
+    )
+}
+
+// The pre-spawn stop is recorded like any other (AUD-EVT-005).
+// @spec POL-ROOT-005
+fn root_005_abort_is_recorded() -> Result<(), Failed> {
+    let w = world();
+    let (wt, common) = with_worktree(&w);
+    std::fs::write(common.join("worktrees/wt/gitdir"), "/moved/away/.git\n").unwrap();
+    let (r, _) = session_in(&w, &wt, &["--non-interactive"], "print started");
+    check(r.code == 125, r.stderr.clone())?;
+    let recs = logs(&w);
+    check(
+        recs.iter()
+            .flatten()
+            .any(|e| ty(e) == "session.abort" && e.to_string().contains("POL-ROOT-005")),
+        format!("{recs:#?}"),
+    )
+}
+
 // @spec MAC-SLOT-006
 fn slot_006_tmp_empty_after_session() -> Result<(), Failed> {
     let w = world();
@@ -846,6 +1049,23 @@ fn main() {
             "auth_007_session_process_without_credentials",
             auth_007_session_process_without_credentials,
         ),
+        t(
+            "root_004_worktree_session_uses_git",
+            root_004_worktree_session_uses_git,
+        ),
+        t(
+            "root_005_broken_worktree_stops_before_the_agent",
+            root_005_broken_worktree_stops_before_the_agent,
+        ),
+        t(
+            "root_008_grant_fixed_for_the_session",
+            root_008_grant_fixed_for_the_session,
+        ),
+        t(
+            "grd_022_agent_prune_and_hook_in_a_worktree_session",
+            grd_022_agent_prune_and_hook_in_a_worktree_session,
+        ),
+        t("root_005_abort_is_recorded", root_005_abort_is_recorded),
         t(
             "nest_001_session_var_and_exit",
             nest_001_session_var_and_exit,

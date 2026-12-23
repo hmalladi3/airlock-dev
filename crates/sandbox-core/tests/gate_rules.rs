@@ -916,6 +916,46 @@ fn lim() -> WalkLimits {
 
 // @spec GATE-PUSH-007
 #[test]
+fn push_007_linked_worktree_reads_the_common_dirs_objects() {
+    let r = Repo::new();
+    let a = r.commit("a");
+    let wt = r.dir.join("wt");
+    r.git(&["worktree", "add", "-q", "-b", "lane", wt.to_str().unwrap()]);
+    let in_wt = |args: &[&str]| -> String {
+        let o = Cmd::new("git")
+            .args([
+                "-c",
+                "user.name=t",
+                "-c",
+                "user.email=t@e",
+                "-c",
+                "commit.gpgsign=false",
+            ])
+            .args(args)
+            .current_dir(&wt)
+            .env_remove("GIT_DIR")
+            .output()
+            .unwrap();
+        assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+        String::from_utf8(o.stdout).unwrap().trim().to_string()
+    };
+    in_wt(&["commit", "-q", "--allow-empty", "-m", "b"]);
+    let b = in_wt(&["rev-parse", "HEAD"]);
+    // The session's <gitdir> for the worktree is the common dir (GATE-GRD-001).
+    let gitdir = sandbox_core::gate::guard::resolve_set(&wt, &[])
+        .gitdir
+        .expect("a linked worktree's git dir");
+    assert_eq!(gitdir, std::fs::canonicalize(r.gitdir()).unwrap());
+    assert_eq!(
+        is_ancestor(&gitdir, &a, &b, lim()),
+        Some(true),
+        "a fast-forward"
+    );
+    assert_eq!(is_ancestor(&gitdir, &b, &a, lim()), Some(false));
+}
+
+// @spec GATE-PUSH-007
+#[test]
 fn push_007_ancestry_from_verified_objects() {
     let r = Repo::new();
     let a = r.commit("a");

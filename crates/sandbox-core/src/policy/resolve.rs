@@ -2,7 +2,7 @@
 //! validation and `policy_hash` (POL-MERGE).
 
 use std::collections::HashSet;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
 use sha2::{Digest, Sha256};
@@ -386,8 +386,42 @@ pub fn merge_layers(
         }
     }
 
-    // POL-MERGE-006: no denies inside {project}.
+    // POL-ROOT-006: a linked worktree's common dir that can't be granted.
+    let commons: Vec<PathBuf> = grants
+        .iter()
+        .filter(|(w, g)| *w && g.prov.source == super::builtin::LINKED_WORKTREE)
+        .map(|(_, g)| g.path.clone())
+        .collect();
+    for c in &commons {
+        if let Some(reason) = ungrantable(c, &fs, ctx, ci, &cache) {
+            return Err(PolicyError {
+                spec: "POL-ROOT-006",
+                file: None,
+                line: None,
+                col: None,
+                message: format!(
+                    "this linked worktree's repository git dir {} {reason}; muzzle can't let the agent write there. Run the agent in a checkout of a repository kept elsewhere",
+                    c.display()
+                ),
+            });
+        }
+    }
+    // POL-MERGE-006: no denies inside {project} or a granted common dir.
     for d in fs.deny.iter().chain(&fs.deny_write) {
+        if let Some(c) = commons
+            .iter()
+            .find(|c| is_within(&d.path, c, ci) || is_within(&d.literal, c, ci))
+        {
+            return Err(at(
+                "POL-MERGE-006",
+                &d.prov,
+                format!(
+                    "deny entries may not lie inside the repository's git dir {} that this linked worktree writes to ({})",
+                    c.display(),
+                    d.path.display()
+                ),
+            ));
+        }
         if is_within(&d.path, &project, ci) || is_within(&d.literal, &project, ci) {
             return Err(at(
                 "POL-MERGE-006",
@@ -633,4 +667,67 @@ fn policy_hash(r: &ResolvedPolicy) -> [u8; 32] {
     h.n(r.new_ptys as u64);
     h.strs("presets", r.presets.iter().map(String::as_str));
     h.0.finalize().into()
+}
+
+/// Why a linked worktree's common dir can't be granted (POL-ROOT-006), if it can't.
+// @spec POL-ROOT-006
+fn ungrantable(
+    c: &Path,
+    fs: &ResolvedFs,
+    ctx: &LoadContext,
+    ci: bool,
+    cache: &std::cell::RefCell<CanonCache>,
+) -> Option<String> {
+    let related = |a: &Path, b: &Path| is_within(a, b, ci) || is_within(b, a, ci);
+    let home = cache.borrow_mut().canonicalize(&ctx.locations.home);
+    if is_within(&home, c, ci) {
+        return Some(format!(
+            "is the home directory {} or an ancestor of it",
+            home.display()
+        ));
+    }
+    let l = &ctx.locations;
+    let mut own: Vec<PathBuf> = vec![
+        l.config_dir.clone(),
+        l.state_dir.clone(),
+        l.cache_dir.clone(),
+    ];
+    own.extend(l.legacy_dirs());
+    for d in &own {
+        let d = cache.borrow_mut().canonicalize(d);
+        if related(c, &d) {
+            return Some(format!(
+                "is, lies inside or contains muzzle's own directory {}",
+                d.display()
+            ));
+        }
+    }
+    let base = |r: &&PathRule| r.prov.source == "builtin:base";
+    let own_c: Vec<PathBuf> = own
+        .iter()
+        .map(|d| cache.borrow_mut().canonicalize(d))
+        .collect();
+    for d in fs.deny.iter().filter(base) {
+        if own_c.contains(&d.path) {
+            continue;
+        }
+        if related(c, &d.path) || related(c, &d.literal) {
+            return Some(format!(
+                "is, lies inside or contains the protected path {}",
+                d.literal.display()
+            ));
+        }
+    }
+    for d in fs.deny_write.iter().filter(base) {
+        if own_c.contains(&d.path) {
+            continue;
+        }
+        if related(c, &d.path) || related(c, &d.literal) {
+            return Some(format!(
+                "is, lies inside or contains the persistence path {}",
+                d.literal.display()
+            ));
+        }
+    }
+    None
 }

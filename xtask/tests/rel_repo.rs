@@ -1139,6 +1139,8 @@ fn repo_009_recipes() {
         s,
         &[
             "git worktree add",
+            "any session on the repository runs",
+            "muzzle guard review",
             "alias claude-safe=",
             "--trust-policy",
             "runs-on:",

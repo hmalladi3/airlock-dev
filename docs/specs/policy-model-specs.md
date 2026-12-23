@@ -45,6 +45,11 @@ muzzle was released as airlock (0.1.0 and 0.1.1). Its files must never be silent
 - [x] **POL-ROOT-001**: When resolving the project root, the system shall walk upward from the canonical current directory and select the first directory that contains either `muzzle.toml` or a `.git` entry (file or directory).
 - [x] **POL-ROOT-002**: The project-root walk shall stop before the canonical home directory and at the filesystem root. If no marker was found, the system shall use the canonical current directory as the project root.
 - [x] **POL-ROOT-003**: If the selected project root equals the canonical home directory, equals `/`, or is an ancestor of the canonical home directory, then the system shall abort session start.
+- [x] **POL-ROOT-004**: When `{project}/.git` is a file naming a gitdir whose parent directory is named `worktrees`, and that gitdir's `gitdir` file names `{project}/.git` (the POL-TRUST-012 test), the system shall add a built-in `write` grant, with provenance `builtin: linked worktree`, on the canonical parent of that `worktrees` directory (the common dir), without reading git's `commondir` file, and no grant on any other path of the repository. It shall resolve a relative path in either file against the directory holding that file, and compare canonical paths.
+- [x] **POL-ROOT-005**: If `{project}/.git` is a file naming a gitdir whose parent directory is named `worktrees` and the back-pointer test of POL-ROOT-004 fails, then the system shall abort session start with exit 125 and a message naming the gitdir and `git worktree repair`.
+- [x] **POL-ROOT-006**: If the common dir of POL-ROOT-004 is, lies inside or contains a protected or persistence path, contains one of muzzle's resolved config, state or cache dirs, or is the canonical home or an ancestor of it, then the system shall abort session start with exit 125 and a message naming the common dir and the reason.
+- [x] **POL-ROOT-007**: When `{project}/.git` is a file naming a gitdir whose parent directory is not named `worktrees`, the system shall add no grant for that gitdir and shall start the session.
+- [x] **POL-ROOT-008**: The system shall decide the POL-ROOT-004 grant once at session start and shall not change it during the session.
 
 ## File Syntax
 
@@ -90,7 +95,7 @@ muzzle was released as airlock (0.1.0 and 0.1.1). Its files must never be silent
 - [x] **POL-MERGE-003**: When a `[[credentials]]` `name` or `[[gate]]` `id` appears in more than one layer, the system shall let a user-layer entry replace a built-in or preset entry, and shall reject every other cross-layer collision.
 - [x] **POL-MERGE-004**: The system shall reject any resolved `read` or `write` path that equals, is an ancestor of, or is a descendant of a `deny` path or protected path. One exemption: a `write` grant equal to the session temp dir (`{tmp}`), in its literal or canonical form, that lies strictly inside the state dir is not checked against the state dir's own protection (macOS slot temp dirs, MAC-SLOT-003); every other deny still applies to it.
 - [x] **POL-MERGE-005**: The system shall reject any resolved `write` path that equals, is an ancestor of, or is a descendant of a `deny_write` path or persistence path.
-- [x] **POL-MERGE-006**: The system shall reject `deny` and `deny_write` entries located inside `{project}`.
+- [x] **POL-MERGE-006**: The system shall reject `deny` and `deny_write` entries located inside `{project}` or inside a common dir granted by POL-ROOT-004.
 - [x] **POL-MERGE-007**: The system shall compute `policy_hash` as the SHA-256 of a canonical serialization of the resolved policy.
 - [x] **POL-MERGE-008**: The resolved policy shall not change during a session. Changes to any policy source made while a session runs shall not affect that session.
 - [x] **POL-MERGE-009**: The system shall merge `[gating] git_hosts`, `[gating] protected_refs`, `[gating] push_repos`, `[guard] review_paths` and `[env] pass` as the union across the layers that may declare them.
@@ -122,7 +127,7 @@ muzzle was released as airlock (0.1.0 and 0.1.1). Its files must never be silent
 - [x] **POL-TRUST-009**: The system shall canonicalize the paths of every layer only after the project layer has passed the trust gate and after the CLI's seed step (CLI-SEED-001) has run.
 - [x] **POL-TRUST-010**: When a new version of a project file is approved, the system shall replace the previous trust entry so that no earlier version remains trusted.
 - [x] **POL-TRUST-011**: When a project file is approved in a git checkout, the system shall also replace the repository trust entry keyed by the canonical git common dir. When no project entry matches, the system shall trust a project file whose bytes equal the repository entry's snapshot.
-- [x] **POL-TRUST-012**: The system shall treat a project root as a checkout of a repository only when `{project}/.git` is a directory (common dir: itself) or a file naming a gitdir under `<common dir>/worktrees/` whose `gitdir` file names `{project}/.git`. Otherwise no repository entry shall be read or written.
+- [x] **POL-TRUST-012**: The system shall treat a project root as a checkout of a repository only when `{project}/.git` is a directory (common dir: itself) or a file naming a gitdir under `<common dir>/worktrees/` whose `gitdir` file names `{project}/.git`. Otherwise no repository entry shall be read or written. Relative paths in either file resolve against the directory holding that file, and paths are compared canonical.
 - [x] **POL-TRUST-013**: Where `--trust-policy <sha256>` is given, the system shall trust the project file for that session when its SHA-256 equals the value, without review and without writing the trust store, and shall otherwise abort session start, including when there is no `muzzle.toml`, with an error naming the file's actual hash.
 
 ## Project-Layer Restrictions

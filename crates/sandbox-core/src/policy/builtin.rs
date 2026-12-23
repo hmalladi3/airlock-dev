@@ -465,11 +465,44 @@ impl PolicyProvider for BuiltinProvider {
         } else {
             ctx.preset_hint.as_deref()
         };
-        Ok(vec![base_layer(
-            &ctx.locations,
-            ctx.platform,
-            &ctx.launch_env,
-            hint,
-        )?])
+        let mut base = base_layer(&ctx.locations, ctx.platform, &ctx.launch_env, hint)?;
+        linked_worktree(&ctx.project_root, &mut base)?;
+        Ok(vec![base])
+    }
+}
+
+/// Provenance source of the linked-worktree grant (POL-ROOT-004).
+pub const LINKED_WORKTREE: &str = "builtin:linked worktree";
+
+/// A linked worktree's common dir, granted `write` (POL-ROOT-004); a claimed worktree whose
+/// link is broken stops the session (POL-ROOT-005). Decided here, once (POL-ROOT-008).
+// @spec POL-ROOT-004, POL-ROOT-005, POL-ROOT-007, POL-ROOT-008
+fn linked_worktree(project_root: &Path, layer: &mut PolicyLayer) -> Result<(), PolicyError> {
+    use super::root::{GitLink, git_link};
+    match git_link(project_root) {
+        GitLink::Worktree { common, .. } => {
+            layer.filesystem.write.push(Rule {
+                value: lossy(&common),
+                prov: Provenance {
+                    provider: "builtin".into(),
+                    source: LINKED_WORKTREE.into(),
+                    line: 1,
+                    col: 1,
+                },
+            });
+            Ok(())
+        }
+        GitLink::Broken { admin } => Err(PolicyError {
+            spec: "POL-ROOT-005",
+            file: None,
+            line: None,
+            col: None,
+            message: format!(
+                "{} is a linked git worktree, but its git dir {} doesn't link back to it (the checkout or the repository was moved); run `git worktree repair` in the main checkout or in this one, then start again",
+                project_root.display(),
+                admin.display()
+            ),
+        }),
+        _ => Ok(()),
     }
 }

@@ -61,8 +61,8 @@ A session log is a sequence of **records**. Record 0 is the header (`session.sta
 | `cred.inject` | CRED | credential **name**, destination host, decision. **Never the value.** |
 | `cred.withheld` | CRED | credential name, attempted destination, reason (`credential_unavailable`, `invalid_value`, `destination_mismatch`, `foreign_credential`, `position_not_header`, `plaintext`, `audit_degraded`) |
 | `gate.decision` | GATE | action class, matched rule ids with provenance, outcome (`allow`, `deny`, `approve_once`, `allow_session`, `allowlist`, `denied_noninteractive`, `auto_denied_repeat`, `auto_denied_flood`, `flood_override`, `prompt_queue_full`, `timeout`, `user_cancelled` (the developer denied the prompt), `cancelled`, `shutdown`, `audit_degraded`), time spent waiting |
-| `guard.quarantine` | GATE | guarded hook path, hash and size of the quarantined file (never content), quarantine location |
-| `guard.revert` | GATE | config file, reverted key names (never values), reason (`dangerous_key`, `gitdir_changed`) |
+| `guard.quarantine` | GATE | guarded hook path, hash and size of the quarantined file (never content), quarantine location; `shared_gitdir: true` when another session on the same git dir was live |
+| `guard.revert` | GATE | config file and reverted key names (never values), or the restored worktree entry's name; reason (`dangerous_key`, `gitdir_changed`, `worktree_entry`); `shared_gitdir: true` when another session on the same git dir was live |
 | `guard.restored` | GATE | item restored by the developer at session-end review |
 | `guard.review` | GATE | per-item outcome of the session-end review (`kept_blocked`, `restored`, `kept`, `reverted`, `deferred_noninteractive`) |
 | `policy.persisted` | POL | file written, entry added, new trust hash, or `refused_untrusted_change` |
