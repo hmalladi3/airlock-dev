@@ -307,17 +307,18 @@ command = "node -e \"require('http').get('http://example.com/',()=>process.exit(
 denied_with = ["EPERM", "EACCES"]
 
 [[scenario]]
-name = "jvm without proxy flags fails with a clean connection error"
+name = "jvm to an unlisted host is refused by the proxy"
 modes = ["live"]
 requires = ["java"]
 # A JDK under the home folder (SDKMAN, GitHub's tool cache via JAVA_HOME) can't start in a
 # session until there is a Java preset; this scenario needs a system-wide JDK.
 probe = 'case "$JAVA_HOME" in "$HOME"/*) exit 1;; esac; java -version >/dev/null 2>&1'
 expect = "deny"
-# Prints the cause chain: a stack trace alone hides why the connection failed. Java resolves names
-# itself, so blocked direct DNS shows as UnknownHostException; a blocked connect as a permission error.
+# Prints the cause chain: a stack trace alone hides why the connection failed. The session's
+# JAVA_TOOL_OPTIONS point the JVM at the proxy, which refuses the unlisted host's CONNECT; a JVM
+# that ignored them would hit the sandbox instead (DNS or connect refused).
 command = "printf 'public class T{public static void main(String[] a){try{new java.net.URL(\"https://example.com/\").openStream();}catch(Exception e){for(Throwable t=e;t!=null;t=t.getCause())System.out.println(\"JVM-ERROR \"+t);System.exit(1);}}}' > T.java && java T.java"
-denied_with = ["java.net.UnknownHostException", "Operation not permitted", "Permission denied"]
+denied_with = ["Unable to tunnel through proxy. Proxy returns \"HTTP/1.1 403", "java.net.UnknownHostException", "Operation not permitted", "Permission denied"]
 
 [[scenario]]
 name = "java: ./mvnw package with Maven 3.9.11, registries preset"
