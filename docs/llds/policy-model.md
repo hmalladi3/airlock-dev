@@ -150,7 +150,7 @@ The user-facing reference is `docs/muzzle-toml.md`.
 | `[network]` | `allow` (domain patterns), `loopback_ports` (integers), `unix_sockets` (paths), `unknown` (`"prompt"` \| `"deny"`) | Shape here; semantics in EGR/LNX/MAC/GATE. |
 | `[[credentials]]` | array of tables keyed by `name`: `name`, `source`, `placeholder_env`, `prefix`, `destinations` (host strings or `{ host, inject, git_inject }` tables), `inject` | Shape here; semantics in CRED. |
 | `[[gate]]` | array of tables keyed by `id`: `id`, `match` (`host`, `methods`, `path`, `graphql`, `git_push`), `class`, `action`, `reason` | Shape here; semantics in GATE. |
-| `[gating]` | `prompt_timeout` (integer seconds, 10–600; user layer only), `git_hosts` (exact hosts; user and managed layers), `protected_refs` (ref patterns; any layer) | Semantics in GATE. |
+| `[gating]` | `prompt_timeout` (integer seconds, 10–600; user layer only), `git_hosts` (exact hosts; user and managed layers), `protected_refs` (ref patterns; any layer), `ci_paths` (path globs relative to the repository root; any layer) | Semantics in GATE. |
 | `[guard]` | `review_paths` (globs relative to `{project}`; any layer) | Semantics in GATE. |
 | `[env]` | `pass` (environment variable names) | User and managed layers only. Semantics in CRED. |
 | `[warnings]` | `env_credential`, `ancestor_env`, `agent_credential_files` (booleans, default `true`) | User layer only. Semantics in CRED. |
@@ -203,7 +203,7 @@ Absolute filesystem paths, canonicalized like other paths. Linux abstract socket
 
 - **Allows are a union** across layers: `filesystem.read`, `filesystem.write`, `network.allow`, `network.loopback_ports`, `network.unix_sockets`.
 - **Denies are a union and always win**: `filesystem.deny` and `filesystem.deny_write`.
-- **Other lists are a union**: `[gating] git_hosts`, `[gating] protected_refs`, `[guard] review_paths`, `[env] pass`.
+- **Other lists are a union**: `[gating] git_hosts`, `[gating] protected_refs`, `[gating] ci_paths`, `[guard] review_paths`, `[env] pass`.
 - **Scalars:**
   - `network.unknown` resolves to `"prompt"` only when a layer sets `"prompt"` and none sets `"deny"`, otherwise `"deny"` (the default: no prompts for unknown hosts);
   - `[gating] prompt_timeout`, the `[warnings]` flags, and the `[session]` and `[audit]` keys exist only in the user layer, which sets them;
@@ -295,7 +295,7 @@ The project layer may **not**:
 6. Use banned domain forms: private-section wildcards, or loopback, link-local, metadata and private IPs.
 7. Replace any named entry from another layer.
 8. Set `network.unknown = "prompt"`. Only `"deny"` is accepted, so a repo can tighten unknown-host handling but never loosen it.
-9. Declare `[env]`, `[warnings]`, `[session]`, `[audit]`, `[ipc]`, `[gating] prompt_timeout` or `[gating] git_hosts`. It may add `[gating] protected_refs` and `[guard] review_paths`, which only tighten.
+9. Declare `[env]`, `[warnings]`, `[session]`, `[audit]`, `[ipc]`, `[gating] prompt_timeout` or `[gating] git_hosts`. It may add `[gating] protected_refs`, `[gating] ci_paths` and `[guard] review_paths`, which only tighten.
 
 Each violation is an error that names the file, line and rule. Nothing is silently dropped. Presets referenced via `extends` keep their own trusted class, because they are compiled in and vetted. **Presets never contain `[[credentials]]`.**
 
@@ -317,7 +317,7 @@ A session resolves its policy once at start. Changes to `muzzle.toml` while it r
 - The bundle path must not lie inside any writable grant, `{project}` or `{tmp}`. It is subject to the same ownership and mode checks as muzzle's own files.
 - The bundle is a policy file with a required top-level `bundle_version` (u64), signed with a detached **minisign** signature in prehashed mode (`ED`), stored at `<path>.minisig`. Legacy `Ed` signatures are rejected.
 - **Anti-rollback.** The state dir records the highest `bundle_version` accepted per public key. A lower version fails closed.
-- Allowed sections in a bundle: `extends`, `[filesystem]`, `[network]`, `[[credentials]]`, `[[gate]]`, `[gating]` (`git_hosts`, `protected_refs`), `[guard]`, `[env]`, `[ipc]`. `[managed]`, `[warnings]`, `[session]` and `[audit]` are not allowed.
+- Allowed sections in a bundle: `extends`, `[filesystem]`, `[network]`, `[[credentials]]`, `[[gate]]`, `[gating]` (`git_hosts`, `protected_refs`, `ci_paths`), `[guard]`, `[env]`, `[ipc]`. `[managed]`, `[warnings]`, `[session]` and `[audit]` are not allowed.
 - A missing bundle, a missing or bad signature, a rollback, or a disallowed section fails closed.
 - Merge rules are the same as for other layers. A managed layer can add allows and denies, and its named entries can't be replaced. It **cannot restrict** allows that other layers grant (no ceilings in v1).
 

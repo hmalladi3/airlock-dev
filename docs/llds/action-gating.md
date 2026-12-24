@@ -126,6 +126,9 @@ The REST API gets the same line. Write requests (`POST`, `PATCH`, `PUT`) to `api
 | `git-push-delete` | git hosts, `git_push = "delete"` | destructive | prompt |
 | `git-push-force` | git hosts, `git_push = "non_fast_forward"` (a rewrite of this session's own push doesn't count, § Rewriting the session's own push) | destructive | prompt |
 | `git-push-protected-rewrite` | git hosts, `git_push = "protected_rewrite"` | destructive | **deny** |
+| `git-push-ci` | git hosts, `git_push = "ci_change"` (§ CI definitions) | write | prompt |
+| `github-contents-ci` | `api.github.com`, `PUT /repos/*/*/contents/{path}` with a CI path (§ CI files through the API) | write | prompt |
+| `github-git-refs` | `api.github.com`, `POST /repos/*/*/git/refs`, `PATCH /repos/*/*/git/refs/**` | destructive | prompt |
 | `chat-webhooks` | `POST` to `hooks.slack.com`, `discord.com` path `/api/webhooks/**`, `api.telegram.org` | write | prompt |
 
 - **Gists are refused, not asked.** A gist, secret ones included, is a paste anyone with its URL can read: an exfiltration channel on an allowed host, with no routine part in coding work. A prompt for it is either fatigue or, unattended, a 60-second wait that ends in a denial anyway. So the rule denies (`gate_denied:github-gists`). A developer who wants gists in sessions sets the rule's action to `prompt` or `allow` in a `[[gate]]` entry of their user config.
@@ -149,6 +152,7 @@ Each command is classified:
 - **`non_fast_forward`:** old-oid is non-zero and isn't an ancestor of new-oid. Decided by the ancestry walk below, except for a rewrite of this session's own push (below).
 - **`protected_rewrite`:** one command is both `protected_ref` and `delete` or `non_fast_forward`: rewriting or deleting `main` or another protected branch. Its built-in rule denies without asking. An agent has no routine reason to do it, and a prompt for it is the babysitting muzzle exists to remove (and when unattended, a 60-second wait that ends in a denial anyway). The refusal names the rule; a person who means it runs the push outside the session, or sets the rule's action to `prompt` in their user config.
 - **`foreign_repo`:** the push goes to a repository that isn't one of the project's remotes (below). Unlike the others, this is decided per request, not per command.
+- **`ci_change`:** the command changes a CI definition (`.github/workflows/**` and the other CI paths) against what the remote already has (§ CI definitions).
 
 #### Pushes outside the project's remotes
 
@@ -196,6 +200,41 @@ The record follows what the host accepted, not what the agent sent. Recording at
 
   A missing record never refuses anything by itself: the next force push of that branch, or the merge of its pull request, asks, as it did before the ledger existed.
 - **Only what the host answered.** A push the host accepts and a server-side process later undoes isn't seen; the merge then finds a different head and asks.
+
+#### CI definitions
+
+A CI workflow runs on the host with the repository's secrets and token, triggered by the push itself. GitHub guards workflow files with a token scope of their own (`workflow`), and an OAuth token from `gh auth login` doesn't have it, so in Shortlink run 5 (2026-12-23) the agent's `.github/workflows/ci.yml` push failed and it committed the file under `ci/` instead. muzzle holds the token, so the developer can add the scope; then the agent could push any workflow, and a workflow can send every Actions secret anywhere. So a push that changes a CI definition asks, the way GitHub's scope check would have refused it, and an approved one goes through. Triggering an existing workflow (`POST /repos/{owner}/{repo}/actions/workflows/{id}/dispatches`, `gh workflow run`) runs reviewed code and stays allowed.
+
+This closes the direct route, not every one: CI also runs the repository's own scripts (a `Makefile`, the tests), and an agent can change those freely. The rule makes a new trigger, new permissions or a new secret reference visible before it runs.
+
+- **CI paths.** Built in: `.github/workflows/**`, `.github/actions/**` (composite actions a workflow runs with `uses: ./.github/actions/x`), `.gitlab-ci.yml`, `bitbucket-pipelines.yml`. `[gating] ci_paths` adds globs (POL § Path patterns, relative to the repository root; `*` within one path component, `**` across components; a trailing `/**` also matches the directory itself, so replacing `.github/workflows` with a symlink or a file is a change), a union across layers, so a project file may add paths, which only tightens.
+- **What changed.** For each command that isn't a delete, muzzle compares the CI entries (paths matching a CI path, with their mode and blob id) of the new commit's tree with those of a base tree. A path added, removed, or with a different blob id or mode is a change; a rename is a removal and an addition. A gitlink (submodule) at a CI path counts by its commit id. muzzle reads the trees with the object reader of the ancestry walk (same objects, same hash verification, nothing from `git`), descending only into directories a CI path can match.
+- **The base, for a ref the remote has** (old-oid not zero): old-oid's tree. The host applies the command only if old-oid is the ref's current value (the same compare-and-swap that § Rewriting the session's own push relies on), so a forged old-oid makes the push fail, not slip through.
+- **The base, for a new branch or tag** (old-oid zero): the remote's protected branches, as the host advertised them for this push. Before every push, git asks the host for its refs (`GET <repo>/info/refs?service=git-receive-pack`); that request goes through muzzle, and its answer comes from the host over muzzle's own TLS connection, so the agent can't forge it. muzzle reads the advertisement with a response observer (EGR § Response observers) and keeps, for the session, the latest list of advertised protected refs (GATE-BI-003) and their commit ids per reduced repository.
+  - **Fork point.** A new ref is not a `ci_change` when its CI entries equal those of a protected ref's commit or of the commit where the new ref left it (a merge base of the two, found by the ancestry walk under its limits). That is the change a pull request would show: a branch made from an older `main` that never touched its CI files doesn't ask because `main`'s workflows have changed since. A protected branch only changes through a fast-forward push, which this same check covers, or through a person, so the CI files in its history were reviewed. Accepted risk: a branch made from an old commit brings back that commit's workflows, which may since have been removed; they were reviewed when they ran, and CI runs the agent's scripts anyway.
+  - **Several protected refs.** Matching any one is enough (a branch from `release/1.x` with that branch's workflows doesn't ask). The record names the first match in this order: `refs/heads/main`, `refs/heads/master`, then the rest by name.
+  - **A protected ref whose commit isn't in the local repository** (pushed since the agent last fetched) is skipped; the others still count. When none of the others match and one was skipped, the prompt and the record say the push couldn't be checked against it.
+  - **An empty repository** advertises only the placeholder `capabilities^{}`: the record exists and lists no protected ref, so the base is empty and any CI file asks. This includes the first push of `main` for a project that already has workflows: it asks once.
+  - **A large advertisement.** The observer reads up to 16 MiB and keeps the protected refs it has read when the body is cut off or the limit is reached. A shorter list can only make more pushes ask, never fewer.
+- **Tags.** An annotated tag's new-oid is a tag object: muzzle follows it to the commit (at most 8 levels). A tag that names a tree or a blob counts as a `ci_change` that can't be inspected.
+- **Fail closed.** The command counts as a `ci_change`, and the record says why it couldn't be inspected (`ci_inspect`), when:
+  - an object on the pushed side or the base (a commit, tree or tag) is missing locally, fails verification or doesn't parse;
+  - a new ref is pushed and no advertisement was read for that repository in this session;
+  - a new ref matches none of the protected refs that could be read, and one was skipped (above);
+  - the comparison reads more than 50 000 tree entries or takes more than 200 ms.
+
+  A malformed command section already makes every `git_push` rule except `protected_rewrite` match (GATE-PUSH-004), this one included.
+- **Built-in rule `git-push-ci`**, class `write`, action `prompt`. Unattended, the prompt resolves to deny (GATE-NI), and the `ng` line reads `push changing CI definitions (.github/workflows/ci.yml), nobody at the terminal to approve`. A foreign-repo push that also changes CI files gets one prompt naming both rules.
+- **What the prompt shows.** The rule, the repository and ref, then each changed CI path with `added`, `modified` or `removed` and its line count before and after (`.github/workflows/ci.yml  modified  40 → 52 lines`; a blob over 1 MiB or with a NUL byte shows its size instead), at most 10 paths and then `and N more`, and the command to read the change in another terminal: `git diff <base>..<new> -- <paths>` with full object ids. A prompt whose push couldn't be inspected says so and why, in place of the list.
+- **Approving for the session** keys on the repository and the exact change (each changed path with its new mode and blob id, or its removal), not on the refs: pushing the same reviewed files to another branch, or after a rebase, doesn't ask again; any other change to a CI file does. When another rule asks about the same push as well (a force push, a delete), the key keeps the refs too, so the approval never covers more than that rule's own approval would.
+- **The audit record.** The `gate.decision` for a push with a `ci_change` carries `ci` with the changed paths and their kinds (at most 50), the base (`old`, a protected ref's name, or `empty`) and, when inspection failed, `ci_inspect` with the cause. The outcome is the prompt's (`approve_once`, `allow_session`, `user_cancelled`, `timeout`, `denied_noninteractive`, …).
+
+#### CI files through the API
+
+The GitHub API can change files without a push, so the same rule needs API counterparts:
+- **`github-contents-ci`:** `PUT /repos/*/*/contents/{path}` where the percent-decoded path matches a CI path; class `write`, action `prompt`. (`DELETE` already asks under `github-rest-delete`.) The same endpoint for other files is a commit to a branch, as routine as a push.
+- **`github-git-refs`:** `POST /repos/*/*/git/refs` and `PATCH /repos/*/*/git/refs/**`, the Git Data API's ref writes; class `destructive`, action `prompt`. A ref write points a branch at a commit made server-side, which muzzle can't inspect, and `PATCH` with `"force": true` rewrites a branch, `main` included, which a push could never do unasked. Creating blobs, trees and commits moves no ref and stays allowed; `git push`, `gh pr` and `gh release` don't use these endpoints.
+- `createCommitOnBranch` (GraphQL) isn't a routine field, so it already asks.
 
 #### Ancestry walk (forgery-resistant)
 
@@ -262,7 +301,7 @@ The agent can write anything in `{project}/.git`, so the walk trusts nothing tha
 
 - **Session keys:**
   - network: `host:port`;
-  - action: (rule ids, `host:port`, method, concrete path), and for git pushes also the repository path and the set of refs pushed.
+  - action: (rule ids, `host:port`, method, concrete path), and for git pushes also the repository path and the set of refs pushed; for `git-push-ci`, the repository path and the CI change in place of the refs (§ CI definitions).
 - **Always allow needs confirmation.** `a` changes the bottom line to `press Enter to always allow <host>, any other key to go back`. The confirmation box keeps the prompt's height, so redrawing it leaves no stray line. Only `Enter` confirms. Any other key returns to the choice line.
 - **If the persist is refused** (POL-PERSIST-002: the file changed since it was trusted): the grant falls back to `approve_once`, and a second overlay shows the diff and the reason.
 - **Timeout:** 60 s by default, configurable in user config with `[gating] prompt_timeout` (10–600 s).
@@ -318,7 +357,7 @@ Reason codes are for the audit log, `muzzle replay` and scripts. Text the agent 
 | `gate_denied:<id>` | rule `<id>` refuses it |
 | anything else | muzzle's policy refuses it |
 
-In a git `ng` line, `<what>` comes from the ref update itself: `push to main`, `push to tag v1`, `delete branch keep`.
+In a git `ng` line, `<what>` comes from the ref update itself: `push to main`, `push to tag v1`, `delete branch keep`, and for `git-push-ci` `push changing CI definitions (<first path>[, and N more])`.
 
 ## Project Guard (D7)
 
