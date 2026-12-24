@@ -526,7 +526,7 @@ pub fn classify_owned(
 
 /// A read-only object reader over loose objects and pack files that verifies every object's
 /// hash. It never reads the commit graph, grafts, replace refs, alternates or the shallow file.
-mod odb {
+pub(crate) mod odb {
     use std::collections::HashMap;
     use std::fs::File;
     use std::io::Read;
@@ -549,6 +549,15 @@ mod odb {
     }
 
     const MAX_OBJECT: usize = 64 << 20;
+
+    /// Why an object couldn't be read.
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    pub enum Fail {
+        /// Not a loose object and in no pack.
+        Missing,
+        /// Present but unreadable, or its content doesn't hash to its name.
+        Corrupt,
+    }
 
     fn inflate(r: impl Read, limit: usize) -> Option<Vec<u8>> {
         let mut out = Vec::new();
@@ -793,6 +802,33 @@ mod odb {
             }
         }
 
+        /// The object's type (1 commit, 2 tree, 3 blob, 4 tag) and data, verified.
+        pub fn read(&self, id: &[u8]) -> Result<(u8, Vec<u8>), Fail> {
+            let kinds = ["", "commit", "tree", "blob", "tag"];
+            if id.len() != self.hash_len {
+                return Err(Fail::Missing);
+            }
+            let hx = hex::encode(id);
+            let (kind, data) = match File::open(self.dir.join(&hx[..2]).join(&hx[2..])) {
+                Ok(_) => {
+                    let (k, d) = self.loose(id).ok_or(Fail::Corrupt)?;
+                    (
+                        kinds.iter().position(|x| *x == k).ok_or(Fail::Corrupt)? as u8,
+                        d,
+                    )
+                }
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                    let (p, off) = self.find_in_pack(id).ok_or(Fail::Missing)?;
+                    self.pack_entry(p, off, 0).ok_or(Fail::Corrupt)?
+                }
+                Err(_) => return Err(Fail::Corrupt),
+            };
+            if !(1..=4).contains(&kind) || self.hash(kinds[kind as usize], &data) != id {
+                return Err(Fail::Corrupt);
+            }
+            Ok((kind, data))
+        }
+
         fn raw(&self, id: &[u8], depth: u32) -> Option<(u8, Vec<u8>)> {
             let kinds = ["", "commit", "tree", "blob", "tag"];
             let (kind, data) = match self.loose(id) {
@@ -915,6 +951,12 @@ pub fn repo_from_url(url: &str) -> Option<RepoId> {
     }
     let host = left.rsplit_once('@').map_or(left, |(_, h)| h);
     repo(host, None, &decode(path))
+}
+
+/// The repository at `path` (already normalized) on `host:port` (GATE-PUSH-010).
+pub(crate) fn repo_at(host: &str, port: u16, path: &str) -> Option<RepoId> {
+    let port = (port != 443).then(|| port.to_string());
+    repo(host, port.as_deref(), path)
 }
 
 /// The repository a `POST .../git-receive-pack` targets; `None` for any other path.

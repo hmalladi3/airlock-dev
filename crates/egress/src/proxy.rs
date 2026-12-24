@@ -70,6 +70,13 @@ pub trait Loopback: Send + Sync {
 /// of the body to flush what it holds back.
 pub type Scrubber = Box<dyn FnMut(&[u8]) -> Vec<u8> + Send>;
 
+/// A verdict, an observer for the answer, and `(ref, action)` pairs for a refused push.
+pub type Decided = (
+    Verdict,
+    Option<Box<dyn crate::observe::ResponseObserver>>,
+    Vec<(String, String)>,
+);
+
 /// GATE, CRED and AUD, as the proxy sees them.
 pub trait ProxyHooks: Send + Sync {
     fn audit(&self, ev: Event);
@@ -92,6 +99,12 @@ pub trait ProxyHooks: Send + Sync {
         transport: Transport,
     ) -> (Verdict, Option<Box<dyn crate::observe::ResponseObserver>>) {
         (self.request(req, transport), None)
+    }
+    /// `request_observed`, plus the action each refused ref's `ng` line names when it isn't
+    /// the one its ref update implies (GATE-MSG-003).
+    fn request_refs(&self, req: &mut Request, transport: Transport) -> Decided {
+        let (v, o) = self.request_observed(req, transport);
+        (v, o, vec![])
     }
     /// A response scrubber for intercepted responses from `host` (decoded body bytes).
     fn scrubber(&self, host: &str) -> Option<Scrubber> {
@@ -2261,14 +2274,21 @@ fn exchange(
             .collect(),
         body_prefix: prefix,
     };
-    let (verdict, observer) = sh.hooks.request_observed(&mut req, ctx.transport);
+    let (verdict, observer, ref_actions) = sh.hooks.request_refs(&mut req, ctx.transport);
     match verdict {
         Verdict::Allow(_) => sh.record(&rec, "allow", None),
         Verdict::Deny { reason, body: text } => {
             sh.record(&rec, "deny", Some(&reason));
             // A refused git push answers in git's protocol, so git shows why (EGR-GIT-004).
             if let Some(result) = req.body_prefix.as_ref().and_then(|p| {
-                crate::git::push_rejection(&req.method, &req.target, &p.bytes, &text, &reason)
+                crate::git::push_rejection_with(
+                    &req.method,
+                    &req.target,
+                    &p.bytes,
+                    &text,
+                    &reason,
+                    &ref_actions,
+                )
             }) {
                 // Read the rest of the pack first, so git isn't cut off mid-upload.
                 let mut drained = 0usize;

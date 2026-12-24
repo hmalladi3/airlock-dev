@@ -1246,3 +1246,310 @@ fn msg_001_plain_reasons() {
         assert!(!s.is_empty() && !s.contains('_'), "{c}: {s}");
     }
 }
+
+// ---------------------------------------------------------------------------------------------
+// CI definitions: GATE-CH-008, GATE-CH-009, GATE-PUSH-030, GATE-NI
+
+fn ci_rule() -> GateRule {
+    GateRule {
+        id: "git-push-ci".into(),
+        matches: vec![Match {
+            hosts: vec![host("github.com")],
+            methods: vec![],
+            path: None,
+            graphql: None,
+            git_push: Some(sandbox_core::gate::PushKind::CiChange),
+        }],
+        class: Class::Write,
+        action: Action::Prompt,
+        reason: "Pushing changes to CI definitions".into(),
+        layer: LayerKind::Builtin,
+    }
+}
+
+fn ci_facts(key: &str, path: &str) -> Facts {
+    Facts {
+        push: vec![sandbox_core::gate::PushKind::CiChange],
+        ci: Some(sandbox_core::gate::CiFacts {
+            key: key.into(),
+            lines: vec![
+                "feat changes CI definitions (against its current tip 1111111):".into(),
+                format!("  {path}  added  1 line"),
+                format!(
+                    "  see: git diff {}..{} -- {path}",
+                    "1".repeat(40),
+                    "2".repeat(40)
+                ),
+            ],
+            ng: vec![(
+                "refs/heads/feat".into(),
+                format!("push changing CI definitions ({path})"),
+            )],
+            audit: serde_json::json!({"commands": [{"ref": "refs/heads/feat", "base": "old",
+                "changes": [{"path": path, "change": "added"}]}]}),
+        }),
+        ..Facts::default()
+    }
+}
+
+impl T {
+    fn eval_req(&self, r: Request, f: Facts) -> JoinHandle<Verdict> {
+        let g = self.gate.clone();
+        std::thread::spawn(move || g.evaluate(&r, &f, &Cancel::default()))
+    }
+}
+
+// @spec GATE-CH-008
+#[test]
+fn ch_008_prompt_shows_the_ci_lines() {
+    let x = t_with(vec![ci_rule()], cfg());
+    let h = x.eval_req(
+        push_req("/o/r.git/git-receive-pack", "refs/heads/feat"),
+        ci_facts("K1", ".github/workflows/ci.yml"),
+    );
+    x.shown(1);
+    x.wait_text("feat changes CI definitions (against its current tip 1111111):");
+    x.wait_text(".github/workflows/ci.yml  added  1 line");
+    x.wait_text(&format!(
+        "see: git diff {}..{}",
+        "1".repeat(40),
+        "2".repeat(40)
+    ));
+    // After the rules, and the choice line stays last.
+    let t = x.text();
+    let rules_at = t.find("git-push-ci").unwrap();
+    let lines_at = t.find("feat changes CI definitions").unwrap();
+    let choice_at = t.rfind("[o]").unwrap();
+    assert!(rules_at < lines_at && lines_at < choice_at, "{t}");
+    x.press(b"o");
+    assert_eq!(h.join().unwrap(), Verdict::Allow(Some(Grant::Once)));
+}
+
+// @spec GATE-CH-009
+#[test]
+fn ch_009_session_approval_covers_the_same_change_only() {
+    let x = t_with(vec![ci_rule()], cfg());
+    let h = x.eval_req(
+        push_req("/o/r.git/git-receive-pack", "refs/heads/a"),
+        ci_facts("K1", "w.yml"),
+    );
+    x.shown(1);
+    x.press(b"s");
+    assert_eq!(h.join().unwrap(), Verdict::Allow(Some(Grant::Session)));
+    // The same change on another branch: no prompt.
+    assert_eq!(
+        x.eval_req(
+            push_req("/o/r.git/git-receive-pack", "refs/heads/b"),
+            ci_facts("K1", "w.yml")
+        )
+        .join()
+        .unwrap(),
+        Verdict::Allow(None)
+    );
+    assert_eq!(x.opens(), 1);
+    // Another change, on the same branch: asks again.
+    let h = x.eval_req(
+        push_req("/o/r.git/git-receive-pack", "refs/heads/a"),
+        ci_facts("K2", "w.yml"),
+    );
+    x.shown(2);
+    x.press(b"d");
+    assert_eq!(deny_reason(&h.join().unwrap()), "user_cancelled");
+    // An unreadable push (empty key) never matches a session approval.
+    let h = x.eval_req(
+        push_req("/o/r.git/git-receive-pack", "refs/heads/a"),
+        ci_facts("", "w.yml"),
+    );
+    x.shown(3);
+    x.press(b"d");
+    h.join().unwrap();
+}
+
+// @spec GATE-Q-007, GATE-CH-009
+#[test]
+fn q_007_repeat_denials_of_a_ci_change() {
+    let x = t_with(vec![ci_rule()], cfg());
+    for (i, r) in ["refs/heads/a", "refs/heads/b"].iter().enumerate() {
+        let h = x.eval_req(
+            push_req("/o/r.git/git-receive-pack", r),
+            ci_facts("K1", "w.yml"),
+        );
+        x.shown(i + 1);
+        x.press(b"d");
+        h.join().unwrap();
+    }
+    // Denied twice: the same change is refused without asking, whatever the branch.
+    assert_eq!(
+        deny_reason(
+            &x.eval_req(
+                push_req("/o/r.git/git-receive-pack", "refs/heads/c"),
+                ci_facts("K1", "w.yml")
+            )
+            .join()
+            .unwrap()
+        ),
+        "auto_denied_repeat"
+    );
+    assert_eq!(x.opens(), 2);
+}
+
+// @spec GATE-PUSH-030, GATE-RULE-010
+#[test]
+fn push_030_decision_record_carries_ci() {
+    let x = t_with(vec![ci_rule()], cfg());
+    let f = ci_facts("K1", ".github/workflows/ci.yml");
+    let audit = f.ci.as_ref().unwrap().audit.clone();
+    let h = x.eval_req(push_req("/o/r.git/git-receive-pack", "refs/heads/feat"), f);
+    x.shown(1);
+    x.press(b"o");
+    h.join().unwrap();
+    let d = x.decisions();
+    let last = d.last().unwrap();
+    assert_eq!(last["ci"], audit);
+    assert_eq!(last["outcome"], serde_json::json!("approve_once"));
+    // Without CI facts, no `ci` field.
+    let y = t();
+    y.eval("GET", "/").join().unwrap();
+    assert!(y.decisions().iter().all(|d| !d.contains_key("ci")));
+}
+
+// @spec GATE-PUSH-022, GATE-MSG-003
+#[test]
+fn ni_ci_change_is_denied_unattended() {
+    let x = t_with(
+        vec![ci_rule()],
+        GateConfig {
+            interactive: false,
+            ..cfg()
+        },
+    );
+    let f = ci_facts("K1", ".github/workflows/ci.yml");
+    let audit = f.ci.as_ref().unwrap().audit.clone();
+    let v = x
+        .eval_req(push_req("/o/r.git/git-receive-pack", "refs/heads/feat"), f)
+        .join()
+        .unwrap();
+    let Verdict::Deny { reason, body } = v else {
+        panic!("{v:?}")
+    };
+    assert_eq!(reason, "denied_noninteractive");
+    assert!(body.contains("git-push-ci"), "{body}");
+    no_prompt(&x);
+    let d = x.decisions();
+    assert_eq!(
+        d.last().unwrap()["outcome"],
+        serde_json::json!("denied_noninteractive")
+    );
+    assert_eq!(d.last().unwrap()["ci"], audit);
+}
+
+// @spec GATE-PUSH-012, GATE-CH-009
+#[test]
+fn ch_009_foreign_push_with_ci_is_one_prompt() {
+    let foreign = GateRule {
+        id: "git-push-foreign-repo".into(),
+        matches: vec![Match {
+            hosts: vec![host("github.com")],
+            methods: vec![],
+            path: None,
+            graphql: None,
+            git_push: Some(sandbox_core::gate::PushKind::ForeignRepo),
+        }],
+        class: Class::Write,
+        action: Action::Prompt,
+        reason: "Pushing to a repository that isn't one of this project's remotes".into(),
+        layer: LayerKind::Builtin,
+    };
+    let x = t_with(vec![ci_rule(), foreign], cfg());
+    let mut f = ci_facts("K1", "w.yml");
+    f.push.push(sandbox_core::gate::PushKind::ForeignRepo);
+    let h = x.eval_req(
+        push_req("/me/side.git/git-receive-pack", "refs/heads/a"),
+        f.clone(),
+    );
+    x.shown(1);
+    x.wait_text("git-push-ci");
+    x.wait_text("git-push-foreign-repo");
+    x.press(b"s");
+    assert_eq!(h.join().unwrap(), Verdict::Allow(Some(Grant::Session)));
+    // The approval covers that change to that repository, not a foreign push of other files.
+    assert_eq!(
+        x.eval_req(
+            push_req("/me/side.git/git-receive-pack", "refs/heads/b"),
+            f.clone()
+        )
+        .join()
+        .unwrap(),
+        Verdict::Allow(None)
+    );
+    let mut g = ci_facts("K2", "w.yml");
+    g.push.push(sandbox_core::gate::PushKind::ForeignRepo);
+    let h = x.eval_req(push_req("/me/side.git/git-receive-pack", "refs/heads/b"), g);
+    x.shown(2);
+    x.press(b"d");
+    h.join().unwrap();
+    // Nor the same change to another repository.
+    let h = x.eval_req(
+        push_req("/me/other.git/git-receive-pack", "refs/heads/b"),
+        f,
+    );
+    x.shown(3);
+    x.press(b"d");
+    h.join().unwrap();
+}
+
+// A force push that also changes CI files: approving it for the session covers that ref only,
+// as a force push alone does (GATE-CH-009 narrows the key only when the CI rules alone ask).
+// @spec GATE-CH-009
+#[test]
+fn ch_009_ci_with_another_push_rule_keeps_the_refs() {
+    let force = GateRule {
+        id: "git-push-force".into(),
+        matches: vec![Match {
+            hosts: vec![host("github.com")],
+            methods: vec![],
+            path: None,
+            graphql: None,
+            git_push: Some(sandbox_core::gate::PushKind::NonFastForward),
+        }],
+        class: Class::Destructive,
+        action: Action::Prompt,
+        reason: "Force-pushing (history rewrite)".into(),
+        layer: LayerKind::Builtin,
+    };
+    let x = t_with(vec![ci_rule(), force], cfg());
+    let mut f = ci_facts("K1", "w.yml");
+    f.push.push(sandbox_core::gate::PushKind::NonFastForward);
+    let h = x.eval_req(
+        push_req("/o/r.git/git-receive-pack", "refs/heads/a"),
+        f.clone(),
+    );
+    x.shown(1);
+    x.press(b"s");
+    assert_eq!(h.join().unwrap(), Verdict::Allow(Some(Grant::Session)));
+    // Same ref, same change: covered.
+    assert_eq!(
+        x.eval_req(
+            push_req("/o/r.git/git-receive-pack", "refs/heads/a"),
+            f.clone()
+        )
+        .join()
+        .unwrap(),
+        Verdict::Allow(None)
+    );
+    // Another ref, same change: asks again.
+    let h = x.eval_req(
+        push_req("/o/r.git/git-receive-pack", "refs/heads/b"),
+        f.clone(),
+    );
+    x.shown(2);
+    x.press(b"d");
+    assert_eq!(deny_reason(&h.join().unwrap()), "user_cancelled");
+    // Same ref, another change: asks again.
+    let mut g = ci_facts("K2", "w.yml");
+    g.push.push(sandbox_core::gate::PushKind::NonFastForward);
+    let h = x.eval_req(push_req("/o/r.git/git-receive-pack", "refs/heads/a"), g);
+    x.shown(3);
+    x.press(b"d");
+    h.join().unwrap();
+}

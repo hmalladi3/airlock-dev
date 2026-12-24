@@ -649,6 +649,67 @@ fn file_009_push_repos_are_host_slash_path_globs() {
     }
 }
 
+// @spec POL-FILE-009
+#[test]
+fn file_009_ci_paths_are_relative_globs() {
+    // Any layer may declare them (they only tighten).
+    for layer in [User, Project, Managed] {
+        let body = "[gating]\nci_paths = [\"ci/**\", \"Jenkinsfile\", \"**/Jenkinsfile\", \".circleci/config.yml\", \"deploy/*.yml\", \".github/workflows/**\"]\n";
+        let l = if layer == Managed {
+            accepts(layer, &bundle(body))
+        } else {
+            accepts(layer, body)
+        };
+        let v: Vec<&str> = l.gating.ci_paths.iter().map(|r| r.value.as_str()).collect();
+        assert_eq!(
+            v,
+            [
+                "ci/**",
+                "Jenkinsfile",
+                "**/Jenkinsfile",
+                ".circleci/config.yml",
+                "deploy/*.yml",
+                ".github/workflows/**"
+            ],
+            "{layer:?}"
+        );
+    }
+    accepts(User, "[gating]\nci_paths = []\n");
+    for bad in [
+        "",
+        "/ci/**",
+        "/",
+        "a/../b",
+        "../a",
+        "..",
+        "./a",
+        "a/./b",
+        ".",
+        "a//b",
+        "a/",
+        "a\\\\b",
+        "a\\u0000b",
+    ] {
+        rejects(
+            User,
+            &format!("[gating]\nci_paths = [\"{bad}\"]\n"),
+            "POL-FILE-009",
+        );
+    }
+    // Not a list of strings; duplicates.
+    for (body, spec) in [
+        ("[gating]\nci_paths = \"ci/**\"\n", "POL-FILE-001"),
+        ("[gating]\nci_paths = [1]\n", "POL-FILE-001"),
+        (
+            "[gating]\nci_paths = [\"ci/**\", \"ci/**\"]\n",
+            "POL-FILE-005",
+        ),
+    ] {
+        let e = parse(User, body).expect_err(body);
+        assert_eq!(e.spec, spec, "{body}: {e}");
+    }
+}
+
 // ---------------------------------------------------------------- POL-MGD-006
 
 // @spec POL-MGD-006
@@ -660,7 +721,7 @@ fn managed_bundle_top_level_allowlist() {
             "version = 1\nextends = [\"rust\"]\n[filesystem]\nread = [\"/opt/x\"]\n[network]\nallow = [\"corp.example\"]\n\
              [[credentials]]\nname = \"corp\"\nsource = \"env:CORP_TOKEN\"\ndestinations = [\"corp.example\"]\n\
              [[gate]]\nid = \"corp-gate\"\nmatch = { host = \"corp.example\" }\naction = \"prompt\"\n\
-             [gating]\ngit_hosts = [\"git.corp.example\"]\nprotected_refs = [\"refs/heads/main\"]\n\
+             [gating]\ngit_hosts = [\"git.corp.example\"]\nprotected_refs = [\"refs/heads/main\"]\nci_paths = [\"deploy/**\"]\n\
              [guard]\nreview_paths = [\"x/**\"]\n[env]\npass = [\"X\"]\n[ipc]\nposix_shm = false\n",
         ),
     );

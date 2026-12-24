@@ -439,6 +439,12 @@ pub fn effective_grants(l: &PolicyLayer) -> Vec<String> {
             .map(|r| format!("push repo {}", r.value)),
     );
     g.extend(
+        l.gating
+            .ci_paths
+            .iter()
+            .map(|r| format!("CI path {}", r.value)),
+    );
+    g.extend(
         l.guard_review_paths
             .iter()
             .map(|r| format!("guarded path {}", r.value)),

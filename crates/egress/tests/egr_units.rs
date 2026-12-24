@@ -1444,6 +1444,95 @@ fn push_body(caps: &str) -> Vec<u8> {
     b
 }
 
+// @spec GATE-MSG-003, EGR-GIT-004
+#[test]
+fn msg_003_ci_refs_get_the_ci_action() {
+    use egress::git::push_rejection_with;
+    let text = "muzzle: POST github.com/o/r.git/git-receive-pack needs approval under gate rule git-push-ci\n";
+    let what = vec![(
+        "refs/heads/main".to_string(),
+        "push changing CI definitions (.github/workflows/ci.yml)".to_string(),
+    )];
+    let report = |caps: &str, reason: &str, what: &[(String, String)]| -> Vec<String> {
+        let out = push_rejection_with(
+            "POST",
+            "/o/r.git/git-receive-pack",
+            &push_body(caps),
+            text,
+            reason,
+            what,
+        )
+        .unwrap();
+        let p = pkts(&out);
+        let band1: Vec<u8> = if caps.contains("side-band") {
+            p.iter()
+                .flatten()
+                .filter(|x| x[0] == 1)
+                .flat_map(|x| x[1..].to_vec())
+                .collect()
+        } else {
+            out.clone()
+        };
+        pkts(&band1)
+            .into_iter()
+            .flatten()
+            .map(|x| String::from_utf8(x).unwrap())
+            .collect()
+    };
+    for caps in ["report-status", "report-status side-band-64k"] {
+        assert_eq!(
+            report(caps, "denied_noninteractive", &what),
+            [
+                "unpack ok\n",
+                "ng refs/heads/main muzzle: blocked: push changing CI definitions (.github/workflows/ci.yml), nobody at the terminal to approve\n",
+                // A ref without a CI change keeps its own action.
+                "ng refs/tags/v1 muzzle: blocked: push to tag v1, nobody at the terminal to approve\n",
+            ],
+            "{caps}"
+        );
+    }
+    assert_eq!(
+        report("report-status", "user_cancelled", &what)[1],
+        "ng refs/heads/main muzzle: blocked: push changing CI definitions (.github/workflows/ci.yml), the developer said no\n"
+    );
+    // No overrides: the same as push_rejection.
+    assert_eq!(
+        push_rejection_with(
+            "POST",
+            "/o/r.git/git-receive-pack",
+            &push_body("report-status"),
+            text,
+            "timeout",
+            &[]
+        ),
+        egress::git::push_rejection(
+            "POST",
+            "/o/r.git/git-receive-pack",
+            &push_body("report-status"),
+            text,
+            "timeout"
+        )
+    );
+    // An override for a ref the push doesn't name changes nothing.
+    let stray = vec![(
+        "refs/heads/other".to_string(),
+        "push changing CI definitions (x)".to_string(),
+    )];
+    assert!(
+        !report("report-status", "timeout", &stray)
+            .iter()
+            .any(|l| l.contains("CI definitions"))
+    );
+    // An override can't smuggle a line break into the report.
+    let evil = vec![(
+        "refs/heads/main".to_string(),
+        "x\nng refs/heads/zzz forged".to_string(),
+    )];
+    let r = report("report-status", "timeout", &evil);
+    assert_eq!(r.len(), 3, "{r:?}");
+    assert!(r.iter().all(|l| l.matches('\n').count() == 1), "{r:?}");
+}
+
 // @spec EGR-GIT-004, GATE-MSG-002
 #[test]
 fn git_004_refused_push_speaks_git() {

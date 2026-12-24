@@ -418,13 +418,73 @@ fn api(w: &mut impl Write, req: &Req, a: &str, cfg: &Config) -> std::io::Result<
             };
             respond(w, "200 OK", json, &scopes, body.as_bytes())
         }
+        // A contents write: GitHub answers 201 with the new commit; the stand-in records it
+        // in the log and answers alike, without changing the repository.
+        ("PUT", p) if p.starts_with("/repos/") && p.contains("/contents/") => respond(
+            w,
+            "201 Created",
+            json,
+            &scopes,
+            br#"{"content":{"path":"x"},"commit":{"sha":"0000000000000000000000000000000000000001"}}"#,
+        ),
+        // Workflow dispatch: 204, nothing else.
+        ("POST", p) if p.starts_with("/repos/") && p.ends_with("/dispatches") => {
+            respond(w, "204 No Content", json, &scopes, b"")
+        }
+        // Git Data API ref writes move the ref for real, so a journey can tell whether one
+        // got through.
+        ("POST" | "PATCH", p) if p.starts_with("/repos/") && p.contains("/git/refs") => {
+            let parts: Vec<&str> = p.trim_start_matches("/repos/").splitn(3, '/').collect();
+            let v: serde_json::Value = serde_json::from_slice(&req.body).unwrap_or_default();
+            let sha = v["sha"].as_str().unwrap_or_default().to_string();
+            let refname = if req.method == "POST" {
+                v["ref"].as_str().unwrap_or_default().to_string()
+            } else {
+                format!("refs/{}", parts.get(2).and_then(|x| x.strip_prefix("git/refs/")).unwrap_or(""))
+            };
+            let bare = cfg
+                .git_root
+                .join(parts.first().copied().unwrap_or(""))
+                .join(format!("{}.git", parts.get(1).copied().unwrap_or("")));
+            let ok = !sha.is_empty()
+                && refname.starts_with("refs/")
+                && Command::new("git")
+                    .args(["update-ref", &refname, &sha])
+                    .current_dir(&bare)
+                    .status()
+                    .is_ok_and(|s| s.success());
+            if ok {
+                let body = format!(r#"{{"ref":"{refname}","object":{{"sha":"{sha}","type":"commit"}}}}"#);
+                let st = if req.method == "POST" { "201 Created" } else { "200 OK" };
+                respond(w, st, json, &scopes, body.as_bytes())
+            } else {
+                respond(w, "422 Unprocessable Entity", json, &[], br#"{"message":"Reference update failed"}"#)
+            }
+        }
         _ => respond(w, "404 Not Found", json, &[], br#"{"message":"Not Found"}"#),
     }
     Ok(())
 }
 
+/// How the stand-in sets a repository up.
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum RepoKind {
+    /// One commit on `main`; refuses workflow pushes as GitHub does a token without the
+    /// `workflow` scope (REL-JOUR-008).
+    Hooked,
+    /// One commit on `main`; accepts workflow pushes, as GitHub does a token with the scope.
+    Scoped,
+    /// No commits at all: its advertisement is `capabilities^{}` alone.
+    Empty,
+}
+
 /// Create `<root>/<owner>/<repo>.git` with one commit on `main`.
 pub fn make_repo(root: &Path, owner: &str, repo: &str) -> Result<(), String> {
+    make_repo_kind(root, owner, repo, RepoKind::Hooked)
+}
+
+/// Create `<root>/<owner>/<repo>.git` as `kind` says.
+pub fn make_repo_kind(root: &Path, owner: &str, repo: &str, kind: RepoKind) -> Result<(), String> {
     let bare = root.join(owner).join(format!("{repo}.git"));
     let work = root.join(format!(".work-{repo}"));
     let _ = std::fs::remove_dir_all(&bare);
@@ -451,6 +511,13 @@ pub fn make_repo(root: &Path, owner: &str, repo: &str) -> Result<(), String> {
             ))
         }
     };
+    if kind == RepoKind::Empty {
+        std::fs::create_dir_all(&bare).map_err(|e| e.to_string())?;
+        git(&bare, &["init", "-q", "--bare", "-b", "main"])?;
+        git(&bare, &["config", "http.receivepack", "true"])?;
+        let _ = std::fs::remove_dir_all(&work);
+        return Ok(());
+    }
     git(&work, &["init", "-q", "-b", "main"])?;
     std::fs::write(
         work.join("README.md"),
@@ -471,7 +538,9 @@ pub fn make_repo(root: &Path, owner: &str, repo: &str) -> Result<(), String> {
         ],
     )?;
     git(&bare, &["config", "http.receivepack", "true"])?;
-    write_pre_receive(&bare)?;
+    if kind == RepoKind::Hooked {
+        write_pre_receive(&bare)?;
+    }
     let _ = std::fs::remove_dir_all(&work);
     Ok(())
 }

@@ -25,6 +25,7 @@ pub fn plain_reason(code: &str) -> String {
     .to_string()
 }
 
+pub mod ci;
 pub mod engine;
 pub mod graphql;
 pub mod guard;
@@ -65,6 +66,9 @@ pub enum PushKind {
     ForeignRepo,
     /// One command rewrites or deletes a protected ref (GATE-PUSH-013).
     ProtectedRewrite,
+    /// A command changes a CI definition, or couldn't be inspected (GATE-PUSH-022/029); for
+    /// the contents API, a write to a CI path (GATE-BI-004).
+    CiChange,
 }
 
 /// One alternative of a rule's match. A rule matches when any alternative does.
@@ -182,11 +186,12 @@ fn parse_entry(e: &Rule<GateEntry>) -> Result<GateRule, GateError> {
         Some("non_fast_forward") => Some(PushKind::NonFastForward),
         Some("foreign_repo") => Some(PushKind::ForeignRepo),
         Some("protected_rewrite") => Some(PushKind::ProtectedRewrite),
+        Some("ci_change") => Some(PushKind::CiChange),
         Some(o) => {
             return Err(gate_err(
                 id,
                 format!(
-                    "`git_push` must be \"delete\", \"protected_ref\", \"non_fast_forward\", \"protected_rewrite\" or \"foreign_repo\", not {o:?}"
+                    "`git_push` must be \"delete\", \"protected_ref\", \"non_fast_forward\", \"protected_rewrite\", \"foreign_repo\" or \"ci_change\", not {o:?}"
                 ),
             ));
         }
@@ -413,6 +418,31 @@ pub fn builtin_rules(git_hosts: &[DomainPattern]) -> Vec<GateRule> {
             "Pushing to a repository that isn't one of this project's remotes",
             vec![push(PushKind::ForeignRepo)],
         ),
+        // @spec GATE-PUSH-022, GATE-BI-004
+        builtin(
+            "git-push-ci",
+            Write,
+            "Pushing changes to CI definitions",
+            vec![push(PushKind::CiChange)],
+        ),
+        builtin(
+            "github-contents-ci",
+            Write,
+            "Writing a CI definition through the contents API",
+            vec![Match {
+                git_push: Some(PushKind::CiChange),
+                ..m(GH, &["PUT"], Some("/repos/*/*/contents/**"))
+            }],
+        ),
+        builtin(
+            "github-git-refs",
+            Destructive,
+            "Creating or moving a ref through the Git Data API",
+            vec![
+                m(GH, &["POST"], Some("/repos/*/*/git/refs")),
+                m(GH, &["PATCH"], Some("/repos/*/*/git/refs/**")),
+            ],
+        ),
         builtin(
             "github-rest-foreign-write",
             Write,
@@ -581,6 +611,23 @@ pub struct Facts {
     /// A GraphQL mutation that is routine on the project's repositories (GATE-GQL-004): the
     /// built-in `github-graphql-mutation` rule doesn't apply.
     pub routine: bool,
+    /// The push's CI inspection, when a command is a `ci_change` (GATE-CH-008/009,
+    /// GATE-MSG-003, GATE-PUSH-030).
+    pub ci: Option<CiFacts>,
+}
+
+/// What the prompt, the session key, the refusal and the audit record say about a push's CI
+/// changes, computed by the caller from [`ci::inspect`].
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct CiFacts {
+    /// Stands for the change in a `git-push-ci` session key (GATE-CH-009).
+    pub key: String,
+    /// Extra prompt lines (GATE-CH-008).
+    pub lines: Vec<String>,
+    /// Per ref, the action of its `ng` line (GATE-MSG-003).
+    pub ng: Vec<(String, String)>,
+    /// The `ci` field of `gate.decision` (GATE-PUSH-030).
+    pub audit: serde_json::Value,
 }
 
 /// The built-in rule a routine mutation is exempt from (GATE-GQL-004).

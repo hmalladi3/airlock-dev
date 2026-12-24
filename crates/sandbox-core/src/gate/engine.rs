@@ -217,6 +217,8 @@ struct Subject<'a> {
     method: Option<&'a str>,
     path: Option<&'a str>,
     rules: &'a [&'a GateRule],
+    /// The push's CI inspection (GATE-PUSH-030).
+    ci: Option<&'a serde_json::Value>,
 }
 
 impl Inner {
@@ -252,6 +254,9 @@ impl Inner {
         }
         if let Verdict::Deny { reason, .. } = v {
             d["reason"] = json!(reason);
+        }
+        if let Some(ci) = s.ci {
+            d["ci"] = ci.clone();
         }
         let serde_json::Value::Object(data) = d else {
             unreachable!()
@@ -747,6 +752,7 @@ impl Inner {
                 method: None,
                 path: None,
                 rules: &[],
+                ci: None,
             };
             self.record(&s, &Verdict::Allow(None), "flood_override", drawn);
         }
@@ -808,6 +814,7 @@ impl Gate {
             method: None,
             path: None,
             rules: &[],
+            ci: None,
         };
         let finish = |v: Verdict, outcome: &str| {
             i.record(&subject, &v, outcome, start);
@@ -911,6 +918,7 @@ impl Gate {
             method: Some(&req.method),
             path: Some(path),
             rules: &matched,
+            ci: facts.ci.as_ref().map(|c| &c.audit),
         };
         let finish = |v: Verdict, outcome: &str| {
             i.record(&subject, &v, outcome, start);
@@ -962,8 +970,33 @@ impl Gate {
         let foreign_repo = foreign_only
             .then(|| super::push::repo_from_request(&req.host, req.port, req.path()))
             .flatten();
+        // A CI change: the key is the repository and what the CI files become, not the refs
+        // (GATE-CH-009); an uninspected change is never covered by a session approval.
+        let ci = facts.ci.as_ref().filter(|_| {
+            ids.iter()
+                .any(|i| *i == "git-push-ci" || *i == "github-contents-ci")
+        });
+        let unkeyed = ci.is_some_and(|c| c.key.is_empty());
+        // Only the CI rules (and the foreign-repo rule) ask: the refs leave the key. Any other
+        // push rule keeps them, so approving a force push never covers another ref.
+        let ci_only = ids.iter().all(|i| {
+            matches!(
+                *i,
+                "git-push-ci" | "github-contents-ci" | "git-push-foreign-repo"
+            )
+        });
+        let ci_key = ci.filter(|c| !c.key.is_empty());
         if let Some(repo) = &foreign_repo {
             key = format!("git-push-foreign-repo|{repo}");
+        } else if let Some(c) = ci_key.filter(|_| ci_only) {
+            key = format!(
+                "{}|{}:{}|{}|ci|{}",
+                ids.join(","),
+                req.host,
+                req.port,
+                path,
+                c.key
+            );
         } else if !facts.push.is_empty()
             && let Some(b) = &req.body_prefix
             && let Ok(cmds) = super::push::parse_commands(&b.bytes, b.complete)
@@ -972,8 +1005,11 @@ impl Gate {
             refs.sort();
             refs.dedup();
             key.push_str(&format!("|{}", refs.join(",")));
+            if let Some(c) = ci_key {
+                key.push_str(&format!("|ci|{}", c.key));
+            }
         }
-        if i.lock().session.contains(&key) {
+        if !unkeyed && i.lock().session.contains(&key) {
             return finish(Verdict::Allow(None), "allow");
         }
         if !i.cfg.interactive {
@@ -1001,6 +1037,11 @@ impl Gate {
                     .iter()
                     .map(|r| (r.id.clone(), r.layer, r.reason.clone()))
                     .collect(),
+                details: facts
+                    .ci
+                    .as_ref()
+                    .map(|c| c.lines.clone())
+                    .unwrap_or_default(),
             }),
             private_addr: None,
             reason: None,

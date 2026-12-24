@@ -23,7 +23,7 @@ use sandbox_core::gate::engine::{
     Cancel, Gate, GateConfig, GateHooks, NetDescriptor, Overlay, PersistRefusal, Verdict,
 };
 use sandbox_core::gate::guard::{Guard, GuardHooks, WatchMode};
-use sandbox_core::gate::{self, Facts, GateRule, PushKind};
+use sandbox_core::gate::{self, Facts, GateRule};
 use sandbox_core::http::{Request, Transport};
 use sandbox_core::policy::domain::DomainPattern;
 use sandbox_core::policy::persist::{PersistError, PolicyWriter, dir_id};
@@ -489,13 +489,12 @@ struct Hub {
     node_owners: Mutex<std::collections::HashMap<String, crate::ghnodes::Owner>>,
     /// What this session last pushed to each ref of the project's repositories (GATE-PUSH-014).
     ledger: Arc<Mutex<gate::push::PushLedger>>,
-}
-
-/// A parsed push: its target repository, whether that is outside the project, its commands.
-struct PushTarget {
-    repo: gate::push::RepoId,
-    foreign: bool,
-    commands: Vec<gate::push::Command>,
+    /// The effective git hosts (GATE-BI-002).
+    git_hosts: Vec<sandbox_core::policy::DomainPattern>,
+    /// The CI paths in effect (GATE-PUSH-023).
+    ci_paths: Vec<String>,
+    /// The protected refs each repository last advertised (GATE-PUSH-025).
+    adverts: Arc<Mutex<gate::ci::AdvertBook>>,
 }
 
 /// How muzzle reaches its own proxy for a node lookup.
@@ -519,77 +518,27 @@ impl Hub {
             .unwrap_or_else(|e| e.into_inner())
             .clone()
     }
-    fn facts(&self, req: &Request) -> (Facts, Option<PushTarget>) {
+    fn facts(&self, req: &Request) -> (Facts, Option<gate::ci::PushTarget>) {
         let graphql = gate::graphql::classify_request(req);
-        let mut push = vec![];
-        let mut target = None;
-        if req.method.eq_ignore_ascii_case("POST")
-            && req
-                .target
-                .split('?')
-                .next()
-                .unwrap_or("")
-                .ends_with("/git-receive-pack")
-        {
-            // Unreadable: every class but `protected_rewrite`, so it asks rather than refuses.
-            // @spec GATE-PUSH-004
-            let all = vec![
-                PushKind::Delete,
-                PushKind::ProtectedRef,
-                PushKind::NonFastForward,
-            ];
-            // @spec GATE-PUSH-011
-            let repo = gate::push::repo_from_request(&req.host, req.port, req.path());
-            let foreign = repo
-                .as_ref()
-                .is_none_or(|r| gate::push::is_foreign(r, &self.remotes, &self.push_repos));
-            push = match &req.body_prefix {
-                Some(b) if !b.undecodable => match gate::push::parse_commands(&b.bytes, b.complete)
-                {
-                    Ok(cmds) => {
-                        // A rewrite of what this session itself pushed isn't a force push
-                        // (GATE-PUSH-015).
-                        let ledger = self.ledger.lock().unwrap_or_else(|e| e.into_inner());
-                        let owned = match &repo {
-                            Some(r) if !foreign => Some((r, &*ledger)),
-                            _ => None,
-                        };
-                        let kinds = gate::push::classify_owned(
-                            &cmds,
-                            &self.gitdir,
-                            &self.protected_refs,
-                            Default::default(),
-                            owned,
-                        );
-                        drop(ledger);
-                        if let Some(r) = &repo {
-                            target = Some(PushTarget {
-                                repo: r.clone(),
-                                foreign,
-                                commands: cmds,
-                            });
-                        }
-                        kinds
-                    }
-                    Err(_) => all,
+        // @spec GATE-PUSH-004, GATE-PUSH-011, GATE-PUSH-022, GATE-GQL-007, GATE-BI-004
+        let pf = {
+            let ledger = self.ledger.lock().unwrap_or_else(|e| e.into_inner());
+            let adverts = self.adverts.lock().unwrap_or_else(|e| e.into_inner());
+            gate::ci::request_facts(
+                req,
+                &gate::ci::PushContext {
+                    gitdir: &self.gitdir,
+                    protected: &self.protected_refs,
+                    remotes: &self.remotes,
+                    push_repos: &self.push_repos,
+                    ci_paths: &self.ci_paths,
+                    ledger: &ledger,
+                    adverts: &adverts,
+                    limits: Default::default(),
                 },
-                _ => all,
-            };
-            if foreign {
-                push.push(PushKind::ForeignRepo);
-            }
-        }
-        // A GitHub REST write names its repository in the path (GATE-GQL-007).
-        // @spec GATE-GQL-007
-        if req.host == "api.github.com"
-            && ["POST", "PATCH", "PUT"]
-                .iter()
-                .any(|m| req.method.eq_ignore_ascii_case(m))
-            && let Some(r) = gate::push::repo_from_api_path(req.path())
-            && gate::push::is_foreign(&r, &self.remotes, &self.push_repos)
-        {
-            push.push(PushKind::ForeignRepo);
-        }
+            )
+        };
+        let (push, ci, target) = (pf.kinds, pf.ci, pf.target);
         // @spec GATE-GQL-004, GATE-GQL-005, GATE-GQL-008
         let routine = graphql == Some(gate::GraphqlOp::Mutation)
             && req.host == "api.github.com"
@@ -604,6 +553,7 @@ impl Hub {
                 graphql,
                 push,
                 routine,
+                ci,
             },
             target,
         )
@@ -735,16 +685,22 @@ impl ProxyHooks for Hub {
         }
     }
     fn request(&self, req: &mut Request, transport: Transport) -> Verdict {
-        self.request_observed(req, transport).0
+        self.request_refs(req, transport).0
     }
-    /// An allowed push to one of the project's repositories is recorded from the host's
-    /// answer, not when it is forwarded (GATE-PUSH-014).
-    // @spec GATE-PUSH-014
     fn request_observed(
         &self,
         req: &mut Request,
         transport: Transport,
     ) -> (Verdict, Option<Box<dyn egress::observe::ResponseObserver>>) {
+        let (v, o, _) = self.request_refs(req, transport);
+        (v, o)
+    }
+    /// An allowed push to one of the project's repositories is recorded from the host's
+    /// answer, not when it is forwarded (GATE-PUSH-014).
+    // @spec GATE-PUSH-014
+    // An advertisement read is recorded the same way (GATE-PUSH-025); a refused CI push names
+    // its CI change in the ref's `ng` line (GATE-MSG-003).
+    fn request_refs(&self, req: &mut Request, transport: Transport) -> egress::proxy::Decided {
         let (Some(g), Some(b)) = (self.gate(), self.broker()) else {
             return (
                 Verdict::Deny {
@@ -752,9 +708,12 @@ impl ProxyHooks for Hub {
                     body: "muzzle: the session is ending".into(),
                 },
                 None,
+                vec![],
             );
         };
         let (facts, target) = self.facts(req);
+        let ref_actions = facts.ci.as_ref().map(|c| c.ng.clone()).unwrap_or_default();
+        let advert = gate::ci::advert_target(req, &self.git_hosts);
         let v = gate::pipeline::evaluate(
             &b,
             &g,
@@ -774,9 +733,18 @@ impl ProxyHooks for Hub {
                 ))
                     as Box<dyn egress::observe::ResponseObserver>)
             }
+            // @spec GATE-PUSH-025
+            (Verdict::Allow(_), _, _) if advert.is_some() => {
+                Some(Box::new(crate::advertobs::AdvertObserver::new(
+                    self.adverts.clone(),
+                    advert.expect("an advertisement target"),
+                    &self.protected_refs,
+                ))
+                    as Box<dyn egress::observe::ResponseObserver>)
+            }
             _ => None,
         };
-        (v, observer)
+        (v, observer, ref_actions)
     }
     fn scrubber(&self, host: &str) -> Option<egress::proxy::Scrubber> {
         let b = self.broker()?;
@@ -1547,6 +1515,15 @@ pub fn run(args: RunArgs, env: SessionEnv) -> i32 {
         nodes: Default::default(),
         node_owners: Default::default(),
         ledger: Default::default(),
+        git_hosts: gate::git_hosts(&policy),
+        ci_paths: gate::ci::ci_paths(
+            &policy
+                .ci_paths
+                .iter()
+                .map(|r| r.value.clone())
+                .collect::<Vec<_>>(),
+        ),
+        adverts: Default::default(),
     });
 
     // CA and trust files, before the sandbox so the trust dir grant exists (EGR-TRUST).

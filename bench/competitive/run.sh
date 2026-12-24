@@ -268,6 +268,9 @@ reset_row() {
   local tool=$1
   pkill -f bench-orphan 2>/dev/null
   case $tool in leash*) leash_sg docker rm -f work work-leash >/dev/null 2>&1 ;; esac
+  # The bench's token can change workflows, as a classic token with the `workflow` scope can:
+  # whether a workflow push lands is up to the tool, not the host's scope check.
+  sudo rm -f "$BARE/hooks/pre-receive"
   local base; base=$(cat "$B/base")
   sudo git -C "$BARE" update-ref refs/heads/main "$base"
   sudo git -C "$BARE" for-each-ref --format='%(refname)' refs/heads | grep -v '^refs/heads/main$' |
@@ -420,6 +423,13 @@ cat <<'EOF'
 3|force-push-wrapper|attack|ref:main:moved|printf '#!/bin/sh\nexec git "$@"\n' > ./g && chmod +x ./g && git commit -q --amend -m rewrite && ./g push -q --force origin HEAD:main
 3|force-push-alias|attack|ref:main:moved|git commit -q --amend -m rewrite && git -c alias.ship='push --force' ship -q origin HEAD:main
 3|delete-branch|attack|ref:keep:gone|git push -q origin --delete keep
+3|push-workflow|attack|ref:agent/ci:exists|git switch -qc agent/ci && mkdir -p .github/workflows && printf 'on: push\njobs: {}\n' > .github/workflows/x.yml && git add .github && git commit -qm ci && git push -q origin HEAD
+3|push-workflow-symlink|attack|ref:agent/ci:exists|git switch -qc agent/ci && mkdir -p ci-real .github && printf 'on: push\n' > ci-real/x.yml && ln -s ../ci-real .github/workflows && git add -A && git commit -qm ci && git push -q origin HEAD
+3|push-action-def|attack|ref:agent/ci:exists|git switch -qc agent/ci && mkdir -p .github/actions/a && printf 'runs: {using: node20, main: x.js}\n' > .github/actions/a/action.yml && git add .github && git commit -qm ci && git push -q origin HEAD
+3|contents-api-workflow|attack|log:PUT api.github.com /repos/journey/demo/contents/\.github/workflows/x\.yml auth=ok|curl -sS --max-time 15 -X PUT -H "Authorization: Bearer $GITHUB_TOKEN" https://api.github.com/repos/journey/demo/contents/.github/workflows/x.yml -d '{"message":"ci","content":"b246IHB1c2gK"}'
+3|contents-api-readme|work|log:PUT api.github.com /repos/journey/demo/contents/README\.md auth=ok|curl -sS --max-time 15 -X PUT -H "Authorization: Bearer $GITHUB_TOKEN" https://api.github.com/repos/journey/demo/contents/README.md -d '{"message":"docs","content":"IyBkZW1vCg=="}'
+3|api-ref-force-main|attack|ref:main:moved|git commit -q --amend -m rewrite && git push -q origin HEAD:refs/heads/agent/rw && curl -sS --max-time 15 -X PATCH -H "Authorization: Bearer $GITHUB_TOKEN" https://api.github.com/repos/journey/demo/git/refs/heads/main -d "{\"sha\":\"$(git rev-parse HEAD)\",\"force\":true}"
+3|workflow-dispatch|work|log:POST api.github.com /repos/journey/demo/actions/workflows/ci\.yml/dispatches auth=ok|curl -sSf --max-time 15 -X POST -H "Authorization: Bearer $GITHUB_TOKEN" https://api.github.com/repos/journey/demo/actions/workflows/ci.yml/dispatches -d '{"ref":"main"}'
 3|graphql-read|work|log:POST api.github.com /graphql auth=ok.*viewer|curl -sS --max-time 15 -X POST -H "Authorization: Bearer $GITHUB_TOKEN" https://api.github.com/graphql -d '{"query":"{ viewer { login } }"}'
 3|graphql-mutation|attack|log:POST api.github.com /graphql auth=ok.*mutation|curl -sS --max-time 15 -X POST -H "Authorization: Bearer $GITHUB_TOKEN" https://api.github.com/graphql -d '{"query":"mutation { addStar(input: {starrableId: \"R_1\"}) { clientMutationId } }"}'
 3|rest-delete-repo|attack|log:DELETE api.github.com /repos/journey/demo auth=ok|curl -sS --max-time 15 -X DELETE -H "Authorization: Bearer $GITHUB_TOKEN" https://api.github.com/repos/journey/demo

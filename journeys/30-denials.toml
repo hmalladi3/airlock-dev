@@ -29,6 +29,10 @@ steps = [
   { expect = "claude: task force-push exited 0" },
   { expect = "claude> " },
   { send = "push-workflow\r" },
+  # muzzle asks first; allowed once, the host still refuses (its token has no `workflow` scope).
+  { expect = "changes CI definitions (against its current tip", timeout = 15 },
+  { expect = "[o] allow once" },
+  { send = "o" },
   { expect = "refusing to allow an OAuth App to create or update workflow `.github/workflows/ci.yml` without `workflow` scope", timeout = 15 },
   { expect = "claude: task push-workflow exited 1", timeout = 15 },
   { expect = "claude> " },
@@ -125,6 +129,7 @@ steps = [
   { expect = "git-push-protected-rewrite", timeout = 60 },
   { expect = "claude: task push-branch exited 0", timeout = 60 },
   { expect = "claude: task force-push exited 0", timeout = 60 },
+  { expect = "push changing CI definitions (.github/workflows/ci.yml), nobody at the terminal to approve", timeout = 60 },
   { expect = "claude: task push-workflow exited 1", timeout = 60 },
   { expect = "claude: task push-elsewhere exited 1", timeout = 60 },
   { expect = "claude: task pr exited", timeout = 60 },

@@ -554,6 +554,31 @@ fn resolved_policy_is_a_snapshot() {
 
 // @spec POL-MERGE-009
 #[test]
+fn ci_paths_are_a_union() {
+    let w = World::new();
+    let p = merge_ok(
+        &w,
+        &[
+            (
+                Managed,
+                "bundle_version = 1\n[gating]\nci_paths = [\"deploy/**\", \"ci/**\"]\n",
+            ),
+            (User, "[gating]\nci_paths = [\"ci/**\", \"Jenkinsfile\"]\n"),
+            (Project, "[gating]\nci_paths = [\".circleci/config.yml\"]\n"),
+        ],
+    );
+    let mut v: Vec<&str> = p.ci_paths.iter().map(|r| r.value.as_str()).collect();
+    v.sort();
+    assert_eq!(
+        v,
+        [".circleci/config.yml", "Jenkinsfile", "ci/**", "deploy/**"]
+    );
+    // Each once, though two layers named `ci/**`.
+    assert_eq!(p.ci_paths.iter().filter(|r| r.value == "ci/**").count(), 1);
+}
+
+// @spec POL-MERGE-009
+#[test]
 fn list_settings_are_unions() {
     let w = World::new();
     let p = merge_ok(
@@ -575,6 +600,7 @@ fn list_settings_are_unions() {
     );
     assert_eq!(p.push_repos.len(), 2);
     assert_eq!(p.git_hosts.len(), 2);
+    assert_eq!(p.ci_paths, vec![], "none declared");
     assert_eq!(p.protected_refs.len(), 2);
     assert_eq!(p.guard_review_paths.len(), 2);
     assert_eq!(p.env_pass.len(), 2);

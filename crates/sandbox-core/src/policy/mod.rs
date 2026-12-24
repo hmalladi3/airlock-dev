@@ -251,6 +251,7 @@ pub struct GatingSection {
     pub git_hosts: Vec<Rule<DomainPattern>>,
     pub protected_refs: Vec<Rule<String>>,
     pub push_repos: Vec<Rule<String>>,
+    pub ci_paths: Vec<Rule<String>>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Default)]

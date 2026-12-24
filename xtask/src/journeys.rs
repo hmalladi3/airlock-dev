@@ -829,11 +829,27 @@ pub fn run_suite(repo: &Path, only: Option<&str>) -> i32 {
             continue;
         }
         ran += 1;
-        // Each journey gets the stand-in GitHub's repository as new, made the one way the
-        // stand-in makes it (hooks included, REL-JOUR-008).
-        if let Err(e) =
-            crate::ghserver::make_repo(Path::new("/var/muzzle-journeys/git"), "journey", "demo")
-        {
+        // Each journey gets the stand-in GitHub's repositories as new, made the one way the
+        // stand-in makes them (hooks included, REL-JOUR-008).
+        let root = Path::new("/var/muzzle-journeys/git");
+        let reset = crate::ghserver::make_repo(root, "journey", "demo")
+            .and_then(|()| {
+                crate::ghserver::make_repo_kind(
+                    root,
+                    "journey",
+                    "scoped",
+                    crate::ghserver::RepoKind::Scoped,
+                )
+            })
+            .and_then(|()| {
+                crate::ghserver::make_repo_kind(
+                    root,
+                    "journey",
+                    "empty",
+                    crate::ghserver::RepoKind::Empty,
+                )
+            });
+        if let Err(e) = reset {
             failed += 1;
             println!("FAIL {}: resetting the stand-in repository: {e}\n", j.name);
             continue;

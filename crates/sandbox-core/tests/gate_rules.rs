@@ -134,6 +134,220 @@ fn rule_001_schema() {
     }
 }
 
+// @spec GATE-BI-001, GATE-BI-004
+#[test]
+fn bi_001_ci_rules() {
+    let b = builtin();
+    let ci = Facts {
+        push: vec![PushKind::CiChange],
+        ..Facts::default()
+    };
+    // A push changing CI files, on each git host, and nowhere else.
+    for h in ["github.com", "gitlab.com", "bitbucket.org"] {
+        assert_eq!(
+            ids(&matching(
+                &b,
+                &req("POST", h, "/a/b.git/git-receive-pack"),
+                &ci
+            )),
+            ["git-push-ci"],
+            "{h}"
+        );
+    }
+    assert!(
+        matching(
+            &b,
+            &req("POST", "example.com", "/a/b.git/git-receive-pack"),
+            &ci
+        )
+        .is_empty()
+    );
+    // A contents write to a CI path: the caller's fact is what matches.
+    let contents = "/repos/acme/app/contents/.github/workflows/ci.yml";
+    assert_eq!(
+        ids(&matching(&b, &req("PUT", "api.github.com", contents), &ci)),
+        ["github-contents-ci"]
+    );
+    assert!(
+        matching(
+            &b,
+            &req("PUT", "api.github.com", contents),
+            &Facts::default()
+        )
+        .is_empty()
+    );
+    assert!(matching(&b, &req("GET", "api.github.com", contents), &ci).is_empty());
+    assert!(matching(&b, &req("POST", "api.github.com", contents), &ci).is_empty());
+    assert!(
+        matching(
+            &b,
+            &req("PUT", "api.github.com", "/repos/acme/app/pulls/1"),
+            &ci
+        )
+        .is_empty()
+    );
+    assert_eq!(
+        ids(&matching(
+            &b,
+            &req("DELETE", "api.github.com", contents),
+            &Facts::default()
+        )),
+        ["github-rest-delete"]
+    );
+    // Git Data API ref writes ask; blobs, trees, commits and tags made server-side don't.
+    for (m, p) in [
+        ("POST", "/repos/acme/app/git/refs"),
+        ("PATCH", "/repos/acme/app/git/refs/heads/main"),
+        ("PATCH", "/repos/acme/app/git/refs/heads/feature/x"),
+        ("PATCH", "/repos/acme/app/git/refs/tags/v1"),
+    ] {
+        assert_eq!(
+            ids(&matching(
+                &b,
+                &req(m, "api.github.com", p),
+                &Facts::default()
+            )),
+            ["github-git-refs"],
+            "{m} {p}"
+        );
+    }
+    for (m, p) in [
+        ("GET", "/repos/acme/app/git/refs"),
+        ("GET", "/repos/acme/app/git/refs/heads/main"),
+        ("GET", "/repos/acme/app/git/ref/heads/main"),
+        ("POST", "/repos/acme/app/git/blobs"),
+        ("POST", "/repos/acme/app/git/trees"),
+        ("POST", "/repos/acme/app/git/commits"),
+        ("POST", "/repos/acme/app/git/tags"),
+        ("PUT", "/repos/acme/app/git/refs/heads/main"),
+        ("POST", "/repos/acme/app/merges"),
+    ] {
+        assert!(
+            matching(&b, &req(m, "api.github.com", p), &Facts::default()).is_empty(),
+            "{m} {p}"
+        );
+    }
+    assert_eq!(
+        ids(&matching(
+            &b,
+            &req(
+                "DELETE",
+                "api.github.com",
+                "/repos/acme/app/git/refs/heads/x"
+            ),
+            &Facts::default()
+        )),
+        ["github-rest-delete"]
+    );
+    // On another repository, a ref write is also a foreign write.
+    let foreign = Facts {
+        push: vec![PushKind::ForeignRepo],
+        ..Facts::default()
+    };
+    assert_eq!(
+        ids(&matching(
+            &b,
+            &req(
+                "PATCH",
+                "api.github.com",
+                "/repos/me/side/git/refs/heads/main"
+            ),
+            &foreign
+        )),
+        ["github-git-refs", "github-rest-foreign-write"]
+    );
+    // A foreign push changing CI files: both rules.
+    let both = Facts {
+        push: vec![PushKind::ForeignRepo, PushKind::CiChange],
+        ..Facts::default()
+    };
+    assert_eq!(
+        ids(&matching(
+            &b,
+            &req("POST", "github.com", "/me/side.git/git-receive-pack"),
+            &both
+        )),
+        ["git-push-ci", "git-push-foreign-repo"]
+    );
+}
+
+// @spec GATE-BI-005
+#[test]
+fn bi_005_workflow_dispatch_stays_allowed() {
+    let b = builtin();
+    for p in [
+        "/repos/acme/app/actions/workflows/ci.yml/dispatches",
+        "/repos/acme/app/actions/workflows/12345/dispatches",
+    ] {
+        assert!(
+            matching(&b, &req("POST", "api.github.com", p), &Facts::default()).is_empty(),
+            "{p}"
+        );
+    }
+    // Re-running and cancelling runs on the project's repository: no built-in rule either.
+    for p in [
+        "/repos/acme/app/actions/runs/1/rerun",
+        "/repos/acme/app/actions/runs/1/cancel",
+    ] {
+        assert!(
+            matching(&b, &req("POST", "api.github.com", p), &Facts::default()).is_empty(),
+            "{p}"
+        );
+    }
+    // On a repository that isn't the project's, it's a foreign write.
+    let foreign = Facts {
+        push: vec![PushKind::ForeignRepo],
+        ..Facts::default()
+    };
+    assert_eq!(
+        ids(&matching(
+            &b,
+            &req(
+                "POST",
+                "api.github.com",
+                "/repos/me/side/actions/workflows/x.yml/dispatches"
+            ),
+            &foreign
+        )),
+        ["github-rest-foreign-write"]
+    );
+}
+
+// @spec GATE-RULE-001, GATE-PUSH-022
+#[test]
+fn rule_001_git_push_ci_change_condition() {
+    let r = rules(&resolved(
+        "[[gate]]\nid = \"c\"\nmatch = { host = \"git.x.example\", git_push = \"ci_change\" }\nclass = \"write\"\naction = \"deny\"\nreason = \"r\"\n",
+    ))
+    .unwrap();
+    let c = r.iter().find(|x| x.id == "c").unwrap();
+    assert_eq!(c.matches[0].git_push, Some(PushKind::CiChange));
+    // An unknown value names every accepted one.
+    let p = resolved(
+        "[[gate]]\nid = \"b\"\nmatch = { host = \"a.example\", git_push = \"ci\" }\nclass = \"write\"\naction = \"prompt\"\nreason = \"r\"\n",
+    );
+    let e = rules(&p).unwrap_err().message;
+    for v in [
+        "delete",
+        "protected_ref",
+        "non_fast_forward",
+        "protected_rewrite",
+        "foreign_repo",
+        "ci_change",
+    ] {
+        assert!(e.contains(&format!("\"{v}\"")), "{e}");
+    }
+    // The built-in can be turned to `allow` or `deny` by the user layer, as any built-in.
+    let r = rules(&resolved(
+        "[[gate]]\nid = \"git-push-ci\"\nmatch = { host = \"github.com\", git_push = \"ci_change\" }\nclass = \"write\"\naction = \"allow\"\nreason = \"trusted\"\n",
+    ))
+    .unwrap();
+    assert!(
+        r.iter()
+            .any(|x| x.id == "git-push-ci" && x.action == Action::Allow)
+    );
+}
+
 // @spec GATE-RULE-002
 #[test]
 fn rule_002_inspection_hosts() {
@@ -478,6 +692,9 @@ fn bi_001_builtin_rules() {
         ("git-push-foreign-repo", Class::Write),
         ("github-rest-foreign-write", Class::Write),
         ("chat-webhooks", Class::Write),
+        ("git-push-ci", Class::Write),
+        ("github-contents-ci", Class::Write),
+        ("github-git-refs", Class::Destructive),
     ] {
         assert_eq!(
             (get(id).class, get(id).action, get(id).layer),
@@ -498,13 +715,16 @@ fn bi_001_builtin_rules() {
         all,
         [
             "chat-webhooks",
+            "git-push-ci",
             "git-push-delete",
             "git-push-force",
             "git-push-foreign-repo",
             "git-push-protected-rewrite",
             "github-access",
             "github-actions-secrets",
+            "github-contents-ci",
             "github-gists",
+            "github-git-refs",
             "github-graphql-mutation",
             "github-repo-create",
             "github-repo-settings",
@@ -852,6 +1072,7 @@ fn push_004_malformed_matches_every_push_rule() {
             PushKind::Delete,
             PushKind::ProtectedRef,
             PushKind::NonFastForward,
+            PushKind::CiChange,
         ],
         ..Facts::default()
     };
@@ -861,7 +1082,7 @@ fn push_004_malformed_matches_every_push_rule() {
             &req("POST", "github.com", "/a/b.git/git-receive-pack"),
             &all
         )),
-        ["git-push-delete", "git-push-force"]
+        ["git-push-ci", "git-push-delete", "git-push-force"]
     );
 }
 
@@ -1244,6 +1465,7 @@ fn ui_002_003_render() {
                     "Use the release process\x1b[31m".into(),
                 ),
             ],
+            details: vec![],
         }),
         private_addr: None,
         reason: None,

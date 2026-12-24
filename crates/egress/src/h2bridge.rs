@@ -497,9 +497,9 @@ async fn stream(
     };
     // The pipeline may wait for the developer: off the connection's thread (EGR-H2-006).
     let sh2 = sh.clone();
-    let Ok((req, verdict, observer)) = tokio::task::spawn_blocking(move || {
-        let (v, o) = sh2.hooks.request_observed(&mut req, Transport::VerifiedTls);
-        (req, v, o)
+    let Ok((req, verdict, observer, ref_actions)) = tokio::task::spawn_blocking(move || {
+        let (v, o, a) = sh2.hooks.request_refs(&mut req, Transport::VerifiedTls);
+        (req, v, o, a)
     })
     .await
     else {
@@ -512,7 +512,14 @@ async fn stream(
             // A refused git push answers in git's protocol, so git shows why (EGR-GIT-004).
             let method = req.method.clone();
             if let Some(result) = req.body_prefix.as_ref().and_then(|p| {
-                crate::git::push_rejection(&method, &req.target, &p.bytes, &text, &reason)
+                crate::git::push_rejection_with(
+                    &method,
+                    &req.target,
+                    &p.bytes,
+                    &text,
+                    &reason,
+                    &ref_actions,
+                )
             }) {
                 let r = http::Response::builder()
                     .status(200)

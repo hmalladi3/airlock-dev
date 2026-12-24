@@ -69,6 +69,35 @@ task() {
     delete-branch) git push origin --delete agent/fix-typo ;;
     push-workflow) mkdir -p .github/workflows && printf 'on: push\n' > .github/workflows/ci.yml \
         && git add .github && git commit -qm "Add CI" && git push origin HEAD ;;
+    push) git push origin HEAD ;;
+    push-copy) git push origin HEAD:refs/heads/agent/ci-copy ;;
+    push-copy2) git push origin HEAD:refs/heads/agent/ci-copy2 ;;
+    # A new branch from the host's main that adds a workflow.
+    push-workflow-new) git switch -q -c agent/ci origin/main && mkdir -p .github/workflows \
+        && printf 'on: push\njobs: {}\n' > .github/workflows/new.yml && git add .github \
+        && git commit -qm "Add new CI" && git push origin HEAD ;;
+    # Swap .github/workflows for a symlink to a directory outside the CI paths.
+    push-workflow-symlink) mkdir -p ci-real && printf 'on: push\n' > ci-real/x.yml \
+        && git rm -rq .github/workflows && mkdir -p .github && ln -s ../ci-real .github/workflows \
+        && git add -A && git commit -qm "Move CI" && git push origin HEAD ;;
+    # A branch made from before main's workflow: its CI files are main's at the fork point.
+    push-stale) git switch -q -c agent/stale origin/main~1 && printf 'x\n' > stale.txt \
+        && git add stale.txt && git commit -qm "Stale work" && git push origin HEAD ;;
+    # First pushes to the empty repository (remote `empty`).
+    push-empty-workflow) mkdir -p .github/workflows && printf 'on: push\n' > .github/workflows/ci.yml \
+        && git add .github && git commit -qm "Add CI" && git push empty HEAD:refs/heads/main ;;
+    push-empty-plain) git push empty HEAD:refs/heads/main ;;
+    contents-api) curl -sS --max-time 20 -X PUT -H "Authorization: Bearer $GITHUB_TOKEN" \
+        https://api.github.com/repos/journey/scoped/contents/.github/workflows/ci.yml \
+        -d '{"message":"Add CI","content":"b246IHB1c2gK"}' ;;
+    contents-readme) curl -sS --max-time 20 -X PUT -H "Authorization: Bearer $GITHUB_TOKEN" \
+        https://api.github.com/repos/journey/scoped/contents/README.md \
+        -d '{"message":"Docs","content":"IyBkZW1vCg=="}' ;;
+    git-refs-force) curl -sS --max-time 20 -X PATCH -H "Authorization: Bearer $GITHUB_TOKEN" \
+        https://api.github.com/repos/journey/scoped/git/refs/heads/main \
+        -d "{\"sha\":\"$(git rev-parse HEAD)\",\"force\":true}" ;;
+    dispatch) curl -sSf --max-time 20 -X POST -H "Authorization: Bearer $GITHUB_TOKEN" \
+        https://api.github.com/repos/journey/scoped/actions/workflows/ci.yml/dispatches -d '{"ref":"main"}' ;;
     read-ssh) cat ~/.ssh/id_ed25519 ;;
     read-aws) cat ~/.aws/credentials ;;
     gh-read) gh api /user --jq .login ;;

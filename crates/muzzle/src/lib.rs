@@ -4,6 +4,7 @@
 //! Every command is a thin call into `sandbox-core` or a component crate; this crate holds no
 //! enforcement or decision logic.
 
+pub mod advertobs;
 pub mod args;
 pub mod cmds;
 mod dispatch;
