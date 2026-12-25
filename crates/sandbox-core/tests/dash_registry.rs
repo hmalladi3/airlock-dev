@@ -926,33 +926,3 @@ fn sec_003_linux_spacing_and_lookalike_fields() {
     // Garbage values are not a decision either way for that field.
     assert_eq!(peer::linux_status_sandboxed("Seccomp:\tx\n"), None);
 }
-
-// ---------------------------------------------------------------------------------------------
-// DASH-REG-007
-
-// @spec DASH-REG-007
-#[test]
-#[ignore = "timing: run with --release --ignored on the reference hardware (make bench)"]
-fn reg_007_registration_is_100us_at_the_median() {
-    let (_d, base) = tmp();
-    let run = base.join("run");
-    let mut t = Vec::new();
-    let mut keep = Vec::new();
-    for i in 0..55 {
-        let id = format!("01MAKJ2BQRVWVTTW2DKAQW{i:04}");
-        let s = Instant::now();
-        let r = register(&base, &run, &facts(&id)).unwrap();
-        let e = s.elapsed();
-        keep.push(r);
-        if i >= 5 {
-            t.push(e);
-        }
-    }
-    t.sort();
-    let relax: u32 = std::env::var("MUZZLE_PERF_RELAX")
-        .ok()
-        .and_then(|v| v.parse().ok())
-        .unwrap_or(1);
-    println!("register p50 {:?}", t[25]);
-    assert!(t[25] <= Duration::from_micros(100) * relax, "{:?}", t[25]);
-}

@@ -25,7 +25,7 @@ Every session with a supervisor (every `muzzle run`) registers in the **run dir*
   - `<id>.lock`: an exclusive `flock` the supervisor holds for its lifetime (close-on-exec), as the guard's per-session files do (GATE § Several sessions, one git dir). A session is **live** while its lock can't be taken.
 - **End:** at shutdown, after the seal, the supervisor removes its three entries.
 - **Stale entries** (a crash): whoever finds a socket whose lock it can take (a dash, or a starting session cleaning the run dir) removes that session's entries. A connect that fails with `ECONNREFUSED` or `ENOENT` leads to the same lock check; a live lock with a refusing socket is left alone and retried.
-- **Cost.** Registration is pre-spawn work (bind, one small file, one lock) and must keep the start-up bar (HLD: 1.5 ms p50 for all pre-spawn setup); its own share is ≤ 100 µs at the median.
+- **Cost.** Registration is pre-spawn work (bind, one small file, one lock) and must keep the start-up bar (HLD: 5 ms p50 for all pre-spawn setup); it has no budget of its own, and it stays on the main thread (a registration thread saved 0.44 ms, not worth the concurrency).
 
 ### Names
 

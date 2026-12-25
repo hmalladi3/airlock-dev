@@ -17,7 +17,7 @@ Guiding principles:
 1. **Fail closed.** A missing required kernel feature aborts the session unless `--unsafe-no-kernel-sandbox` is given. If the supervisor's notification listener goes away, trapped syscalls fail. They never pass through.
 2. **Same meaning as macOS.** Policy rules mean the same thing on both OSes. Linux-only capabilities, such as rewriting wildcard binds, may enforce *stricter* behavior where macOS can't. Every such case is listed under *Platform differences*.
 3. **No time-of-check/time-of-use gaps for security decisions.** The supervisor never inspects something the agent can change afterwards and then lets the kernel re-read it. It reads once and performs the operation itself, on a duplicated handle.
-4. **Startup budget.** LNX's share of the < 1.5 ms startup: **≤ 400 µs** to detect features, build the Landlock ruleset, and install the seccomp filter.
+4. **Startup budget.** LNX's share of the < 5 ms startup: **≤ 400 µs** to detect features, build the Landlock ruleset, and install the seccomp filter.
 
 ## Kernel Feature Detection
 

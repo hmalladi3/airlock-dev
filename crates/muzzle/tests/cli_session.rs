@@ -1406,7 +1406,7 @@ fn run_007_wait_input() -> Result<(), Failed> {
 }
 
 /// muzzle's pre-spawn setup for a warm `run -- /usr/bin/true`, read from `setup_ns` in each
-/// session's `session.end` (trust files and profile cache built by earlier runs). The 1.5 ms bar
+/// session's `session.end` (trust files and profile cache built by earlier runs). The 5 ms bar
 /// is for release builds on the reference hardware (`make bench-check` enforces it there); a
 /// debug build of this test checks only that the field is recorded and sane.
 // @spec CLI-PERF-002
@@ -1450,9 +1450,9 @@ fn perf_002_added_startup() -> Result<(), Failed> {
     let p50 = setup[setup.len() / 2];
     println!("pre-spawn setup p50: {:.3} ms", p50 as f64 / 1e6);
     let bar = if cfg!(debug_assertions) {
-        15_000_000
+        50_000_000
     } else {
-        1_500_000
+        5_000_000
     };
     check(
         p50 < bar * u64::from(relax()),

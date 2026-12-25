@@ -173,4 +173,4 @@ Terms used throughout:
 ## Performance
 
 - [x] **CLI-PERF-001**: The CLI's share of `run` start-up (argument parsing, provider list, orchestration and startup line) shall be at most 50 µs on the reference benchmark hardware.
-- [x] **CLI-PERF-002**: muzzle's pre-spawn setup for `muzzle run --non-interactive -- /usr/bin/true`, from entering `run` orchestration (after argument parsing and the password-database lookup) to just before the agent is spawned, shall be below 1.5 ms at p50 in a release build on the reference benchmark hardware, with warm trust files and profile cache. The system shall record it as `setup_ns` in `session.end`.
+- [x] **CLI-PERF-002**: muzzle's pre-spawn setup for `muzzle run --non-interactive -- /usr/bin/true`, from entering `run` orchestration (after argument parsing and the password-database lookup) to just before the agent is spawned, shall be below 5 ms at p50 in a release build on the reference benchmark hardware, with warm trust files and profile cache. The system shall record it as `setup_ns` in `session.end`.

@@ -44,7 +44,7 @@ A single self-contained static binary wraps any agent with a one-word prefix (`m
 
 | Bar | Target |
 |---|---|
-| Wrapper start-up overhead | muzzle's own pre-spawn setup (from `run` orchestration start, after process load and the password-database lookup, to the agent's spawn) < 1.5 ms at p50, warm. The full end-to-end delta to the agent's `exec` (which also counts loading the binary, the password-database lookup and the second process launch every wrapper pays) is published next to it, not hidden |
+| Wrapper start-up overhead | muzzle's own pre-spawn setup (from `run` orchestration start, after process load and the password-database lookup, to the agent's spawn) < 5 ms at p50, warm: imperceptible next to the agent's own start, and loose enough that simpler code wins over sub-millisecond gains. The full end-to-end delta to the agent's `exec` (which also counts loading the binary, the password-database lookup and the second process launch every wrapper pays) is published next to it, not hidden |
 | Per-request proxy + substitution latency | < 1 ms |
 | Idle RSS | < 15 MB |
 | Distribution | Single static binary; no Docker, no root service, no Python/Node runtime on host |
@@ -185,7 +185,7 @@ flowchart LR
 
 ## Success Metrics
 
-- **Speed**: `make bench` shows pre-spawn setup < 1.5 ms and idle RSS < 15 MB on reference macOS and Linux hardware, publishes the end-to-end delta to the agent's `exec` beside it, and the results are reproducible by third parties. Falsified if a reviewer's reproduction misses either bar.
+- **Speed**: `make bench` shows pre-spawn setup < 5 ms and idle RSS < 15 MB on reference macOS and Linux hardware, publishes the end-to-end delta to the agent's `exec` beside it, and the results are reproducible by third parties. Falsified if a reviewer's reproduction misses either bar.
 - **Containment**: the README demo attack (a prompt-injected agent reads `~/.ssh` / `~/.aws` and exfiltrates via HTTPS or DNS) is blocked on both platforms in CI. Falsified by any working bypass of the default policy.
 - **Compatibility**: a CI matrix runs `git`, `cargo`, `npm`, `pip`, `pytest` and `curl` workflows, including a spawned language server or dev server, under the default preset, with no orphaned processes after exit.
 - **Adoption**: time-to-protected under 60 s from a clean machine. Proxy signals: GitHub stars and HN front page at launch.

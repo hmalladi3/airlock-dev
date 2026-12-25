@@ -22,7 +22,7 @@ Guiding principles:
 3. **The project file is untrusted input.** A project's `muzzle.toml` arrives with whatever repo was cloned. The agent can also write it, because it sits in the writable project directory. It must be reviewed before use, and even after review it is barred from the dangerous grants.
 4. **No ambient authority over policy.** Where policy lives is not decided by anything the agent can influence: environment variables, symlinks, or files in writable trees.
 5. **Pure after load.** Loading touches the filesystem (reading files, canonicalizing paths). Everything after load is a pure function from layers to a `ResolvedPolicy`, which makes it testable and explainable.
-6. **Startup budget.** POL's share of the < 1.5 ms startup is **≤ 200 µs** for a typical policy (built-ins, one preset, user config, project file). No network I/O and no subprocesses.
+6. **Startup budget.** POL's share of the < 5 ms startup is **≤ 200 µs** for a typical policy (built-ins, one preset, user config, project file). No network I/O and no subprocesses.
 
 ## Layers and Providers
 

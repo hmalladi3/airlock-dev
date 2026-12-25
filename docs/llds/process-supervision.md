@@ -21,7 +21,7 @@ Guiding principles:
 3. **Never harm the host.** No signal is ever sent to a process that hasn't been positively identified as part of the session at the moment of sending.
 4. **The terminal is always restored.**
 5. **Transparent exit status.** `muzzle run -- cmd` behaves like `cmd` in scripts.
-6. **Startup budget:** PROC's share (pty, fork, handshake round-trip to `exec`) is **≤ 150 µs on Linux** and **≤ 400 µs on macOS**. A bare `fork`+`exec` on macOS costs about 290 µs, so the macOS budget leaves about 110 µs for muzzle's own work; it is measured end to end rather than net of the kernel. With the other macOS shares (CLI 50, POL 200, MAC 500, EGR 250 µs), macOS start-up stays within the 1.5 ms bar.
+6. **Startup budget:** PROC's share (pty, fork, handshake round-trip to `exec`) is **≤ 150 µs on Linux** and **≤ 400 µs on macOS**. A bare `fork`+`exec` on macOS costs about 290 µs, so the macOS budget leaves about 110 µs for muzzle's own work; it is measured end to end rather than net of the kernel. With the other macOS shares (CLI 50, POL 200, MAC 500, EGR 250 µs), macOS start-up stays well within the 5 ms bar.
 
 ## Spawn Sequence
 

@@ -93,10 +93,15 @@ fn bench_003_bars() {
         bench::check(&results(0.8, 0.5, 9.0), 1.0).unwrap(),
         Vec::<String>::new()
     );
-    let m = bench::check(&results(1.6, 1.2, 16.0), 1.0).unwrap();
+    // The startup bar is 5 ms: 4.9 passes, 5.2 misses.
+    assert_eq!(
+        bench::check(&results(4.9, 0.5, 9.0), 1.0).unwrap(),
+        Vec::<String>::new()
+    );
+    let m = bench::check(&results(5.2, 1.2, 16.0), 1.0).unwrap();
     assert_eq!(m.len(), 3, "{m:?}");
     assert!(
-        bench::check(&results(1.6, 1.2, 16.0), 3.0)
+        bench::check(&results(5.2, 1.2, 16.0), 3.0)
             .unwrap()
             .is_empty(),
         "relaxed 3×"
@@ -107,7 +112,7 @@ fn bench_003_bars() {
     );
     let d = tempfile::tempdir().unwrap();
     let f = d.path().join("r.json");
-    std::fs::write(&f, results(1.6, 0.5, 9.0).to_string()).unwrap();
+    std::fs::write(&f, results(5.2, 0.5, 9.0).to_string()).unwrap();
     assert_ne!(
         xtask::run(&["bench-check".into(), f.to_str().unwrap().into()]),
         0

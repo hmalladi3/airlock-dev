@@ -111,7 +111,7 @@ main() {
 JSON
     echo "| Benchmark | Result | Bar |"
     echo "|---|---|---|"
-    echo "| pre-spawn setup p50 (warm) | ${warm_p50} ms | < 1.5 ms |"
+    echo "| pre-spawn setup p50 (warm) | ${warm_p50} ms | < 5 ms |"
     echo "| pre-spawn setup p95 (warm) | ${warm_p95} ms | |"
     echo "| pre-spawn setup p50 (cold) | ${cold_p50} ms | |"
     echo "| end-to-end delta to the agent's exec, p50 / p95 | ${exec_p50} / ${exec_p95} ms | published |"

@@ -17,7 +17,6 @@ Terms used throughout:
 - [x] **DASH-REG-004**: The system shall write to `<id>.json` exactly: session ID, sigil, name, description, project path, the agent command's `argv[0]` basename, its argument count, supervisor pid, start time, and whether the session is interactive. It shall never write the agent's arguments.
 - [x] **DASH-REG-005**: When the session shuts down, after the audit log is sealed, the system shall remove its `.sock`, `.json` and `.lock` entries.
 - [x] **DASH-REG-006**: When a starting session or a dash finds a `.sock` entry whose `.lock` it can lock, the system shall remove that session's three entries. It shall not remove the entries of a live session, even when connecting to its socket fails.
-- [ ] **DASH-REG-007**: Registration (DASH-REG-001 and REG-004) shall take 100 µs or less at the median of 50 session starts on the reference benchmark hardware, within the HLD's 1.5 ms pre-spawn bar.
 
 ## Names
 

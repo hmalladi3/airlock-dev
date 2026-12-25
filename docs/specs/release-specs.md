@@ -97,7 +97,7 @@ Terms used throughout:
   - `cargo build` and `npm ci` of fixed offline fixtures with and without muzzle;
   - on macOS, process-tracking cost and escape window under a fork storm.
 - [x] **REL-BENCH-005**: The README's benchmark table shall show the values of a `make bench` result committed as `bench/results/published/macos-arm64.json`: pre-spawn setup p50 and p95, the delta to the agent's `exec` at p50, the three added-latency p99s, and idle RSS.
-- [x] **REL-BENCH-003**: `make bench-check` shall exit non-zero when a result misses the HLD bars (pre-spawn setup p50 < 1.5 ms, added p99 latency < 1 ms, idle RSS < 15 MB), with bars relaxable by a factor given on the command line.
+- [x] **REL-BENCH-003**: `make bench-check` shall exit non-zero when a result misses the HLD bars (pre-spawn setup p50 < 5 ms, added p99 latency < 1 ms, idle RSS < 15 MB), with bars relaxable by a factor given on the command line.
 - [x] **REL-BENCH-004**: CI shall run `make bench-check` with bars relaxed 3×, and the release checklist shall require a full-bar pass on the reference benchmark hardware.
 
 ## Network Behavior

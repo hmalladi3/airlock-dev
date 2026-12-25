@@ -3,7 +3,7 @@
 use serde_json::Value;
 
 /// The HLD bars.
-pub const STARTUP_P50_MS: f64 = 1.5;
+pub const STARTUP_P50_MS: f64 = 5.0;
 pub const ADDED_P99_MS: f64 = 1.0;
 pub const IDLE_RSS_MB: f64 = 15.0;
 

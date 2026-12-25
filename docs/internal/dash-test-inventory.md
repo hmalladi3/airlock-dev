@@ -469,10 +469,6 @@ prompts ask by default.
 - a starting session sweeps stale entries only — `cli_dash_session.rs::reg_006_a_starting_session_sweeps_stale_entries_only` · e2e: real sessions/sandbox/pty
 - a starting dash sweeps stale entries — `cli_dash_session.rs::reg_006_a_starting_dash_sweeps_stale_entries` · e2e: real sessions/sandbox/pty
 
-### DASH-REG-007 (1)
-
-- registration is 100us at the median — `dash_registry.rs::reg_007_registration_is_100us_at_the_median` · unit, real fs · ignored (timing, make bench)
-
 ### DASH-SEC-001 (2)
 
 - the run dir is sealed from every sandbox — `cli_dash_session.rs::sec_001_the_run_dir_is_sealed_from_every_sandbox` · e2e: real sessions/sandbox/pty

@@ -106,6 +106,8 @@
 
 ## Up next
 
+- **Dash Phase 7 closed (2026-12-25):** user: under ~5 ms is fast enough, prefer simplicity; both candidates reverted (`docs/bench.md` § Optimization log). HLD pre-spawn bar moved 1.5 → 5 ms (CLI-PERF-002, REL-BENCH-003, `make bench-check`, LLD shares' wording, README bar column); DASH-REG-007 dropped. Still pending: re-run `make bench` and DASH-PERF-001..004 on a quiet/rebooted Mac before changing README's measured numbers.
+
 - **SIGHUP ignored at launch still ends a session (seen in the dash journeys, 2026-12-25):** `muzzle run` started with SIGHUP ignored (`trap '' HUP`) still shuts down on the terminal's hangup (`killed by SIGHUP`); decide whether an inherited SIG_IGN should be kept (PROC segment).
 - **Rerun macOS arm64 CI when GitHub has capacity (2026-12-23).** GitHub annotated cancelled jobs "Due to capacity constraints, jobs targeting macOS arm64 runners may experience longer queue times" on both `macos-15` and `macos-26` (runs 51259775128, 51266038179). Trusting the `al-mac15` VM runs meanwhile (user, 2026-12-23). macOS 26 last passed CI on b34fdb4; the open-file and guard-start changes (351577f) haven't run on macOS 26 anywhere yet.
 - Flaky test: `run_007_wait_input` (crates/muzzle/tests/cli_session.rs:973) hung for 33 min on macOS 2026-12-22: a self-directed blocked signal was never seen by `run::wait_input`, which then polls forever. Fix the race and give the test a deadline.
