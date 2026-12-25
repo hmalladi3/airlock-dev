@@ -1622,3 +1622,260 @@ fn ui_005_title_and_empty_state() {
     assert!(l[0].contains("muzzle dash"), "{:?}", l[0]);
     assert!(l.join("\n").contains("no sessions"), "{l:?}");
 }
+
+// ---------------------------------------------------------------------------------------------
+// DASH-UI-010: a new prompt takes the selection only when the selected session has none
+
+/// `A` (no prompts) selected, `B` connected with none.
+fn two_quiet(b: Instant) -> Model {
+    let mut m = Model::new();
+    for (id, n) in [("A", "alpha"), ("B", "beta")] {
+        m.message(
+            id,
+            welcome(facts(id, n), Section::Working, "", vec![], vec![]),
+            b,
+        );
+    }
+    assert_eq!(m.selected().as_deref(), Some("A"));
+    m
+}
+
+// @spec DASH-UI-010
+#[test]
+fn ui_010_a_prompt_in_another_session_takes_an_empty_selection() {
+    let b = Instant::now();
+    let mut m = two_quiet(b);
+    m.message(
+        "B",
+        ServerMsg::PromptOpen(net_prompt(4, "b.example")),
+        ms(b, 5_000),
+    );
+    assert_eq!(m.selected().as_deref(), Some("B"));
+    assert_eq!(m.selected_prompt(), Some(4));
+    // The guard runs from the move: a key 100 ms later answers nothing, anywhere.
+    assert_eq!(sends(&m.input(Input::Char('o'), ms(b, 5_100))), vec![]);
+    assert_eq!(
+        sends(&m.input(Input::Char('o'), ms(b, 5_400))),
+        vec![(
+            "B".to_string(),
+            ClientMsg::Answer {
+                prompt: 4,
+                choice: Choice::ApproveOnce
+            }
+        )]
+    );
+}
+
+#[test]
+fn ui_010_the_selection_stays_on_a_session_with_its_own_prompt() {
+    let b = Instant::now();
+    let mut m = one_prompt(b);
+    m.message(
+        "B",
+        welcome(facts("B", "beta"), Section::Working, "", vec![], vec![]),
+        b,
+    );
+    m.message(
+        "B",
+        ServerMsg::PromptOpen(net_prompt(4, "b.example")),
+        ms(b, 450),
+    );
+    assert_eq!(m.selected().as_deref(), Some("A"));
+    assert_eq!(m.selected_prompt(), Some(7));
+    assert_eq!(
+        sends(&m.input(Input::Char('o'), ms(b, 460))),
+        vec![(
+            "A".to_string(),
+            ClientMsg::Answer {
+                prompt: 7,
+                choice: Choice::ApproveOnce
+            }
+        )]
+    );
+}
+
+#[test]
+fn ui_010_the_first_asker_keeps_the_selection_when_a_second_asks() {
+    let b = Instant::now();
+    let mut m = two_quiet(b);
+    m.message(
+        "C",
+        welcome(facts("C", "gamma"), Section::Working, "", vec![], vec![]),
+        b,
+    );
+    m.message(
+        "B",
+        ServerMsg::PromptOpen(net_prompt(4, "b.example")),
+        ms(b, 1_000),
+    );
+    m.message(
+        "C",
+        ServerMsg::PromptOpen(net_prompt(5, "c.example")),
+        ms(b, 1_200),
+    );
+    assert_eq!(m.selected().as_deref(), Some("B"));
+    assert_eq!(m.selected_prompt(), Some(4));
+}
+
+#[test]
+fn ui_010_no_move_while_typing_a_name_or_description_or_confirming() {
+    let b = Instant::now();
+    for (keys, want) in [
+        (vec![Input::Char('r')], Mode::Rename("alpha".into())),
+        (vec![Input::Char('e')], Mode::Describe("alpha desc".into())),
+        (vec![Input::Char('?')], Mode::Help),
+    ] {
+        let mut m = two_quiet(b);
+        for k in keys {
+            m.input(k, ms(b, 1_000));
+        }
+        assert_eq!(m.mode(), want);
+        m.message(
+            "B",
+            ServerMsg::PromptOpen(net_prompt(4, "b.example")),
+            ms(b, 2_000),
+        );
+        assert_eq!(m.selected().as_deref(), Some("A"), "{want:?}");
+        assert_eq!(m.mode(), want, "the mode is untouched");
+    }
+    // A confirmation (quit with prompts open) also holds it.
+    let mut m = one_prompt(b);
+    m.message(
+        "B",
+        welcome(facts("B", "beta"), Section::Working, "", vec![], vec![]),
+        b,
+    );
+    m.input(Input::Char('q'), ms(b, 1_000));
+    assert_eq!(m.mode(), Mode::ConfirmQuit);
+    m.message(
+        "B",
+        ServerMsg::PromptOpen(net_prompt(4, "b.example")),
+        ms(b, 2_000),
+    );
+    assert_eq!(m.selected().as_deref(), Some("A"));
+}
+
+#[test]
+fn ui_010_an_ended_selected_session_gives_way() {
+    let b = Instant::now();
+    let mut m = two_quiet(b);
+    m.message(
+        "A",
+        ServerMsg::Ended {
+            exit: 0,
+            summary: Summary {
+                allowed: 0,
+                denied: 0,
+                prompts: 0,
+            },
+        },
+        b,
+    );
+    m.message(
+        "B",
+        ServerMsg::PromptOpen(net_prompt(4, "b.example")),
+        ms(b, 1_000),
+    );
+    assert_eq!(m.selected().as_deref(), Some("B"));
+}
+
+#[test]
+fn ui_010_a_session_connecting_with_prompts_takes_an_empty_selection() {
+    let b = Instant::now();
+    let mut m = two_quiet(b);
+    m.message(
+        "C",
+        welcome(
+            facts("C", "gamma"),
+            Section::Attention,
+            "",
+            vec![net_prompt(9, "c.example")],
+            vec![item("prompt:9")],
+        ),
+        ms(b, 1_000),
+    );
+    assert_eq!(m.selected().as_deref(), Some("C"));
+    assert_eq!(m.selected_prompt(), Some(9));
+    assert_eq!(sends(&m.input(Input::Char('d'), ms(b, 1_200))), vec![]);
+    assert_eq!(sends(&m.input(Input::Char('d'), ms(b, 1_400))).len(), 1);
+}
+
+#[test]
+fn ui_010_the_selected_session_answering_its_last_prompt_does_not_jump_back() {
+    // Once moved, the selection stays put when the prompt closes.
+    let b = Instant::now();
+    let mut m = two_quiet(b);
+    m.message(
+        "B",
+        ServerMsg::PromptOpen(net_prompt(4, "b.example")),
+        ms(b, 1_000),
+    );
+    m.message(
+        "B",
+        ServerMsg::PromptClose {
+            id: 4,
+            outcome: "approve_once".into(),
+            via: Via::Dash,
+        },
+        ms(b, 2_000),
+    );
+    assert_eq!(m.selected().as_deref(), Some("B"));
+    assert_eq!(m.selected_prompt(), None);
+}
+
+// ---------------------------------------------------------------------------------------------
+// DASH-UI-005 / UI-004 amendments: Idle rows show no detail; counts are singular for one
+
+// @spec DASH-UI-005
+#[test]
+fn ui_005_idle_rows_show_no_status_detail() {
+    let b = Instant::now();
+    let mut m = Model::new();
+    m.message(
+        "A",
+        welcome(
+            facts("A", "alpha"),
+            Section::Idle,
+            "running: sleep (4s)",
+            vec![],
+            vec![],
+        ),
+        b,
+    );
+    assert_eq!(m.rows(b)[0].detail, "");
+    let text = lines(&m, 120, 30, b).join("\n");
+    assert!(!text.contains("running: sleep"), "{text}");
+    // Back to Working, the detail shows again.
+    m.message(
+        "A",
+        ServerMsg::Status {
+            section: Section::Working,
+            detail: "running: sleep (5s)".into(),
+            attention: vec![],
+        },
+        ms(b, 1_000),
+    );
+    assert_eq!(m.rows(b)[0].detail, "running: sleep (5s)");
+}
+
+// @spec DASH-UI-004
+#[test]
+fn ui_004_summary_counts_are_singular_for_one() {
+    let s = |prompts| Summary {
+        allowed: 5,
+        denied: 0,
+        prompts,
+    };
+    assert_eq!(
+        summary_text(0, &s(1)),
+        "exit 0 · 5 allowed, 0 denied, 1 prompt"
+    );
+    assert_eq!(
+        summary_text(0, &s(2)),
+        "exit 0 · 5 allowed, 0 denied, 2 prompts"
+    );
+    assert_eq!(
+        summary_text(3, &s(0)),
+        "exit 3 · 5 allowed, 0 denied, 0 prompts"
+    );
+}

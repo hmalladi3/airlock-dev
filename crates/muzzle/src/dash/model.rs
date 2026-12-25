@@ -130,8 +130,11 @@ fn now_ns() -> u64 {
 
 pub fn summary_text(exit: i32, s: &Summary) -> String {
     format!(
-        "exit {exit} · {} allowed, {} denied, {} prompts",
-        s.allowed, s.denied, s.prompts
+        "exit {exit} · {} allowed, {} denied, {} prompt{}",
+        s.allowed,
+        s.denied,
+        s.prompts,
+        if s.prompts == 1 { "" } else { "s" }
     )
 }
 
@@ -192,6 +195,23 @@ impl Model {
         let changed = next != s.sel_prompt;
         s.sel_prompt = next;
         if selected && changed && next.is_some() {
+            self.visible_since = Some(now);
+        }
+    }
+
+    /// A session that now has prompts takes the selection when the selected session has none
+    /// and nothing is being typed or confirmed; the guard runs from the move.
+    // @spec DASH-UI-010
+    fn focus_asker(&mut self, id: &str, now: Instant) {
+        if self.mode.is_some() || self.selected.as_deref() == Some(id) {
+            return;
+        }
+        let busy = self
+            .selected_session()
+            .is_some_and(|s| !s.prompts.is_empty());
+        let asks = self.session(id).is_some_and(|s| !s.prompts.is_empty());
+        if asks && !busy {
+            self.selected = Some(id.to_string());
             self.visible_since = Some(now);
         }
     }
@@ -257,6 +277,7 @@ impl Model {
                         s.feed.pop_front();
                     }
                 }
+                self.focus_asker(id, now);
                 self.fix_prompt(id, now);
             }
             ServerMsg::PromptOpen(p) => {
@@ -267,6 +288,7 @@ impl Model {
                         received: now,
                     });
                 }
+                self.focus_asker(id, now);
                 self.fix_prompt(id, now);
             }
             ServerMsg::PromptClose { id: pid, .. } => {
@@ -610,7 +632,12 @@ impl Model {
                 id: s.id.clone(),
                 name: s.facts.name.clone(),
                 agent: s.facts.agent.clone(),
-                detail: s.detail.clone(),
+                // Idle rows read as idle (DASH-UI-005).
+                detail: if s.section == RowSection::Idle {
+                    String::new()
+                } else {
+                    s.detail.clone()
+                },
                 sigil: s.facts.sigil.clone(),
                 age: Duration::from_nanos(
                     if s.ended.is_some() { s.ended_ns } else { wall }

@@ -752,3 +752,15 @@ Each was a bug in the test, not a change of intent:
 - `cli_dash_session.rs`: the real binary takes home from the password database, not `$HOME`, so the pty and `muzzle sessions` runs pass the world's dirs through `XDG_*_HOME` (before this, they read the developer's real state dir); the pty is no longer the dash's controlling terminal (on macOS a session leader's exit revokes it, so termios after exit read as zeros; in real use the shell leads the session); ui_008 compares with a pty's cooked default (the dash can take the terminal before the test reads it).
 - `cli_session.rs` run_009 (not a dash test): ignores power assertions of muzzle sessions already running on the machine.
 - `journeys/50-dash.toml`: the config dir is created with `umask 077` (a group-writable `~/.config/muzzle` fails the integrity check, so the session aborted); no `sh` step runs while the dash is up (the runner ends the terminal's program before an `sh` step).
+
+### DASH-UI-010 (7) and the UI-004/005 amendments (2), added 2026-12-25 after the demo
+
+- a prompt in another session takes an empty selection; 'o' 100 ms after the move sends nothing, at 400 ms answers that prompt — `cli_dash_app.rs::ui_010_a_prompt_in_another_session_takes_an_empty_selection`
+- a selected session with its own prompt keeps the selection; 'o' answers its prompt — `ui_010_the_selection_stays_on_a_session_with_its_own_prompt`
+- of two askers, the first keeps the selection — `ui_010_the_first_asker_keeps_the_selection_when_a_second_asks`
+- no move in Rename, Describe, Help or ConfirmQuit, and the mode is untouched — `ui_010_no_move_while_typing_a_name_or_description_or_confirming`
+- an ended selected session gives way — `ui_010_an_ended_selected_session_gives_way`
+- a session connecting (`welcome`) with prompts takes an empty selection, guard from the move — `ui_010_a_session_connecting_with_prompts_takes_an_empty_selection`
+- after the moved-to prompt closes, the selection stays — `ui_010_the_selected_session_answering_its_last_prompt_does_not_jump_back`
+- Idle rows show no detail; back in Working it shows — `ui_005_idle_rows_show_no_status_detail`
+- "1 prompt", "2 prompts", "0 prompts" — `ui_004_summary_counts_are_singular_for_one`
