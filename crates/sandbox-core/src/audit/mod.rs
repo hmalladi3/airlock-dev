@@ -44,10 +44,15 @@ pub enum EventType {
     AuditDegraded,
     SessionEnd,
     SessionAbort,
+    /// DASH-SEC-007, DASH-PROTO-002, DASH-NAME-004.
+    DashConnected,
+    DashDisconnected,
+    DashRefused,
+    SessionRenamed,
 }
 
 impl EventType {
-    pub const ALL: [EventType; 22] = [
+    pub const ALL: [EventType; 26] = [
         EventType::SessionStart,
         EventType::PolicyLoaded,
         EventType::SandboxApplied,
@@ -70,6 +75,10 @@ impl EventType {
         EventType::AuditDegraded,
         EventType::SessionEnd,
         EventType::SessionAbort,
+        EventType::DashConnected,
+        EventType::DashDisconnected,
+        EventType::DashRefused,
+        EventType::SessionRenamed,
     ];
 
     /// The wire name, e.g. `"net.request"`.
@@ -97,6 +106,10 @@ impl EventType {
             EventType::AuditDegraded => "audit.degraded",
             EventType::SessionEnd => "session.end",
             EventType::SessionAbort => "session.abort",
+            EventType::DashConnected => "dash.connected",
+            EventType::DashDisconnected => "dash.disconnected",
+            EventType::DashRefused => "dash.refused",
+            EventType::SessionRenamed => "session.renamed",
         }
     }
 

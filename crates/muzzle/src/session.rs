@@ -312,6 +312,8 @@ struct Audit {
     handle: AuditHandle,
     counts: Arc<Counts>,
     t0: Instant,
+    /// The control socket, for the dash's feed and status (DASH-STAT-001).
+    dash: Arc<crate::dashlink::DashLink>,
 }
 
 impl Audit {
@@ -320,6 +322,7 @@ impl Audit {
             ev.ev_ns = now_ns(self.t0);
         }
         self.counts.observe(&ev);
+        self.dash.observe(&ev);
         self.handle.send(ev).is_ok()
     }
 }
@@ -742,6 +745,12 @@ impl ProxyHooks for Hub {
                 ))
                     as Box<dyn egress::observe::ResponseObserver>)
             }
+            // A model request is in flight until its response ends (DASH-STAT-002).
+            (Verdict::Allow(_), _, _) => self
+                .audit
+                .dash
+                .model_request(&req.host)
+                .map(|o| Box::new(o) as Box<dyn egress::observe::ResponseObserver>),
             _ => None,
         };
         (v, observer, ref_actions)
@@ -1458,6 +1467,13 @@ pub fn run(args: RunArgs, env: SessionEnv) -> i32 {
         handle,
         counts: counts.clone(),
         t0,
+        dash: crate::dashlink::DashLink::new(crate::control::model_hosts(
+            policy
+                .presets
+                .iter()
+                .map(String::as_str)
+                .find(|p| matches!(*p, "claude-code" | "codex")),
+        )),
     };
     let seal_abort = |st: &mut AuditState, reason: AbortReason, message: String| -> i32 {
         eprint(&crate::run::abort_line(&Abort {
@@ -1609,12 +1625,81 @@ pub fn run(args: RunArgs, env: SessionEnv) -> i32 {
     } else {
         None
     };
+    // The control socket for `muzzle dash`, bound before spawn (DASH-REG-001); without one the
+    // session runs and says why once (DASH-REG-003).
+    // Nothing of it reaches the agent: the listener and lock are close-on-exec and no path or
+    // token goes in its environment (DASH-SEC-006).
+    // @spec DASH-REG-001, DASH-REG-003, DASH-REG-004, DASH-SEC-006
+    let mut dash_deny: Vec<PathBuf> = vec![loc.state_dir.join("run")];
+    let dash_reg = {
+        let start_ns = start_wall
+            .duration_since(std::time::UNIX_EPOCH)
+            .map(|d| d.as_nanos() as u64)
+            .unwrap_or(0);
+        let agent = Path::new(&args.command[0])
+            .file_name()
+            .map(|n| n.to_string_lossy().into_owned())
+            .unwrap_or_default();
+        let facts = sandbox_core::dash::proto::Facts {
+            session: session_id.clone(),
+            sigil: sigil.clone(),
+            name: args.name.clone().unwrap_or_default(),
+            desc: args.desc.clone().unwrap_or_default(),
+            project: root.to_string_lossy().into_owned(),
+            agent: sandbox_core::gate::ui::sanitize(&agent, usize::MAX),
+            argc: args.command.len().saturating_sub(1),
+            pid: std::process::id() as i32,
+            start_ns,
+            interactive: pty_pair.is_some(),
+        };
+        crate::dashlink::register(
+            &loc.state_dir,
+            snapshot.get("XDG_RUNTIME_DIR").map(PathBuf::from),
+            facts,
+        )
+    };
+    let dash_note = match &dash_reg {
+        Ok(_) => serde_json::Value::String("bound".into()),
+        Err(cause) => {
+            eprint(&format!(
+                "muzzle: warning: no control socket for muzzle dash: {cause}\n"
+            ));
+            serde_json::Value::String(format!("unavailable: {cause}"))
+        }
+    };
+    let (dash_listener, dash_facts, reg_guard) = match dash_reg {
+        Ok(r) => {
+            if let Some(n) = &r.fallback {
+                dash_deny.push(n.clone());
+            }
+            (
+                Some(r.listener),
+                Some(r.facts),
+                crate::dashlink::RegGuard(r.reg),
+            )
+        }
+        Err(_) => (
+            None,
+            None,
+            crate::dashlink::RegGuard(Arc::new(Mutex::new(None))),
+        ),
+    };
     let mut spec = SandboxSpec::from_policy(
         &policy,
         proxy_port,
         tmp_dir.clone(),
         pty_pair.as_ref().map(|p| p.slave_path.clone()),
     );
+    // The run dirs: never readable or connectable from the sandbox (DASH-SEC-001).
+    // @spec DASH-SEC-001
+    for d in &dash_deny {
+        spec.deny_connect.push(d.clone());
+        if let Ok(c) = std::fs::canonicalize(d)
+            && c != *d
+        {
+            spec.deny_connect.push(c);
+        }
+    }
     spec.unsafe_no_kernel_sandbox = args.unsafe_no_kernel_sandbox;
     #[cfg(target_os = "macos")]
     {
@@ -1772,7 +1857,11 @@ pub fn run(args: RunArgs, env: SessionEnv) -> i32 {
             }
         }
     };
-    audit.send(applied.event(now_ns(t0)));
+    {
+        let mut ev = applied.event(now_ns(t0));
+        ev.data.insert("control_socket".into(), dash_note);
+        audit.send(ev);
+    }
 
     // Proxy.
     let (upstream, up_warnings) = egress::upstream::from_env(&snapshot);
@@ -1849,10 +1938,66 @@ pub fn run(args: RunArgs, env: SessionEnv) -> i32 {
         unknown_deny,
         prompt_timeout: Duration::from_secs(policy.prompt_timeout.unwrap_or(60) as u64),
         sigil: sigil.clone(),
+        dash_timeout: policy
+            .dash_prompt_timeout
+            .map_or(GateConfig::default().dash_timeout, |s| {
+                Duration::from_secs(s as u64)
+            }),
         ..GateConfig::default()
     };
     let gate_engine = Arc::new(Gate::new(rules, gate_cfg, overlay, hub.clone()));
     *hub.gate.lock().unwrap_or_else(|e| e.into_inner()) = Some(gate_engine.clone());
+    // The control socket serves from here; the agent's pid is known after spawn.
+    let agent_pid = Arc::new(std::sync::atomic::AtomicI32::new(0));
+    if let (Some(l), Some(f)) = (dash_listener, dash_facts) {
+        let pids: Box<dyn Fn() -> Vec<i32> + Send + Sync> = {
+            let agent = agent_pid.clone();
+            #[cfg(target_os = "macos")]
+            let lb = loopback.clone();
+            Box::new(move || {
+                let p = agent.load(Ordering::Relaxed);
+                if p <= 0 {
+                    return vec![];
+                }
+                let mut v = vec![p];
+                #[cfg(target_os = "linux")]
+                v.extend(sandbox_linux::track::descendants_of(p));
+                #[cfg(target_os = "macos")]
+                v.extend(
+                    lb.tracked
+                        .lock()
+                        .unwrap_or_else(|e| e.into_inner())
+                        .iter()
+                        .filter(|q| **q != p),
+                );
+                v
+            })
+        };
+        let (a1, a2, a3) = (audit.clone(), audit.clone(), audit.clone());
+        let hooks = Arc::new(crate::dashlink::Hooks {
+            reg: reg_guard.0.clone(),
+            facts: Mutex::new(f.clone()),
+            audit: Box::new(move |ev| {
+                a1.send(ev);
+            }),
+            set_name: Box::new(move |n, d| a2.handle.set_name(n, d)),
+            degraded: Box::new(move || a3.handle.is_degraded()),
+            pids,
+            last: Mutex::new(vec![]),
+            agent: agent_pid.clone(),
+        });
+        audit.handle.set_name(&f.name, &f.desc);
+        // SAFETY: getuid has no failure mode.
+        let ctl = crate::control::Control::start(
+            l,
+            crate::control::ControlConfig::new(unsafe { libc::getuid() }, loc.state_dir.clone()),
+            gate_engine.clone(),
+            f,
+            Arc::new(crate::control::OsPeers),
+            hooks,
+        );
+        audit.dash.set(ctl);
+    }
     let cfg = ProxyConfig {
         listen: Listen::Adopt(listener),
         token,
@@ -2088,7 +2233,10 @@ pub fn run(args: RunArgs, env: SessionEnv) -> i32 {
     let setup_ns = t0.elapsed().as_nanos() as u64;
     let spawned = spawn::spawn(&cmd, SpawnOptions { pty_slave: slave }, &mut sandbox);
     let pid = match spawned {
-        Ok(s) => s.pid,
+        Ok(s) => {
+            agent_pid.store(s.pid, Ordering::Relaxed);
+            s.pid
+        }
         Err(SpawnError::Child {
             stage: ChildStage::Exec,
             errno,
@@ -2329,6 +2477,20 @@ pub fn run(args: RunArgs, env: SessionEnv) -> i32 {
     }
     let degraded = audit.handle.is_degraded();
     let plan_code = sandbox_core::proc::exit::plan_exit(&outcome).code;
+    // Clients get `ended` and are closed before the seal, so it records them (DASH-PROTO-005).
+    audit.dash.end(
+        plan_code,
+        sandbox_core::dash::proto::Summary {
+            allowed: counts.allowed.load(Ordering::Relaxed),
+            denied: counts.denied.load(Ordering::Relaxed),
+            prompts: counts
+                .prompts
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .values()
+                .sum(),
+        },
+    );
     let seal = audit_state.writer.take().map(|w| {
         w.seal(events::session_end(
             now_ns(t0),
@@ -2337,6 +2499,8 @@ pub fn run(args: RunArgs, env: SessionEnv) -> i32 {
             Some(setup_ns),
         ))
     });
+    // After the seal, so the index holds the session first (DASH-REG-005).
+    reg_guard.remove();
     let _ = sandbox_core::audit::store::prune(&sessions_dir, SystemTime::now(), set.retention);
     // Read-only directories (Go's module cache) included (LNX-TMP-005).
     // @spec LNX-TMP-005

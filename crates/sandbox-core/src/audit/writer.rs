@@ -88,6 +88,7 @@ pub struct Degraded;
 enum Msg {
     Event(Event),
     Secret(String, Vec<u8>),
+    Name(String, String),
     Seal(Event, Sender<SealOutcome>),
 }
 
@@ -132,6 +133,12 @@ impl AuditHandle {
     // @spec AUD-SCRUB-003
     pub fn register_secret(&self, name: &str, value: &[u8]) {
         let _ = self.tx.send(Msg::Secret(name.to_string(), value.to_vec()));
+    }
+
+    /// The session's current name and description, for its index entry (DASH-NAME-005).
+    // @spec DASH-NAME-005
+    pub fn set_name(&self, name: &str, desc: &str) {
+        let _ = self.tx.send(Msg::Name(name.to_string(), desc.to_string()));
     }
 
     /// Whether the session is degraded (AUD-FAIL-002). Never reverts to false.
@@ -211,6 +218,9 @@ struct State {
     watch: Arc<Watch>,
     shared: Arc<Shared>,
     timeouts_noted: u64,
+    /// The session's name and description, for its index entry (DASH-NAME-005).
+    name: String,
+    desc: String,
 }
 
 fn decision(data: &Map<String, Value>) -> String {
@@ -496,6 +506,10 @@ impl State {
         match m {
             Msg::Event(e) => self.on_event(e),
             Msg::Secret(n, v) => self.scrubber.add_secret(&n, &v),
+            Msg::Name(n, d) => {
+                self.name = n;
+                self.desc = d;
+            }
             Msg::Seal(e, reply) => return Some((e, reply)),
         }
         None
@@ -555,6 +569,8 @@ impl State {
             end: SystemTime::now(),
             status,
             final_hash: r.hash,
+            name: self.name.clone(),
+            desc: self.desc.clone(),
         };
         if let Err(e) = append_index(&self.sessions_dir, &entry) {
             self.notice(format!(
@@ -676,6 +692,8 @@ impl AuditWriter {
             watch: watch.clone(),
             shared: shared.clone(),
             timeouts_noted: 0,
+            name: String::new(),
+            desc: String::new(),
         };
         let head = st.make(&header);
         st.seq = 1;
@@ -714,6 +732,8 @@ impl AuditWriter {
                     end: SystemTime::now(),
                     status: SealStatus::Aborted,
                     final_hash: r.hash,
+                    name: String::new(),
+                    desc: String::new(),
                 };
                 let _ = append_index(&st.sessions_dir, &entry);
             }

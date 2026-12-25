@@ -31,13 +31,13 @@ Terms used throughout:
 - [x] **AUD-EVT-005**: When a session aborts before the agent is spawned, the system shall still write a session log containing `session.start` and a final `session.abort`. `session.start` shall omit `policy_hash` if resolution failed. `session.abort` shall carry a reason code (`policy_untrusted`, `policy_invalid`, `kernel_unsupported`, `integrity_check_failed`, `sink_open_failed`, `guard_unavailable`, or `user_cancelled`) and the error detail.
 - [x] **AUD-EVT-006**: In `net.request` records, the system shall omit URL userinfo and record query parameter names without their values.
 - [x] **AUD-EVT-007**: `cred.inject` and `cred.withheld` records shall contain the credential name and the destination host, and shall never contain a credential value.
-- [x] **AUD-EVT-008**: The audit event schema shall define these record types: `session.start`, `policy.loaded`, `sandbox.applied`, `net.connect`, `net.request`, `dns.resolve`, `cred.inject`, `cred.withheld`, `gate.decision`, `guard.quarantine`, `guard.revert`, `guard.restored`, `guard.review`, `policy.persisted`, `proc.exit`, `proc.cleanup`, `sandbox.violation`, `audit.coalesced`, `audit.cap_reached`, `audit.degraded`, `session.end`, `session.abort`.
+- [x] **AUD-EVT-008**: The audit event schema shall define these record types: `session.start`, `policy.loaded`, `sandbox.applied`, `net.connect`, `net.request`, `dns.resolve`, `cred.inject`, `cred.withheld`, `gate.decision`, `guard.quarantine`, `guard.revert`, `guard.restored`, `guard.review`, `policy.persisted`, `proc.exit`, `proc.cleanup`, `sandbox.violation`, `audit.coalesced`, `audit.cap_reached`, `audit.degraded`, `session.end`, `session.abort`, `dash.connected`, `dash.disconnected`, `dash.refused`, `session.renamed`.
 - [x] **AUD-EVT-009**: `guard.quarantine`, `guard.revert`, `guard.restored` and `guard.review` records shall identify files by path and hash, and config entries by key name. They shall never contain file content or config values.
 
 ## Seal Anchoring
 
 - [x] **AUD-ANCHOR-001**: When a session log is sealed, the system shall print one line to stderr containing the session id and a prefix of the final record's hash.
-- [x] **AUD-ANCHOR-002**: When a session log is sealed or its seal fails, the system shall append an entry to `<state dir>/sessions/index.jsonl`. The entry shall contain the session id, start time, end time, status (`sealed`, `aborted`, or `seal_failed`) and the final hash. Each entry shall be appended as one complete line in a single `O_APPEND` write, so entries from concurrent sessions never interleave.
+- [x] **AUD-ANCHOR-002**: When a session log is sealed or its seal fails, the system shall append an entry to `<state dir>/sessions/index.jsonl`. The entry shall contain the session id, start time, end time, status (`sealed`, `aborted`, or `seal_failed`), the final hash, and the session's name and description (DASH-NAME-005). Each entry shall be appended as one complete line in a single `O_APPEND` write, so entries from concurrent sessions never interleave.
 
 ## Writer
 

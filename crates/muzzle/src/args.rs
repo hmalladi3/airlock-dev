@@ -17,6 +17,7 @@ pub const COMMANDS: &[&str] = &[
     "policy",
     "setup",
     "doctor",
+    "dash",
     "completions",
     "version",
 ];
@@ -29,6 +30,9 @@ pub struct RunArgs {
     /// `--trust-policy <sha256>` (POL-TRUST-013).
     pub trust_policy: Option<[u8; 32]>,
     pub quiet: bool,
+    /// `--name` and `--desc` (DASH-NAME-002).
+    pub name: Option<String>,
+    pub desc: Option<String>,
     /// The agent command and its arguments, byte for byte.
     pub command: Vec<OsString>,
 }
@@ -107,6 +111,8 @@ pub enum Cmd {
     },
     Policy(PolicyCmd),
     Doctor,
+    /// `muzzle dash` (DASH-UI).
+    Dash,
     Setup,
     Completions(Shell),
     Version,
@@ -131,7 +137,7 @@ pub fn usage_line(cmd: &str) -> String {
     let all = [
         (
             "run",
-            "muzzle run [--non-interactive] [--unsafe-no-kernel-sandbox] [--preset <name>] [--trust-policy <sha256>] [--quiet] [--] <cmd> [args…]",
+            "muzzle run [--non-interactive] [--unsafe-no-kernel-sandbox] [--preset <name>] [--trust-policy <sha256>] [--quiet] [--name <text>] [--desc <text>] [--] <cmd> [args…]",
         ),
         ("init", "muzzle init [--preset <name>] [--yes] [--force]"),
         ("sessions", "muzzle sessions [--limit N] [--json]"),
@@ -159,6 +165,7 @@ pub fn usage_line(cmd: &str) -> String {
         ),
         ("setup", "muzzle setup"),
         ("doctor", "muzzle doctor"),
+        ("dash", "muzzle dash"),
         ("completions", "muzzle completions <bash|zsh|fish>"),
         ("version", "muzzle version"),
     ];
@@ -433,6 +440,10 @@ pub fn parse(argv: &[OsString]) -> Result<Cmd, Usage> {
             p.end()?;
             Cmd::Doctor
         }
+        "dash" => {
+            p.end()?;
+            Cmd::Dash
+        }
         "setup" => {
             p.end()?;
             Cmd::Setup
@@ -463,6 +474,8 @@ fn parse_run(argv: &[OsString]) -> Result<Cmd, Usage> {
         preset: None,
         trust_policy: None,
         quiet: false,
+        name: None,
+        desc: None,
         command: vec![],
     };
     let mut i = 0;
@@ -507,6 +520,46 @@ fn parse_run(argv: &[OsString]) -> Result<Cmd, Usage> {
                     ));
                 }
                 r.trust_policy = Some(h);
+            }
+            // @spec DASH-NAME-002, DASH-NAME-003
+            ("--name" | "--desc", v) => {
+                let opt = split_eq(a).0;
+                let v = match v {
+                    Some(v) => v.to_string(),
+                    None => {
+                        let v = argv
+                            .get(i)
+                            .and_then(|v| v.to_str())
+                            .ok_or_else(|| usage(format!("{opt} needs a value"), "run"))?;
+                        i += 1;
+                        v.to_string()
+                    }
+                };
+                let checked = if opt == "--name" {
+                    sandbox_core::dash::names::check_name(&v)
+                } else {
+                    sandbox_core::dash::names::check_desc(&v)
+                };
+                let v = checked.map_err(|e| {
+                    let (lo, hi) = if opt == "--name" {
+                        (1, sandbox_core::dash::names::NAME_MAX)
+                    } else {
+                        (0, sandbox_core::dash::names::DESC_MAX)
+                    };
+                    let got = match e {
+                        sandbox_core::dash::names::NameError::Empty => 0,
+                        sandbox_core::dash::names::NameError::TooLong { len, .. } => len,
+                    };
+                    usage(
+                        format!("{opt} takes {lo} to {hi} characters (got {got})"),
+                        "run",
+                    )
+                })?;
+                if opt == "--name" {
+                    r.name = Some(v);
+                } else {
+                    r.desc = Some(v);
+                }
             }
             _ => return Err(usage(format!("unknown option {a}"), "run")),
         }

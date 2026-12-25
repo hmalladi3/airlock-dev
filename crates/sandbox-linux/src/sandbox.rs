@@ -226,6 +226,7 @@ impl LinuxSandbox {
             proxy_port: spec.proxy_port,
             loopback_ports: spec.loopback_ports.clone(),
             unix_sockets: spec.unix_sockets.clone(),
+            deny_connect: spec.deny_connect.clone(),
             write_grants,
             provenance: spec.provenance.clone(),
             signals: abi.unwrap_or(0) < 6,

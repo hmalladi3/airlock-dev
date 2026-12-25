@@ -518,6 +518,14 @@ pub fn generate(spec: &SandboxSpec, slot: &SlotValues, host: &Host) -> Profile {
     for p in &spec.deny {
         line(format!("(deny file-read* file-write* (subpath {}))", ps(p)));
     }
+    // @spec DASH-SEC-001
+    for p in &spec.deny_connect {
+        line(format!("(deny file-read* file-write* (subpath {}))", ps(p)));
+        line(format!(
+            "(deny network-outbound (remote unix-socket (subpath {})))",
+            ps(p)
+        ));
+    }
     for p in &spec.deny_write {
         line(format!("(deny file-write* file-link (subpath {}))", ps(p)));
     }

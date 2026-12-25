@@ -15,11 +15,12 @@ A single self-contained static binary wraps any agent with a one-word prefix (`m
 
 1. **OS-level containment.** The filesystem is limited to the project directory plus the toolchains it needs, and credential stores are denied. When the project is a linked `git worktree`, its repository's shared git directory counts as part of the project, guarded like a checkout's own `.git`; one agent per worktree is a supported way to run many agents on one repository. Network egress is forced through muzzle's own inspection layer, with no direct sockets, raw DNS, or local service escapes.
 2. **Out-of-process credentials.** The agent only ever sees placeholder secrets. muzzle swaps in the real credential at the network boundary, and only when the request goes to that credential's bound destination.
-3. **Action-level guardrails with break-glass, without babysitting.** Routine work never asks: package registries, the agent's API, and on the project's own repositories pushes (to `main` too, and force pushes of the agent's own branches), pull requests and their merges, comments and reviews go through. Rewriting `main` and creating gists are refused outright: neither is routine, and a prompt for them is only fatigue. Other destructive actions and writes outside the project's repositories are paused, not crashed: the developer gets an instant terminal prompt (approve once, for the session, or deny), and an unattended session denies them. A host that isn't allowed is denied at once with a clear error and listed at session end; asking about unknown hosts is an opt-in.
+3. **Action-level guardrails with break-glass, without babysitting.** Routine work never asks: package registries, the agent's API, and on the project's own repositories pushes (to `main` too, and force pushes of the agent's own branches), pull requests and their merges, comments and reviews go through. Rewriting `main` and creating gists are refused outright: neither is routine, and a prompt for them is only fatigue. Other destructive actions and writes outside the project's repositories are paused, not crashed: the developer gets an instant prompt (approve once, for the session, or deny) in the session's terminal and in `muzzle dash`, whichever answers first, and an unattended session with no dash watching denies them. A host that isn't allowed is denied at once with a clear error and listed at session end; asking about unknown hosts is an opt-in.
 4. **Tamper-evident audit.** Every policy decision is recorded per session, can be replayed offline, and can be exported with secrets redacted.
-**Primary use: unattended runs and many agents.** muzzle is built first for agents that run without a person watching each step: an autonomous run, or an orchestrator launching workers and sub-agents in parallel. It is not a shell wrapper that asks about every command. Each `muzzle run` is its own session with kernel containment, per-session staged config, placeholder credentials and a sealed audit log. Presets and the policy's allowlist let routine work (model APIs, package registries, git) run with no prompts. Prompts are the exception, for unlisted hosts and high-risk actions. A session without a terminal fails closed: what would prompt is denied at once with a reason the agent can read, nothing waits for input, and the developer reviews afterwards with `muzzle sessions`, `muzzle replay` and `muzzle guard review`.
+**Primary use: unattended runs and many agents.** muzzle is built first for agents that run without a person watching each step: an autonomous run, or an orchestrator launching workers and sub-agents in parallel. It is not a shell wrapper that asks about every command. Each `muzzle run` is its own session with kernel containment, per-session staged config, placeholder credentials and a sealed audit log. Presets and the policy's allowlist let routine work (model APIs, package registries, git) run with no prompts. Prompts are the exception, for unlisted hosts and high-risk actions. A session without a terminal fails closed: what would prompt is denied at once with a reason the agent can read, nothing waits for input, and the developer reviews afterwards with `muzzle sessions`, `muzzle replay` and `muzzle guard review`. The exception is a running `muzzle dash`: while one is connected, such a prompt waits in the dash's inbox instead (up to a longer timeout, 300 s by default), so ten background agents need one window, not ten terminals.
 
 5. **Extension seams for an enterprise layer.** Two traits in `sandbox-core` — `PolicyProvider` (where policy comes from) and `AuditSink` (where audit events go) — with default local-file implementations in v1. A future closed-source control plane supplies its own implementations without touching core CLI code.
+6. **One local view of every session (`muzzle dash`).** A terminal dashboard lists every muzzled session on the machine, whatever the agent (Claude Code, Codex, a script): its name and purpose, whether it needs attention, is working or is idle, what it was denied and what the guard blocked. It holds one approval inbox for all of them. It sees only what muzzle itself observes (requests, processes, guard events), never the agent's transcript, and never steers the agent. It sits next to agent-specific views such as `claude agents`: people use either, both or neither.
 
 ## Target Users
 
@@ -37,6 +38,7 @@ A single self-contained static binary wraps any agent with a one-word prefix (`m
 5. **Deterministic audit**: each session produces a tamper-evident log, and `muzzle replay <id>` plus sanitized export work fully offline.
 6. **Enterprise-ready extension points**: muzzle can load signed, externally managed policy, and its audit-sink interface lets an external system consume events, with no change to the OSS CLI interface.
 7. **Toolchain compatibility**: `git`, `cargo`, `npm`, `pip`, `pytest` and `curl` keep working inside allowed boundaries. This includes long-lived child processes (language servers, dev servers, build workers), which inherit the proxy and trust environment automatically and are cleanly terminated as a process group on exit, leaving no orphans holding ports.
+8. **One window for many agents**: with `muzzle dash` open, a developer sees which of their running sessions needs them and answers its prompt with one key, without finding its terminal. Only a person can answer: no agent and no MCP tool can approve.
 
 ### Non-functional bars
 
@@ -65,10 +67,14 @@ A single self-contained static binary wraps any agent with a one-word prefix (`m
 - SSO / SCIM / RBAC and identity-bound approvals
 - Live, org-wide views of agent lineage (which agent started which sub-agent) and of external communication across a fleet; asynchronous team approvals of gated actions
 
+**Not in this repo:**
+- Approvals from outside the machine (phone, chat, email) and any hosted relay
+- Views or sync across several machines or several people
+- Reading or steering an agent's conversation, dispatching tasks, or embedding agents' terminals in `muzzle dash`
+
 **Deferred to v0.2+:**
 - Windows support
 - Web dashboards or any local GUI
-- Multi-machine sync
 - Deep AST / semantic inspection of agent actions
 
 ### Threat model boundary
@@ -79,6 +85,8 @@ muzzle does **not** defend against:
 - a root or kernel compromise (including kernel exploits launched from inside the sandbox — kernel hardening is the OS's job);
 - a malicious host user (the developer can always edit policy, approve break-glass prompts, or run the agent without muzzle);
 - other processes on the host outside the muzzle session.
+
+The approval channel is inside the boundary: an agent shares the developer's uid, so a uid check alone would let it answer its own prompts. Each session's control socket lives in muzzle's runtime dir, which every sandbox denies; a session accepts a client only with the same uid (`SO_PEERCRED` / `LOCAL_PEERCRED`), not inside any session's sandbox, and holding the token `muzzle dash` writes to a `0600` file there, which is never passed to an agent.
 
 ## System Design
 
@@ -111,7 +119,8 @@ flowchart LR
 
 | Component | Responsibility |
 |---|---|
-| **CLI** | `run`, `init` (environment detection and presets), `replay`, `export`, `trust install/uninstall/refresh/rotate`, `secret set`, `guard review`. Thin layer over `sandbox-core`. |
+| **Dash** | `muzzle dash`: a terminal client that connects to every live session's control socket, shows the sessions and their denials and guard events, and answers their prompts. A thin client: the sockets' event stream is the interface, so a read-only MCP view can come later without touching the sessions. |
+| **CLI** | `run`, `init` (environment detection and presets), `replay`, `export`, `trust install/uninstall/refresh/rotate`, `secret set`, `guard review`, `dash`. Thin layer over `sandbox-core`. |
 | **`sandbox-core`** | Policy model, `PolicyProvider` and `AuditSink` traits with local-file defaults, audit event types, and platform-neutral sandbox spec. |
 | **Linux sandbox** | Landlock FS allowlist, a seccomp-bpf filter, a seccomp user-notification `connect()` supervisor, and a subreaper. |
 | **macOS sandbox** | A Seatbelt profile generated from policy, compiled once per (policy, slot, OS build) and applied from cache in the forked child. kqueue/libproc process tracking. |
@@ -165,7 +174,10 @@ flowchart LR
 - **Project policy is untrusted input.** `muzzle.toml` is reviewed before use (a direnv-style trust store holding one current hash and snapshot per project). Even after review it cannot declare credentials or Unix sockets, cannot grant writes outside the project and temp dirs, and cannot replace rules from other layers. Built-in protected (no access) and persistence (no write: shell rc, autostart, PATH dirs, `~/.gitconfig`) paths cannot be lifted by any layer. See `docs/llds/policy-model.md`.
 - **Audit tamper-evidence:** a SHA-256 hash chain (RFC 8785 canonical JSON) with a seal record and a per-session nonce. The seal hash is anchored outside the log (stderr and a session index). Signing is left to `AuditSink` implementations. Audit failure puts the session in a degraded state that denies new actions. See `docs/llds/audit-replay.md`.
 - **Policy file: `muzzle.toml` at the project root**, with user-level defaults in `~/.config/muzzle/config.toml`. Visible root config is the modern tooling norm (`Cargo.toml`, `fly.toml`) and shows up in teammates' diffs.
-- **Break-glass via a supervisor-owned pty relay.** The agent runs on a pty muzzle opens (`openpty`), so muzzle can pause the agent's output and overlay the approval prompt in the same terminal without garbling TUI agents. Cost is about 1 µs per output chunk. *Rejected: a second-terminal `muzzle approve` plus OS notification,* which splits the UX across windows. **Non-interactive fallback:** with `--non-interactive`, or when stdin is not a terminal (CI), any break-glass trigger is denied immediately (fail closed).
+- **Break-glass via a supervisor-owned pty relay.** The agent runs on a pty muzzle opens (`openpty`), so muzzle can pause the agent's output and overlay the approval prompt in the same terminal without garbling TUI agents. Cost is about 1 µs per output chunk. *Rejected: a second-terminal `muzzle approve` plus OS notification* as the only way to answer, which splits the UX across windows. `muzzle dash` adds a second place to answer, not a replacement: the terminal overlay stays, and the first answer wins and dismisses the other. **Non-interactive fallback:** with `--non-interactive`, or when stdin is not a terminal (CI), any break-glass trigger is denied immediately (fail closed), unless a `muzzle dash` is connected; if the dash disconnects while a prompt waits, it is denied at once.
+- **`muzzle dash` talks to per-session control sockets.** Each session's supervisor listens on its own socket in the runtime dir; the dash lists the dir and connects to each. No daemon, and a crashed session takes only its own socket with it.
+  - *Rejected: a per-user broker process* that sessions and dashes both connect to: a daemon to start, keep alive and secure, and one failure point for every session's prompts.
+  - *Rejected: state files polled by the dash,* with answers written back as files: slow, racy, and an answer channel that is a file the sandbox must also keep the agent from writing.
 
 ### Open (to resolve in Phase 2 LLDs)
 

@@ -1,0 +1,149 @@
+# LLD: muzzle dash (DASH)
+
+## Context and Design Philosophy
+
+`muzzle dash` is one terminal view of every muzzled session on the machine (HLD Approach 6, Goal 8). It answers two questions for a developer running many agents: *which session needs me*, and *what did muzzle stop*. It also holds one approval inbox for all of them.
+
+It looks at what muzzle itself observes: requests, the process tree, prompts, denials and guard events. It never reads an agent's transcript, never calls a model and never steers an agent, so it works the same for Claude Code, Codex or a shell script. Agent-specific views such as `claude agents` cover the conversation: people use either, both or neither.
+
+Three rules shape the design:
+- **Only a person answers.** The approval channel is out of every agent's reach (*Security of the channel*). No MCP tool, and no other agent-reachable path, can approve.
+- **The dash adds a place to answer; it doesn't take one away.** The terminal overlay (GATE § Break-Glass Prompt) stays. The first answer wins, wherever it comes from.
+- **The dash can't slow a session down.** A session never waits on a dash client: a slow or stuck client is dropped, never waited for (*Event stream*).
+
+Per-session control sockets, not a broker daemon or polled files (HLD § Decided).
+
+## Session Registration
+
+Every session with a supervisor (every `muzzle run`) registers in the **run dir** for its lifetime.
+
+- **Where:** `<state dir>/run/`, created `0700`. The state dir is a protected path that every sandbox denies (POL), so no agent can list, read or connect to anything in it.
+- **Socket path length.** `sun_path` holds 104 bytes on macOS and 108 on Linux. When `<state dir>/run/<session id>.sock` would be longer, the run dir moves to a short location that every sandbox also denies: on macOS `<Darwin user temp dir>/muzzle-run/` (the `confstr(_CS_DARWIN_USER_TEMP_DIR)` dir, already denied apart from `xcrun_db`); on Linux `$XDG_RUNTIME_DIR/muzzle/` when that is set, owned by the user and `0700` (no sandbox grant names `/run` or `$XDG_RUNTIME_DIR`, so Landlock and the connect supervisor deny it; checked in the code 2026-12-25, tested in a VM in Phase 5). The chosen dir is written to `<state dir>/run-dir` so the dash finds it. If neither fits, the session starts without a socket and prints one warning; the dash can't see it.
+- **Entries per session** (file name = session ID):
+  - `<id>.sock`: the control socket, bound by the supervisor before the agent spawns, mode `0600`.
+  - `<id>.json`: static facts, written once with an exclusive temp file renamed into place: session ID, sigil, name, description, project path, agent command (`argv[0]` basename and the argument count, never the arguments: prompts can hold secrets), supervisor pid, start time, interactive or not.
+  - `<id>.lock`: an exclusive `flock` the supervisor holds for its lifetime (close-on-exec), as the guard's per-session files do (GATE § Several sessions, one git dir). A session is **live** while its lock can't be taken.
+- **End:** at shutdown, after the seal, the supervisor removes its three entries.
+- **Stale entries** (a crash): whoever finds a socket whose lock it can take (a dash, or a starting session cleaning the run dir) removes that session's entries. A connect that fails with `ECONNREFUSED` or `ENOENT` leads to the same lock check; a live lock with a refusing socket is left alone and retried.
+- **Cost.** Registration is pre-spawn work (bind, one small file, one lock) and must keep the start-up bar (HLD: 1.5 ms p50 for all pre-spawn setup); its own share is ≤ 100 µs at the median.
+
+### Names
+
+- **Default name:** the project directory's basename (`shortlink`, or a worktree's own name). When another live session already uses that name, the sigil is appended: `tinymetrics-bench·K7QF`.
+- **`muzzle run --name <text> --desc <text>`** sets them. Name ≤ 40 characters, description ≤ 120, both sanitized like every other agent-reachable string (GATE: control, bidi and zero-width characters escaped).
+- **Rename in the dash.** `r` edits the name and `e` the description. The session rewrites `<id>.json`, records `session.renamed` (old and new name and description) in its audit log, and broadcasts the change. The final name goes into the session index line (AUD), so `muzzle sessions` and `muzzle replay` show it after the session ends.
+
+## Control Socket Protocol
+
+A Unix stream socket carrying newline-delimited JSON, one message per line, at most 64 KiB per line; a longer line closes the connection. Every message has a `type`. Versioned by `hello`.
+
+**Client → session:**
+- `hello {version, token}`: must be first, within 2 s of connecting.
+- `answer {prompt, choice}`: `choice` is `approve_once`, `allow_session`, `allowlist` or `deny`. `prompt` is the prompt's ID from `prompt.open`.
+- `rename {name?, desc?}`
+- `ack {item}`: dismisses an attention item (*Attention*).
+- `flood_override {}`: ends the flood guard's auto-deny period, as `k` does at the terminal (in the dash the key is `F`).
+
+**Session → client:**
+- `welcome {version, snapshot}`: the full current state: the `<id>.json` facts, status, every open prompt, unacknowledged attention items, and the last 50 feed entries.
+- `prompt.open {id, kind, class, rules, host, port, method, path, reasons, details, remaining_ms}`: the same fields and the same sanitized text as the terminal overlay, CI details included (GATE-CH-008).
+- `prompt.close {id, outcome, via}`: `via` is `terminal`, `dash` or `system` (timeout, shutdown, degraded, cancelled).
+- `feed {time, kind, ...}`: a denial (host, rule, reason code and plain reason) or a guard event (kind, path, `shared_gitdir`).
+- `status {state, detail}` (*Status*).
+- `renamed {name, desc}`, `ended {exit, summary}`.
+- `error {code, message}`, followed by close for protocol errors.
+
+**Version:** the dash and the session both send their protocol version; a session refuses a client whose major version differs, with `error {code: "version"}` naming both versions.
+
+## Security of the Channel
+
+An agent runs with the developer's uid, so a uid check alone would let it answer its own prompts. Three independent checks, any one of which keeps an agent out:
+
+1. **Unreachable path.** The run dir is under the state dir (or the short fallback), which every sandbox denies: Seatbelt denies the path, and on Linux the connect supervisor refuses `connect()` to a Unix-socket path outside the session's grants (LNX § Unix-socket paths). Abstract sockets are not used.
+2. **Peer check on accept.** `getpeereid` / `LOCAL_PEERPID` on macOS, `SO_PEERCRED` on Linux: the peer's uid must be the session's, and the peer must not be sandboxed: on macOS `sandbox_check(pid, NULL, 0)` reports no sandbox; on Linux `/proc/<pid>/status` must not show `Seccomp: 2` or `NoNewPrivs: 1`, which every muzzle agent has (a dash run inside another seccomp sandbox, such as a Flatpak terminal or a systemd unit with `NoNewPrivileges`, is refused too, and told why). The pid is read at accept and the check is a hardening layer, not the boundary (pid reuse). On Linux it can't see an agent whose connect the connect supervisor makes for it (an allowed Unix-socket connect): `SO_PEERCRED` then names the supervisor, which isn't sandboxed. Such an agent still has no token, and the run dir is outside every grant, so it is refused all the same.
+3. **Token.** `muzzle dash` creates `<state dir>/run/dash.token` (32 random bytes, `0600`, exclusive create) when it's missing and sends it in `hello`; the session reads the file and compares in constant time. The token never enters any agent's environment or any file the sandbox can read. Deleting the file revokes every dash; the next dash makes a new one. Two dashes starting together race on the exclusive create: the one that loses gets `EEXIST`, and reads the file the winner wrote (retrying the read for up to 1 s while it is still shorter than 32 bytes).
+
+A failed check closes the connection without reading further, and the session records `dash.refused` with the reason (`uid`, `sandboxed`, `token`, `version`, `timeout`). Accepted clients are recorded as `dash.connected` and `dash.disconnected`.
+
+## Prompts from the Dash (cross-segment: GATE § Break-Glass Prompt)
+
+- **Every open prompt is in the inbox.** The terminal shows one prompt at a time (GATE: queued in arrival order). The dash shows every queued and shown prompt of every session, so a developer can answer them in any order. An answer resolves only that prompt, with the same effects as at the terminal: all waiters get the decision, `allow_session` adds the session key, `allowlist` persists through POL's writer and asks for `Enter` first.
+- **First answer wins.** The session takes the first answer it receives for a prompt and sends `prompt.close` to every client; a later answer gets `error {code: "closed"}`. When the prompt is the one on the terminal, the overlay closes as for a terminal decision and the next queued prompt is shown. `gate.decision` records `via`.
+- **Keys:** the dash uses the terminal overlay's keys, so muscle memory carries over: `o` once, `s` for the session, `a` then `Enter` to always allow (network prompts only), `d` deny. A prompt can't be answered in its first 400 ms on screen, and the answer goes to the prompt that is selected and was visible for that time, never to one that arrived under the cursor.
+- **Sessions without a terminal.** Today such a session denies at once (`denied_noninteractive`). While at least one dash is connected to it, a prompt instead opens in the dash and waits. If no dash is connected when the prompt would open, it is denied at once, as before.
+- **Timeout.** While a dash is connected, a prompt's deadline is `[dash] prompt_timeout` after it opened (default 300 s, 10–3600 s, user config only), and the terminal overlay counts down to the same deadline. Without a dash it is `[gating] prompt_timeout` (60 s) as before. Each `prompt.open` carries the deadline as milliseconds remaining when the message is sent (never a wall-clock time, so a clock change on either side doesn't move it), and every view counts down to the same instant from its own monotonic clock. While a dash is connected, `SIGTSTP` and `SIGCONT` close and redraw the terminal overlay but keep the prompt's deadline: GATE's fresh timeout on `SIGCONT` applies only with no dash connected.
+- **The last dash leaves.** When the last connected dash disconnects while prompts are open: a session without a terminal denies them at once (`dash_disconnected`, plain reason "the dashboard closed before anyone answered"); an interactive session moves them back to the terminal timeout, counted from when each opened, and denies any already past it (`timeout`).
+- **Degraded audit log:** the session still accepts a dash, view-only: it shows under Needs attention as `audit log failing`, and answers are refused (every prompt is denied anyway, AUD-FAIL-003). Refusing the dash would hide the problem.
+- **Queue and flood rules stay per session** (GATE § Queuing): a prompt queued while a dash is connected counts as shown for the flood guard, and a dash `deny` counts toward the repeated-denial rule; the 32-key cap, deduplication, `auto_denied_repeat`, and the flood guard (more than 10 prompts opened in 60 s). The flood notice and its `k` override appear in the dash as an attention item.
+
+## Status
+
+Three sections, re-sorted live:
+
+| Section | A session is here when |
+|---|---|
+| **Needs attention** | it has an open prompt, an unacknowledged denial burst, an unresolved guard item, or the flood guard is active |
+| **Working** | not in attention, and within the last 10 s: a request to one of the agent's **model hosts** was in flight, any request went through the proxy, or the session's process tree used more than 2 % of one CPU on average |
+| **Idle** | alive and none of the above |
+
+Ended sessions stay at the bottom, dimmed, with their exit status and the summary counts, until dismissed (`x`) or the dash exits.
+
+- **Model hosts** come from the agent's preset: `claude-code` → `api.anthropic.com`; `codex` → `api.openai.com`, `chatgpt.com`. A request is in flight from the moment its headers are forwarded until its response ends; for tunneled hosts, which muzzle can't see inside, only "any request" counts.
+- **What the process tree can't say (spike 2026-12-25).** Under Claude Code, a foreground command and a background one have the same shape: each is a `zsh -c` child of `claude`, and long-lived helpers (`git`, `caffeinate`, MCP servers) are children too. "Waiting on a shell" and "watching a command" can't be told apart from the tree, so the dash doesn't claim either. It shows facts as the status detail instead: `thinking` while a model request is in flight, and `running: cargo test (2m10s)` for the newest descendant process started after the agent's last model request that is still alive (name only, sanitized).
+- **CPU and processes** come from PROC's tracker (descendant set) sampled once a second: `proc_pid_rusage` on macOS, `/proc/<pid>/stat` on Linux. Sampling is skipped while no dash is connected.
+
+### Attention
+
+- **Prompt:** until it closes.
+- **Denial burst:** 3 or more denials with the same rule (for action denials) or the same host (for network denials) within 60 s. It stays until acknowledged with `x`; after that, the same rule or host raises a new burst only from denials after the acknowledgment.
+- **Guard item:** an unresolved quarantine or revert in the session's own log (GATE-GRD-018), until `muzzle guard review` resolves it or `x` hides it in this dash. Changes to a shared git dir whose writer is unknown are shown once per repository, not pinned on one session (pending the parked guard-attribution design).
+- **Flood guard** active, until it ends or `F` (shift-f) is pressed; `k` stays navigation only, so moving up during a flood can't end it.
+
+## The Dash Process
+
+- `muzzle dash` runs on the host, outside any session (it refuses to start inside one, detected as nested sessions are (`MUZZLE_SESSION`, CLI), exit 2 with a one-line reason).
+- **Discovery:** it watches the run dir (kqueue on macOS, inotify on Linux) and rescans every 2 s, so sessions started after the dash opened appear within 2 s, usually at once. It connects to each new socket, checks stale ones as above, and reconnects with backoff (100 ms doubling to 5 s) to a live session whose connection dropped.
+- **Layout:** the session list on the left (sections, name, agent, status detail, sigil, age), the selected session's detail on the right: its open prompts in full, then its feed (last 50). `↑`/`↓` or `j`/`k` select a session, `Tab` cycles its prompts, `o`/`s`/`a`/`d` answer, `r` rename, `e` describe, `x` acknowledge or dismiss, `F` end a flood guard's auto-deny, `?` help, `q` quits. Quitting with prompts open asks for confirmation, because sessions without a terminal will deny them.
+- **Terminal handling:** alternate screen, raw mode restored on every exit path (panic, signal), redraw on resize. All session-supplied text is sanitized before drawing.
+- **Rendering:** no TUI library. `render::lines(model, width, height, now)` builds the screen as plain lines (session strings escaped first, styling added after truncation, so a cut never splits an escape), and the terminal layer repaints only the lines that changed. Raw mode is `termios` through `libc`, already a dependency. A widget library (`ratatui` with `crossterm`) was the first plan; one screen of lists and text didn't need it, and no new dependency is added.
+- **Sessions it can't see:** sessions started by a muzzle without the dash (before this release) have no socket and don't appear. The guide says so.
+
+## Event Stream (inside the session)
+
+- The supervisor keeps, per connected client, a bounded queue of 1 024 messages. The proxy, GATE and the guard hand events to a fan-out that never blocks: when a client's queue is full, that client is disconnected (`dash.disconnected` with reason `slow`), and it resyncs from `welcome` on reconnect.
+- At most 8 clients per session; a ninth gets `error {code: "busy"}`.
+- With no client connected, nothing is buffered and nothing is sampled: a session nobody watches pays only the accept loop.
+
+## Non-Functional Targets
+
+- A prompt opened in a session appears in a connected dash within 100 ms (median), measured end to end on the reference hardware.
+- With 100 live sessions and no events, the dash uses under 1 % of one CPU and under 30 MB RSS.
+- A connected dash adds no more than 5 % to the proxy's per-request latency (HLD: < 1 ms), measured with the bench's request loop.
+- Idle session cost with no dash: unchanged start-up bar; RSS within the HLD's 15 MB.
+
+## Audit
+
+New events: `dash.connected`, `dash.disconnected` (reason: `closed`, `slow`, `shutdown`), `dash.refused` (reason), `session.renamed`. `gate.decision` gains `via` (`terminal`, `dash`, `system`). New reason code `dash_disconnected`.
+
+## Decisions & Alternatives
+
+| Decision | Chosen | Alternatives | Rationale |
+|---|---|---|---|
+| Transport | Per-session Unix socket in the run dir | Broker daemon; polled files | HLD: no daemon, failure isolation, no file answer channel. |
+| Who may answer | Unreachable path + peer uid and not-sandboxed + token | uid only | An agent shares the uid. |
+| Keys | The terminal overlay's (`o`/`s`/`a`+`Enter`/`d`) | `a` once, `s` session, `d` deny | One set of keys to learn; `a` already means "always" at the terminal. |
+| Non-interactive sessions | Wait while a dash is connected | Always deny | The point of the dash: background agents get answered. |
+| Status | Model-request, request and CPU signals; process facts as detail | Process-tree states | The tree can't tell waiting from watching (spike). |
+| Agent arguments in the registry | Command name only | Full argv | Prompts passed as arguments can hold secrets. |
+
+## Open Questions & Future Decisions
+
+- Read-only `muzzle mcp` over the same stream (HLD Components): later, never with `answer`.
+- A dash-side notification (terminal bell or OS notification) when something enters Needs attention.
+- How shared-git-dir guard events are shown, once the parked guard-attribution design is settled.
+
+## References
+
+- HLD: Approach 3 and 6, Goal 8, Threat model boundary, Decided (per-session control sockets).
+- GATE: Break-Glass Prompt (presentation, choices, lifecycle, queuing), Project Guard.
+- PROC: process tracker, pty relay. POL: state dir, protected paths. LNX/MAC: Unix-socket connect rules. AUD: events, session index. CLI: `run` options.

@@ -1,0 +1,82 @@
+# muzzle dash: one terminal watching and answering unattended sessions (DASH LLD).
+# ANTHROPIC_API_KEY skips the sign-in. Each session runs in the background; the dash is the
+# journey's terminal. `pause` (6 s) gives the dash time to connect before the agent asks. No `sh`
+# step runs while the dash is up: the runner ends the terminal's program before an `sh` step,
+# and `send` already waits 600 ms, past the dash's 400 ms input guard.
+# Unknown hosts prompt only with the user's `network.unknown = "prompt"` opt-in.
+
+[[journey]]
+name = "dash: an unattended session's unknown host is approved from the dash"
+platforms = ["macos", "linux"]
+env = { ANTHROPIC_API_KEY = "sk-ant-api03-JourneyFakeApiKey0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUV-0123456789AA" }
+setup = ["mkdir -p ~/api", '''(umask 077 && mkdir -p ~/.config/muzzle) && printf 'version = 1\n[network]\nunknown = "prompt"\n' > ~/.config/muzzle/config.toml && chmod 600 ~/.config/muzzle/config.toml''']
+steps = [
+  { run = "cd ~/api && (muzzle run --non-interactive --name api-fix -- claude -p 'pause unknown-host' > ~/s.log 2>&1; echo \"exit=$?\" >> ~/s.log) & muzzle dash", cols = 120 },
+  { expect = "api-fix", timeout = 10 },
+  { expect = "example.org", timeout = 20 },
+  { send = "o" },
+  { expect = "exit", timeout = 30 },
+  { send = "q" },
+  { exit = 0 },
+  { sh = "cat ~/s.log", has = ["claude: task unknown-host exited", "exit=0"], lacks = ["403", "not allowed in this session"] },
+  { sh = "grep -h '\"gate.decision\"' ~/.local/state/muzzle/sessions/*.jsonl", has = ["\"via\":\"dash\"", "approve_once"] },
+]
+
+[[journey]]
+name = "dash: quitting with a prompt open asks first, then the session's request is denied in plain words"
+platforms = ["macos", "linux"]
+env = { ANTHROPIC_API_KEY = "sk-ant-api03-JourneyFakeApiKey0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUV-0123456789AA" }
+setup = ["mkdir -p ~/api", '''(umask 077 && mkdir -p ~/.config/muzzle) && printf 'version = 1\n[network]\nunknown = "prompt"\n' > ~/.config/muzzle/config.toml && chmod 600 ~/.config/muzzle/config.toml''']
+steps = [
+  # `set -m` gives the background session its own process group: the journey's shell ends with
+  # the dash, and the terminal's hangup must not reach the session (in real use the sessions run
+  # in other terminals).
+  { run = "set -m; cd ~/api && (muzzle run --non-interactive -- claude -p 'pause unknown-host' < /dev/null > ~/s.log 2>&1; touch ~/s.done) & muzzle dash", cols = 120 },
+  { expect = "example.org", timeout = 20 },
+  { send = "q" },
+  { expect = "quit", timeout = 5 },
+  { send = "y" },
+  { exit = 0 },
+  { sh = "for i in $(seq 1 30); do [ -e ~/s.done ] && break; sleep 1; done; cat ~/s.log", has = ["403"] },
+  { sh = "grep -h '\"gate.decision\"' ~/.local/state/muzzle/sessions/*.jsonl", has = ["dash_disconnected", "\"via\":\"system\""] },
+]
+
+[[journey]]
+name = "dash: two sessions in one project get distinct names; a rename shows everywhere and in muzzle sessions"
+platforms = ["macos", "linux"]
+env = { ANTHROPIC_API_KEY = "sk-ant-api03-JourneyFakeApiKey0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUV-0123456789AA" }
+setup = ["mkdir -p ~/shop"]
+steps = [
+  { run = "cd ~/shop && (muzzle run --non-interactive -- claude -p 'pause' >/dev/null 2>&1 &) && sleep 1 && (muzzle run --non-interactive -- claude -p 'pause' >/dev/null 2>&1 &) && muzzle dash", cols = 120 },
+  { expect = "shop·", timeout = 10 },
+  { send = "r" },
+  { send = "-renamed\r" },
+  { expect = "shop-renamed", timeout = 5 },
+  { expect = "exit", timeout = 30 },
+  { send = "q" },
+  { exit = 0 },
+  { sh = "muzzle sessions", has = ["shop-renamed"] },
+]
+
+[[journey]]
+name = "dash: started from inside a session, it refuses in one line"
+platforms = ["macos", "linux"]
+env = { ANTHROPIC_API_KEY = "sk-ant-api03-JourneyFakeApiKey0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUV-0123456789AA" }
+setup = ["mkdir -p ~/p"]
+steps = [
+  { run = "cd ~/p && muzzle run -- sh -c 'muzzle dash; echo dash-exit=$?'" },
+  { expect = "dash-exit=2", timeout = 20 },
+  { exit = 0 },
+]
+
+[[journey]]
+name = "dash: Ctrl-C leaves the terminal usable"
+platforms = ["macos", "linux"]
+steps = [
+  { run = "muzzle dash; stty -a | tr ' ' '\\n' | grep -qx icanon && echo canon=yes || echo canon=no; echo after-dash" },
+  { expect = "no sessions", timeout = 10 },
+  { send = "\u0003" },
+  { expect = "canon=yes", timeout = 5 },
+  { expect = "after-dash", timeout = 5 },
+  { exit = 0 },
+]

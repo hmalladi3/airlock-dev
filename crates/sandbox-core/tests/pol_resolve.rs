@@ -1645,3 +1645,25 @@ fn leg_003_legacy_user_config_refused_until_moved() {
     w.write_user_config("[network]\nallow = [\"b.example\"]\n");
     resolve(&w, &w.ctx(), providers()).unwrap();
 }
+
+// @spec DASH-PR-006, POL-FILE-008
+#[test]
+fn dash_prompt_timeout_resolves_from_the_user_layer() {
+    let w = World::new();
+    assert_eq!(merge_ok(&w, &[]).dash_prompt_timeout, None);
+    assert_eq!(
+        merge_ok(&w, &[(User, "[dash]\nprompt_timeout = 900\n")]).dash_prompt_timeout,
+        Some(900)
+    );
+}
+
+// @spec POL-MERGE-007
+#[test]
+fn policy_hash_covers_the_dash_timeout() {
+    let w = World::new();
+    let a = merge_ok(&w, &[]).policy_hash;
+    let b = merge_ok(&w, &[(User, "[dash]\nprompt_timeout = 900\n")]).policy_hash;
+    let c = merge_ok(&w, &[(User, "[dash]\nprompt_timeout = 901\n")]).policy_hash;
+    assert_ne!(a, b);
+    assert_ne!(b, c);
+}

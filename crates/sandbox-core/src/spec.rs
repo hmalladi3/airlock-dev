@@ -30,6 +30,9 @@ pub struct SandboxSpec {
     /// Linux: give the session a private `/tmp` in a user namespace (LNX-TMP-002).
     pub private_tmp: bool,
     pub unix_sockets: Vec<PathBuf>,
+    /// Dirs whose unix sockets the agent may never connect to, whatever else is granted: the
+    /// dash run dirs (DASH-SEC-001).
+    pub deny_connect: Vec<PathBuf>,
     pub posix_shm: bool,
     /// `[terminal] new_ptys`: the agent may create ptys and open their slaves (LNX-FS-010, MAC-BASE-014).
     pub new_ptys: bool,
@@ -80,6 +83,7 @@ impl SandboxSpec {
             loopback_closed: None,
             tmp_existing: None,
             private_tmp: false,
+            deny_connect: vec![],
             unix_sockets: p
                 .network
                 .unix_sockets

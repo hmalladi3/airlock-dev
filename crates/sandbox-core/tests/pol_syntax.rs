@@ -1301,3 +1301,67 @@ fn reference_examples_parse() {
     }
     assert!(n >= 8, "{n} examples");
 }
+
+// ---------------------------------------------------------------------------------------------
+// [dash] prompt_timeout (DASH-PR-006)
+
+// @spec POL-FILE-008, DASH-PR-006
+#[test]
+fn dash_prompt_timeout_is_user_only() {
+    let body = "[dash]\nprompt_timeout = 300\n";
+    assert_eq!(
+        accepts(User, body).dash_prompt_timeout.map(|r| r.value),
+        Some(300)
+    );
+    rejects(Managed, &bundle(body), "POL-FILE-008");
+    rejects(Preset, body, "POL-FILE-008");
+    let e = parse(Project, body).expect_err("project layer");
+    assert!(e.spec == "POL-PROJ-008" || e.spec == "POL-FILE-008", "{e}");
+}
+
+// @spec POL-FILE-009
+#[test]
+fn dash_prompt_timeout_range_is_10_to_3600() {
+    for n in [10, 11, 300, 600, 601, 3599, 3600] {
+        assert_eq!(
+            accepts(User, &format!("[dash]\nprompt_timeout = {n}\n"))
+                .dash_prompt_timeout
+                .map(|r| r.value),
+            Some(n),
+            "{n}"
+        );
+    }
+    for bad in [
+        "9", "0", "-1", "3601", "100000", "300.0", "\"300\"", "true", "[300]",
+    ] {
+        rejects(
+            User,
+            &format!("[dash]\nprompt_timeout = {bad}\n"),
+            "POL-FILE-009",
+        );
+    }
+}
+
+#[test]
+fn dash_table_has_no_other_keys() {
+    rejects(User, "[dash]\ntimeout = 300\n", "POL-FILE-001");
+    rejects(
+        User,
+        "[dash]\nprompt_timeout = 300\nextra = 1\n",
+        "POL-FILE-001",
+    );
+    // An empty table is fine and sets nothing.
+    assert_eq!(accepts(User, "[dash]\n").dash_prompt_timeout, None);
+}
+
+#[test]
+fn dash_and_gating_timeouts_are_independent() {
+    let l = accepts(
+        User,
+        "[gating]\nprompt_timeout = 600\n[dash]\nprompt_timeout = 3600\n",
+    );
+    assert_eq!(l.gating.prompt_timeout.map(|r| r.value), Some(600));
+    assert_eq!(l.dash_prompt_timeout.map(|r| r.value), Some(3600));
+    // The gating cap is still 600.
+    rejects(User, "[gating]\nprompt_timeout = 3600\n", "POL-FILE-009");
+}

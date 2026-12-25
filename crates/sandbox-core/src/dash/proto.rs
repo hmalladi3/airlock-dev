@@ -1,0 +1,665 @@
+//! The control socket's wire format (DASH-PROTO): UTF-8 JSON objects, one per line.
+
+/// The protocol version (major, minor). A different major is refused (DASH-PROTO-003).
+pub const VERSION: (u32, u32) = (1, 0);
+/// The longest line accepted, newline excluded (DASH-PROTO-001).
+pub const MAX_LINE: usize = 64 * 1024;
+
+/// A prompt answer (DASH-PR-001).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Choice {
+    ApproveOnce,
+    AllowSession,
+    Allowlist,
+    Deny,
+}
+
+/// Where a prompt's resolution came from (DASH-PR-009).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Via {
+    Terminal,
+    Dash,
+    System,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ClientMsg {
+    Hello {
+        version: (u32, u32),
+        token: Vec<u8>,
+    },
+    Answer {
+        prompt: u64,
+        choice: Choice,
+    },
+    Rename {
+        name: Option<String>,
+        desc: Option<String>,
+    },
+    Ack {
+        item: String,
+    },
+    FloodOverride,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Section {
+    Attention,
+    Working,
+    Idle,
+}
+
+/// A session's static facts, as in `<id>.json` (DASH-REG-004).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Facts {
+    pub session: String,
+    pub sigil: String,
+    pub name: String,
+    pub desc: String,
+    pub project: String,
+    /// `argv[0]`'s basename, never the arguments.
+    pub agent: String,
+    pub argc: usize,
+    pub pid: i32,
+    /// Start time, nanoseconds since the Unix epoch.
+    pub start_ns: u64,
+    pub interactive: bool,
+}
+
+/// An open prompt as a dash sees it (DASH-PROTO-006).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct PromptInfo {
+    pub id: u64,
+    /// `network` or `action`.
+    pub kind: String,
+    /// `read`, `write` or `destructive`; `None` for network prompts.
+    pub class: Option<String>,
+    pub rules: Vec<String>,
+    pub host: String,
+    pub port: u16,
+    pub method: Option<String>,
+    pub path: Option<String>,
+    pub reasons: Vec<String>,
+    pub details: Vec<String>,
+    /// Milliseconds left until the deadline when the message was made; never a wall clock.
+    pub remaining_ms: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum FeedKind {
+    /// A denied request: the host, the rule for action denials, the reason code and its plain text.
+    Denial {
+        host: String,
+        rule: Option<String>,
+        reason: String,
+        plain: String,
+    },
+    /// A guard event: `quarantine` or `revert`, the path, and whether the git dir is shared.
+    Guard {
+        kind: String,
+        path: String,
+        shared: bool,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FeedEntry {
+    pub time_ns: u64,
+    pub kind: FeedKind,
+}
+
+/// Something that puts a session in Needs attention (DASH-STAT-001).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AttentionItem {
+    /// Stable within a session: `prompt:<id>`, `burst:rule:<id>`, `burst:host:<host>`,
+    /// `guard:<n>`, `flood`, `degraded`.
+    pub id: String,
+    pub text: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Summary {
+    pub allowed: u64,
+    pub denied: u64,
+    pub prompts: u64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ServerMsg {
+    Welcome {
+        version: (u32, u32),
+        facts: Facts,
+        section: Section,
+        detail: String,
+        prompts: Vec<PromptInfo>,
+        attention: Vec<AttentionItem>,
+        feed: Vec<FeedEntry>,
+    },
+    PromptOpen(PromptInfo),
+    PromptClose {
+        id: u64,
+        outcome: String,
+        via: Via,
+    },
+    Feed(FeedEntry),
+    Status {
+        section: Section,
+        detail: String,
+        attention: Vec<AttentionItem>,
+    },
+    Renamed {
+        name: String,
+        desc: String,
+    },
+    Ended {
+        exit: i32,
+        summary: Summary,
+    },
+    Error {
+        code: String,
+        message: String,
+    },
+}
+
+/// Why a line was refused (DASH-PROTO-001).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ProtoError {
+    TooLong,
+    NotJson,
+    NotObject,
+    UnknownType(String),
+    /// A field is missing or has the wrong type or value.
+    BadField(&'static str),
+}
+
+use serde_json::{Map, Value, json};
+
+fn choice_str(c: Choice) -> &'static str {
+    match c {
+        Choice::ApproveOnce => "approve_once",
+        Choice::AllowSession => "allow_session",
+        Choice::Allowlist => "allowlist",
+        Choice::Deny => "deny",
+    }
+}
+
+fn choice_from(s: &str) -> Option<Choice> {
+    Some(match s {
+        "approve_once" => Choice::ApproveOnce,
+        "allow_session" => Choice::AllowSession,
+        "allowlist" => Choice::Allowlist,
+        "deny" => Choice::Deny,
+        _ => return None,
+    })
+}
+
+impl Choice {
+    pub fn as_str(self) -> &'static str {
+        choice_str(self)
+    }
+}
+
+impl Via {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Via::Terminal => "terminal",
+            Via::Dash => "dash",
+            Via::System => "system",
+        }
+    }
+    fn from(s: &str) -> Option<Via> {
+        Some(match s {
+            "terminal" => Via::Terminal,
+            "dash" => Via::Dash,
+            "system" => Via::System,
+            _ => return None,
+        })
+    }
+}
+
+impl Section {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Section::Attention => "attention",
+            Section::Working => "working",
+            Section::Idle => "idle",
+        }
+    }
+    fn from(s: &str) -> Option<Section> {
+        Some(match s {
+            "attention" => Section::Attention,
+            "working" => Section::Working,
+            "idle" => Section::Idle,
+            _ => return None,
+        })
+    }
+}
+
+fn version_str(v: (u32, u32)) -> String {
+    format!("{}.{}", v.0, v.1)
+}
+
+fn parse_version(s: &str) -> Option<(u32, u32)> {
+    let (a, b) = s.split_once('.')?;
+    let num = |x: &str| {
+        if x.is_empty() || !x.bytes().all(|c| c.is_ascii_digit()) {
+            None
+        } else {
+            x.parse::<u32>().ok()
+        }
+    };
+    Some((num(a)?, num(b)?))
+}
+
+/// Parse a line into a JSON object and its `type`.
+fn object(line: &[u8]) -> Result<(Map<String, Value>, String), ProtoError> {
+    if line.len() > MAX_LINE {
+        return Err(ProtoError::TooLong);
+    }
+    let text = std::str::from_utf8(line).map_err(|_| ProtoError::NotJson)?;
+    let v: Value = serde_json::from_str(text).map_err(|_| ProtoError::NotJson)?;
+    let Value::Object(o) = v else {
+        return Err(ProtoError::NotObject);
+    };
+    let t = match o.get("type") {
+        Some(Value::String(t)) => t.clone(),
+        _ => return Err(ProtoError::BadField("type")),
+    };
+    Ok((o, t))
+}
+
+fn get_str<'a>(o: &'a Map<String, Value>, k: &'static str) -> Result<&'a str, ProtoError> {
+    o.get(k)
+        .and_then(Value::as_str)
+        .ok_or(ProtoError::BadField(k))
+}
+
+fn get_u64(o: &Map<String, Value>, k: &'static str) -> Result<u64, ProtoError> {
+    o.get(k)
+        .and_then(Value::as_u64)
+        .ok_or(ProtoError::BadField(k))
+}
+
+fn get_i64(o: &Map<String, Value>, k: &'static str) -> Result<i64, ProtoError> {
+    o.get(k)
+        .and_then(Value::as_i64)
+        .ok_or(ProtoError::BadField(k))
+}
+
+fn get_bool(o: &Map<String, Value>, k: &'static str) -> Result<bool, ProtoError> {
+    o.get(k)
+        .and_then(Value::as_bool)
+        .ok_or(ProtoError::BadField(k))
+}
+
+fn opt_str(o: &Map<String, Value>, k: &'static str) -> Result<Option<String>, ProtoError> {
+    match o.get(k) {
+        None | Some(Value::Null) => Ok(None),
+        Some(Value::String(s)) => Ok(Some(s.clone())),
+        _ => Err(ProtoError::BadField(k)),
+    }
+}
+
+fn strs(o: &Map<String, Value>, k: &'static str) -> Result<Vec<String>, ProtoError> {
+    let a = o
+        .get(k)
+        .and_then(Value::as_array)
+        .ok_or(ProtoError::BadField(k))?;
+    a.iter()
+        .map(|v| {
+            v.as_str()
+                .map(str::to_string)
+                .ok_or(ProtoError::BadField(k))
+        })
+        .collect()
+}
+
+fn obj<'a>(v: &'a Value, k: &'static str) -> Result<&'a Map<String, Value>, ProtoError> {
+    v.as_object().ok_or(ProtoError::BadField(k))
+}
+
+/// Parse one client line (without its newline).
+// @spec DASH-PROTO-001
+pub fn parse_client(line: &[u8]) -> Result<ClientMsg, ProtoError> {
+    let (o, t) = object(line)?;
+    match t.as_str() {
+        "hello" => {
+            let version = o
+                .get("version")
+                .and_then(Value::as_str)
+                .and_then(parse_version)
+                .ok_or(ProtoError::BadField("version"))?;
+            let token = o
+                .get("token")
+                .and_then(Value::as_str)
+                .and_then(|t| hex::decode(t).ok())
+                .ok_or(ProtoError::BadField("token"))?;
+            Ok(ClientMsg::Hello { version, token })
+        }
+        "answer" => {
+            let prompt = get_u64(&o, "prompt")?;
+            let choice = o
+                .get("choice")
+                .and_then(Value::as_str)
+                .and_then(choice_from)
+                .ok_or(ProtoError::BadField("choice"))?;
+            Ok(ClientMsg::Answer { prompt, choice })
+        }
+        "rename" => {
+            let field = |k: &'static str| match o.get(k) {
+                None => Ok(None),
+                Some(Value::String(s)) => Ok(Some(s.clone())),
+                Some(_) => Err(ProtoError::BadField(k)),
+            };
+            let name = field("name")?;
+            let desc = field("desc")?;
+            if name.is_none() && desc.is_none() {
+                return Err(ProtoError::BadField("name"));
+            }
+            Ok(ClientMsg::Rename { name, desc })
+        }
+        "ack" => Ok(ClientMsg::Ack {
+            item: get_str(&o, "item")?.to_string(),
+        }),
+        "flood_override" => Ok(ClientMsg::FloodOverride),
+        _ => Err(ProtoError::UnknownType(t)),
+    }
+}
+
+fn line(v: Value) -> Vec<u8> {
+    let mut b = serde_json::to_vec(&v).expect("JSON values serialize");
+    b.push(b'\n');
+    b
+}
+
+/// One client message as a line, newline included.
+pub fn encode_client(m: &ClientMsg) -> Vec<u8> {
+    line(match m {
+        ClientMsg::Hello { version, token } => {
+            json!({"type": "hello", "version": version_str(*version), "token": hex::encode(token)})
+        }
+        ClientMsg::Answer { prompt, choice } => {
+            json!({"type": "answer", "prompt": prompt, "choice": choice_str(*choice)})
+        }
+        ClientMsg::Rename { name, desc } => {
+            let mut o = Map::new();
+            o.insert("type".into(), json!("rename"));
+            if let Some(n) = name {
+                o.insert("name".into(), json!(n));
+            }
+            if let Some(d) = desc {
+                o.insert("desc".into(), json!(d));
+            }
+            Value::Object(o)
+        }
+        ClientMsg::Ack { item } => json!({"type": "ack", "item": item}),
+        ClientMsg::FloodOverride => json!({"type": "flood_override"}),
+    })
+}
+
+pub fn facts_value(f: &Facts) -> Value {
+    json!({
+        "session": f.session, "sigil": f.sigil, "name": f.name, "desc": f.desc,
+        "project": f.project, "agent": f.agent, "argc": f.argc, "pid": f.pid,
+        "start_ns": f.start_ns, "interactive": f.interactive,
+    })
+}
+
+pub fn facts_from(o: &Map<String, Value>) -> Result<Facts, ProtoError> {
+    Ok(Facts {
+        session: get_str(o, "session")?.into(),
+        sigil: get_str(o, "sigil")?.into(),
+        name: get_str(o, "name")?.into(),
+        desc: get_str(o, "desc")?.into(),
+        project: get_str(o, "project")?.into(),
+        agent: get_str(o, "agent")?.into(),
+        argc: get_u64(o, "argc")? as usize,
+        pid: i32::try_from(get_i64(o, "pid")?).map_err(|_| ProtoError::BadField("pid"))?,
+        start_ns: get_u64(o, "start_ns")?,
+        interactive: get_bool(o, "interactive")?,
+    })
+}
+
+fn prompt_fields(p: &PromptInfo, o: &mut Map<String, Value>) {
+    for (k, v) in [
+        ("id", json!(p.id)),
+        ("kind", json!(p.kind)),
+        ("class", json!(p.class)),
+        ("rules", json!(p.rules)),
+        ("host", json!(p.host)),
+        ("port", json!(p.port)),
+        ("method", json!(p.method)),
+        ("path", json!(p.path)),
+        ("reasons", json!(p.reasons)),
+        ("details", json!(p.details)),
+        ("remaining_ms", json!(p.remaining_ms)),
+    ] {
+        o.insert(k.into(), v);
+    }
+}
+
+fn prompt_value(p: &PromptInfo) -> Value {
+    let mut o = Map::new();
+    prompt_fields(p, &mut o);
+    Value::Object(o)
+}
+
+fn prompt_from(o: &Map<String, Value>) -> Result<PromptInfo, ProtoError> {
+    Ok(PromptInfo {
+        id: get_u64(o, "id")?,
+        kind: get_str(o, "kind")?.into(),
+        class: opt_str(o, "class")?,
+        rules: strs(o, "rules")?,
+        host: get_str(o, "host")?.into(),
+        port: u16::try_from(get_u64(o, "port")?).map_err(|_| ProtoError::BadField("port"))?,
+        method: opt_str(o, "method")?,
+        path: opt_str(o, "path")?,
+        reasons: strs(o, "reasons")?,
+        details: strs(o, "details")?,
+        remaining_ms: get_u64(o, "remaining_ms")?,
+    })
+}
+
+fn feed_fields(e: &FeedEntry, o: &mut Map<String, Value>) {
+    o.insert("time_ns".into(), json!(e.time_ns));
+    match &e.kind {
+        FeedKind::Denial {
+            host,
+            rule,
+            reason,
+            plain,
+        } => {
+            o.insert("kind".into(), json!("denial"));
+            o.insert("host".into(), json!(host));
+            o.insert("rule".into(), json!(rule));
+            o.insert("reason".into(), json!(reason));
+            o.insert("plain".into(), json!(plain));
+        }
+        FeedKind::Guard { kind, path, shared } => {
+            o.insert("kind".into(), json!("guard"));
+            o.insert("event".into(), json!(kind));
+            o.insert("path".into(), json!(path));
+            o.insert("shared".into(), json!(shared));
+        }
+    }
+}
+
+fn feed_value(e: &FeedEntry) -> Value {
+    let mut o = Map::new();
+    feed_fields(e, &mut o);
+    Value::Object(o)
+}
+
+fn feed_from(o: &Map<String, Value>) -> Result<FeedEntry, ProtoError> {
+    let time_ns = get_u64(o, "time_ns")?;
+    let kind = match get_str(o, "kind")? {
+        "denial" => FeedKind::Denial {
+            host: get_str(o, "host")?.into(),
+            rule: opt_str(o, "rule")?,
+            reason: get_str(o, "reason")?.into(),
+            plain: get_str(o, "plain")?.into(),
+        },
+        "guard" => FeedKind::Guard {
+            kind: get_str(o, "event")?.into(),
+            path: get_str(o, "path")?.into(),
+            shared: get_bool(o, "shared")?,
+        },
+        _ => return Err(ProtoError::BadField("kind")),
+    };
+    Ok(FeedEntry { time_ns, kind })
+}
+
+fn attention_value(a: &[AttentionItem]) -> Value {
+    Value::Array(
+        a.iter()
+            .map(|i| json!({"id": i.id, "text": i.text}))
+            .collect(),
+    )
+}
+
+fn attention_from(o: &Map<String, Value>) -> Result<Vec<AttentionItem>, ProtoError> {
+    let a = o
+        .get("attention")
+        .and_then(Value::as_array)
+        .ok_or(ProtoError::BadField("attention"))?;
+    a.iter()
+        .map(|v| {
+            let o = obj(v, "attention")?;
+            Ok(AttentionItem {
+                id: get_str(o, "id")?.into(),
+                text: get_str(o, "text")?.into(),
+            })
+        })
+        .collect()
+}
+
+fn section_from(o: &Map<String, Value>) -> Result<Section, ProtoError> {
+    o.get("section")
+        .and_then(Value::as_str)
+        .and_then(Section::from)
+        .ok_or(ProtoError::BadField("section"))
+}
+
+/// One server message as a line, newline included.
+// @spec DASH-PROTO-005
+pub fn encode_server(m: &ServerMsg) -> Vec<u8> {
+    line(match m {
+        ServerMsg::Welcome {
+            version,
+            facts,
+            section,
+            detail,
+            prompts,
+            attention,
+            feed,
+        } => json!({
+            "type": "welcome",
+            "version": version_str(*version),
+            "facts": facts_value(facts),
+            "section": section.as_str(),
+            "detail": detail,
+            "prompts": prompts.iter().map(prompt_value).collect::<Vec<_>>(),
+            "attention": attention_value(attention),
+            "feed": feed.iter().map(feed_value).collect::<Vec<_>>(),
+        }),
+        ServerMsg::PromptOpen(p) => {
+            let mut o = Map::new();
+            o.insert("type".into(), json!("prompt.open"));
+            prompt_fields(p, &mut o);
+            Value::Object(o)
+        }
+        ServerMsg::PromptClose { id, outcome, via } => {
+            json!({"type": "prompt.close", "id": id, "outcome": outcome, "via": via.as_str()})
+        }
+        ServerMsg::Feed(e) => {
+            let mut o = Map::new();
+            o.insert("type".into(), json!("feed"));
+            feed_fields(e, &mut o);
+            Value::Object(o)
+        }
+        ServerMsg::Status {
+            section,
+            detail,
+            attention,
+        } => json!({
+            "type": "status", "section": section.as_str(), "detail": detail,
+            "attention": attention_value(attention),
+        }),
+        ServerMsg::Renamed { name, desc } => json!({"type": "renamed", "name": name, "desc": desc}),
+        ServerMsg::Ended { exit, summary } => json!({
+            "type": "ended", "exit": exit,
+            "summary": {"allowed": summary.allowed, "denied": summary.denied, "prompts": summary.prompts},
+        }),
+        ServerMsg::Error { code, message } => {
+            json!({"type": "error", "code": code, "message": message})
+        }
+    })
+}
+
+/// Parse one server line (without its newline): the dash's side.
+pub fn parse_server(line: &[u8]) -> Result<ServerMsg, ProtoError> {
+    let (o, t) = object(line)?;
+    let list = |k: &'static str| {
+        o.get(k)
+            .and_then(Value::as_array)
+            .ok_or(ProtoError::BadField(k))
+    };
+    Ok(match t.as_str() {
+        "welcome" => ServerMsg::Welcome {
+            version: o
+                .get("version")
+                .and_then(Value::as_str)
+                .and_then(parse_version)
+                .ok_or(ProtoError::BadField("version"))?,
+            facts: facts_from(obj(o.get("facts").unwrap_or(&Value::Null), "facts")?)?,
+            section: section_from(&o)?,
+            detail: get_str(&o, "detail")?.into(),
+            prompts: list("prompts")?
+                .iter()
+                .map(|v| prompt_from(obj(v, "prompts")?))
+                .collect::<Result<_, _>>()?,
+            attention: attention_from(&o)?,
+            feed: list("feed")?
+                .iter()
+                .map(|v| feed_from(obj(v, "feed")?))
+                .collect::<Result<_, _>>()?,
+        },
+        "prompt.open" => ServerMsg::PromptOpen(prompt_from(&o)?),
+        "prompt.close" => ServerMsg::PromptClose {
+            id: get_u64(&o, "id")?,
+            outcome: get_str(&o, "outcome")?.into(),
+            via: o
+                .get("via")
+                .and_then(Value::as_str)
+                .and_then(Via::from)
+                .ok_or(ProtoError::BadField("via"))?,
+        },
+        "feed" => ServerMsg::Feed(feed_from(&o)?),
+        "status" => ServerMsg::Status {
+            section: section_from(&o)?,
+            detail: get_str(&o, "detail")?.into(),
+            attention: attention_from(&o)?,
+        },
+        "renamed" => ServerMsg::Renamed {
+            name: get_str(&o, "name")?.into(),
+            desc: get_str(&o, "desc")?.into(),
+        },
+        "ended" => {
+            let s = obj(o.get("summary").unwrap_or(&Value::Null), "summary")?;
+            ServerMsg::Ended {
+                exit: i32::try_from(get_i64(&o, "exit")?)
+                    .map_err(|_| ProtoError::BadField("exit"))?,
+                summary: Summary {
+                    allowed: get_u64(s, "allowed")?,
+                    denied: get_u64(s, "denied")?,
+                    prompts: get_u64(s, "prompts")?,
+                },
+            }
+        }
+        "error" => ServerMsg::Error {
+            code: get_str(&o, "code")?.into(),
+            message: get_str(&o, "message")?.into(),
+        },
+        _ => return Err(ProtoError::UnknownType(t)),
+    })
+}

@@ -66,6 +66,8 @@ pub struct ResolvedPolicy {
     pub credentials: Vec<Rule<CredentialEntry>>,
     pub gates: Vec<Rule<GateEntry>>,
     pub prompt_timeout: Option<u32>,
+    /// `[dash] prompt_timeout` (DASH-PR-006).
+    pub dash_prompt_timeout: Option<u32>,
     pub git_hosts: Vec<Rule<DomainPattern>>,
     pub protected_refs: Vec<Rule<String>>,
     pub push_repos: Vec<Rule<String>>,
@@ -300,6 +302,7 @@ pub fn merge_layers(
     let mut audit = AuditSection::default();
     let mut posix_shm = false;
     let mut new_ptys = false;
+    let mut dash_prompt_timeout = None;
     let mut provider_ids: Vec<String> = vec![];
 
     fn union<T: Clone, K: PartialEq>(
@@ -388,6 +391,9 @@ pub fn merge_layers(
         posix_shm |= l.ipc_posix_shm == Some(true);
         if k == LayerKind::User {
             new_ptys |= l.terminal_new_ptys == Some(true);
+            if let Some(t) = &l.dash_prompt_timeout {
+                dash_prompt_timeout = Some(t.value);
+            }
         }
     }
 
@@ -532,6 +538,7 @@ pub fn merge_layers(
         credentials: creds.into_iter().map(|(_, r)| r).collect(),
         gates: gates.into_iter().map(|(_, r)| r).collect(),
         prompt_timeout,
+        dash_prompt_timeout,
         git_hosts,
         protected_refs,
         push_repos,
@@ -644,6 +651,11 @@ fn policy_hash(r: &ResolvedPolicy) -> [u8; 32] {
     }
     h.tag("prompt_timeout");
     h.opt(r.prompt_timeout.map(u64::from));
+    // Only when set, so every policy hash without it is unchanged.
+    if let Some(t) = r.dash_prompt_timeout {
+        h.tag("dash_prompt_timeout");
+        h.n(u64::from(t));
+    }
     h.doms("git_hosts", r.git_hosts.iter().map(|x| &x.value));
     h.strs(
         "protected_refs",

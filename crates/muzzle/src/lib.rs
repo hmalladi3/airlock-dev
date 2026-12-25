@@ -7,6 +7,9 @@
 pub mod advertobs;
 pub mod args;
 pub mod cmds;
+pub mod control;
+pub mod dash;
+pub mod dashlink;
 mod dispatch;
 pub mod exit;
 mod ghnodes;
@@ -16,6 +19,7 @@ pub mod interactive;
 pub mod nest;
 pub mod ostore;
 pub mod output;
+pub mod proctree;
 pub mod pushobs;
 pub mod random;
 pub mod run;

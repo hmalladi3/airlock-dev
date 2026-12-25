@@ -99,9 +99,10 @@ fn cmd_001_commands() {
     assert_eq!(ok(&["doctor"]), Cmd::Doctor);
     assert_eq!(ok(&["completions", "zsh"]), Cmd::Completions(Shell::Zsh));
     assert_eq!(ok(&["version"]), Cmd::Version);
+    assert_eq!(ok(&["dash"]), Cmd::Dash);
     assert!(matches!(ok(&["run", "--help"]), Cmd::Help(_)));
     assert!(matches!(ok(&["-h"]), Cmd::Help(_)));
-    assert_eq!(args::COMMANDS.len(), 14);
+    assert_eq!(args::COMMANDS.len(), 15);
 }
 
 // @spec CLI-CMD-002
@@ -233,8 +234,20 @@ fn cmd_007_build_commit_override() {
 #[test]
 fn cmd_006_no_env_configuration() {
     let src = Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
-    for e in std::fs::read_dir(&src).unwrap() {
-        let p = e.unwrap().path();
+    // Every source file, in subdirectories too (src/dash/).
+    let mut files = vec![];
+    let mut dirs = vec![src.clone()];
+    while let Some(d) = dirs.pop() {
+        for e in std::fs::read_dir(&d).unwrap() {
+            let p = e.unwrap().path();
+            if p.is_dir() {
+                dirs.push(p);
+            } else if p.extension().is_some_and(|x| x == "rs") {
+                files.push(p);
+            }
+        }
+    }
+    for p in files {
         let text = std::fs::read_to_string(&p).unwrap();
         for (i, line) in text.lines().enumerate() {
             let l = line.trim();

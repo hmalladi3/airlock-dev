@@ -256,7 +256,7 @@ impl P<'_> {
             ))
         };
         match name {
-            "warnings" | "session" | "audit" | "gating.prompt_timeout" | "terminal"
+            "warnings" | "session" | "audit" | "gating.prompt_timeout" | "terminal" | "dash"
                 if !matches!(k, User | Builtin) =>
             {
                 deny(if k == Project {
@@ -353,6 +353,7 @@ pub fn parse_layer(
         "audit",
         "ipc",
         "terminal",
+        "dash",
         "managed",
         "bundle_version",
     ];
@@ -623,6 +624,16 @@ pub fn parse_layer(
                 p.keys(t, &["new_ptys"], "[terminal]")?;
                 if let Some((_, tv)) = t.iter().next() {
                     layer.terminal_new_ptys = Some(p.boolean(tv, "`new_ptys`")?);
+                }
+            }
+            // @spec DASH-PR-006, POL-FILE-008, POL-FILE-009
+            "dash" => {
+                p.allowed_in_layer("dash", k.span())?;
+                let t = p.table(v, "`[dash]`")?;
+                p.keys(t, &["prompt_timeout"], "[dash]")?;
+                if let Some((_, dv)) = t.iter().next() {
+                    let n = p.ranged(dv, "`prompt_timeout`", 10, 3600)?;
+                    layer.dash_prompt_timeout = Some(p.rule(n as u32, dv.span()));
                 }
             }
             "managed" => {

@@ -1,0 +1,651 @@
+//! The dash's state and key handling, independent of the terminal (DASH-UI-004..007).
+
+use std::collections::{HashSet, VecDeque};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+
+use sandbox_core::dash::proto::{
+    AttentionItem, Choice, ClientMsg, Facts, FeedEntry, PromptInfo, Section, ServerMsg, Summary,
+};
+
+/// The input guard before a prompt can be answered (DASH-UI-006).
+pub const PROMPT_GUARD: Duration = Duration::from_millis(400);
+/// Feed entries kept per session (DASH-UI-005).
+const FEED_KEEP: usize = 50;
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Input {
+    Char(char),
+    Up,
+    Down,
+    Tab,
+    Enter,
+    Esc,
+    Backspace,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Out {
+    Send { session: String, msg: ClientMsg },
+    Quit,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum RowSection {
+    Attention,
+    Working,
+    Idle,
+    Ended,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Row {
+    pub section: RowSection,
+    pub id: String,
+    pub name: String,
+    pub agent: String,
+    pub detail: String,
+    pub sigil: String,
+    /// Since the session started.
+    pub age: Duration,
+    /// Ended sessions: exit status and summary.
+    pub ended: Option<(i32, String)>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Mode {
+    Normal,
+    Rename(String),
+    Describe(String),
+    /// `a` pressed on a network prompt: `Enter` confirms (DASH-UI-006).
+    ConfirmAllow,
+    /// `q` with prompts open (DASH-UI-007).
+    ConfirmQuit,
+    Help,
+}
+
+/// A prompt as the dash holds it: its facts and when they were received.
+#[derive(Debug, Clone)]
+pub struct Held {
+    pub info: PromptInfo,
+    pub received: Instant,
+}
+
+impl Held {
+    /// What is left of its deadline at `now`, counted on this side's clock (DASH-PROTO-006).
+    pub fn remaining(&self, now: Instant) -> Duration {
+        Duration::from_millis(self.info.remaining_ms)
+            .saturating_sub(now.saturating_duration_since(self.received))
+    }
+}
+
+/// One session as the dash knows it.
+pub struct Session {
+    pub id: String,
+    pub facts: Facts,
+    pub section: RowSection,
+    /// When it entered its section (DASH-UI-004).
+    pub entered: Instant,
+    /// First seen, to break ties.
+    seq: u64,
+    pub detail: String,
+    pub prompts: Vec<Held>,
+    pub attention: Vec<AttentionItem>,
+    /// Guard items hidden in this dash (DASH-UI-007).
+    hidden: HashSet<String>,
+    pub feed: VecDeque<FeedEntry>,
+    pub ended: Option<(i32, Summary)>,
+    /// Wall-clock ns when it ended: its age stops there.
+    ended_ns: u64,
+    /// The selected prompt in this session.
+    sel_prompt: Option<u64>,
+    /// When the flood item appeared (the guard for `F`).
+    flood_since: Option<Instant>,
+    /// Connected now.
+    pub connected: bool,
+}
+
+impl Session {
+    pub fn visible_attention(&self) -> Vec<&AttentionItem> {
+        self.attention
+            .iter()
+            .filter(|a| !self.hidden.contains(&a.id))
+            .collect()
+    }
+}
+
+fn section_of(s: Section) -> RowSection {
+    match s {
+        Section::Attention => RowSection::Attention,
+        Section::Working => RowSection::Working,
+        Section::Idle => RowSection::Idle,
+    }
+}
+
+fn now_ns() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map(|d| d.as_nanos() as u64)
+        .unwrap_or(0)
+}
+
+pub fn summary_text(exit: i32, s: &Summary) -> String {
+    format!(
+        "exit {exit} · {} allowed, {} denied, {} prompts",
+        s.allowed, s.denied, s.prompts
+    )
+}
+
+#[derive(Default)]
+pub struct Model {
+    sessions: Vec<Session>,
+    next_seq: u64,
+    selected: Option<String>,
+    mode: Option<Mode>,
+    /// When the selected prompt (or the flood item) became visible and selected.
+    visible_since: Option<Instant>,
+    /// A line for the whole dash, e.g. why every session refuses it (DASH-SEC-003).
+    pub notice: Option<String>,
+}
+
+impl Model {
+    pub fn new() -> Self {
+        Model::default()
+    }
+
+    fn find(&mut self, id: &str) -> Option<&mut Session> {
+        self.sessions.iter_mut().find(|s| s.id == id)
+    }
+
+    pub fn session(&self, id: &str) -> Option<&Session> {
+        self.sessions.iter().find(|s| s.id == id)
+    }
+
+    fn set_section(s: &mut Session, sec: RowSection, now: Instant) {
+        if s.section != sec {
+            s.section = sec;
+            s.entered = now;
+        }
+    }
+
+    fn set_attention(s: &mut Session, items: Vec<AttentionItem>, now: Instant) {
+        let had = s.attention.iter().any(|a| a.id == "flood");
+        let has = items.iter().any(|a| a.id == "flood");
+        if has && !had {
+            s.flood_since = Some(now);
+        } else if !has {
+            s.flood_since = None;
+        }
+        s.attention = items;
+    }
+
+    /// Keep the selected prompt valid; a prompt newly in the selected slot gets its own guard.
+    fn fix_prompt(&mut self, id: &str, now: Instant) {
+        let selected = self.selected.as_deref() == Some(id);
+        let Some(s) = self.find(id) else { return };
+        let keep = s
+            .sel_prompt
+            .is_some_and(|p| s.prompts.iter().any(|h| h.info.id == p));
+        if keep {
+            return;
+        }
+        let next = s.prompts.first().map(|h| h.info.id);
+        let changed = next != s.sel_prompt;
+        s.sel_prompt = next;
+        if selected && changed && next.is_some() {
+            self.visible_since = Some(now);
+        }
+    }
+
+    /// A message from session `id`.
+    pub fn message(&mut self, id: &str, m: ServerMsg, now: Instant) {
+        match m {
+            ServerMsg::Welcome {
+                facts,
+                section,
+                detail,
+                prompts,
+                attention,
+                feed,
+                ..
+            } => {
+                let held: Vec<Held> = prompts
+                    .into_iter()
+                    .map(|info| Held {
+                        info,
+                        received: now,
+                    })
+                    .collect();
+                if let Some(s) = self.find(id) {
+                    // A reconnect: keep its place when its section is unchanged.
+                    s.facts = facts;
+                    Self::set_section(s, section_of(section), now);
+                    s.detail = detail;
+                    s.prompts = held;
+                    Self::set_attention(s, attention, now);
+                    s.feed = feed.into_iter().collect();
+                    s.ended = None;
+                    s.connected = true;
+                } else {
+                    let seq = self.next_seq;
+                    self.next_seq += 1;
+                    let mut s = Session {
+                        id: id.to_string(),
+                        facts,
+                        section: section_of(section),
+                        entered: now,
+                        seq,
+                        detail,
+                        prompts: held,
+                        attention: vec![],
+                        hidden: HashSet::new(),
+                        feed: feed.into_iter().collect(),
+                        ended: None,
+                        ended_ns: 0,
+                        sel_prompt: None,
+                        flood_since: None,
+                        connected: true,
+                    };
+                    Self::set_attention(&mut s, attention, now);
+                    self.sessions.push(s);
+                    if self.selected.is_none() {
+                        self.selected = Some(id.to_string());
+                        self.visible_since = Some(now);
+                    }
+                }
+                if let Some(s) = self.find(id) {
+                    while s.feed.len() > FEED_KEEP {
+                        s.feed.pop_front();
+                    }
+                }
+                self.fix_prompt(id, now);
+            }
+            ServerMsg::PromptOpen(p) => {
+                if let Some(s) = self.find(id) {
+                    s.prompts.retain(|h| h.info.id != p.id);
+                    s.prompts.push(Held {
+                        info: p,
+                        received: now,
+                    });
+                }
+                self.fix_prompt(id, now);
+            }
+            ServerMsg::PromptClose { id: pid, .. } => {
+                if let Some(s) = self.find(id) {
+                    s.prompts.retain(|h| h.info.id != pid);
+                }
+                if self.mode == Some(Mode::ConfirmAllow) && self.selected_prompt().is_none() {
+                    self.mode = None;
+                }
+                self.fix_prompt(id, now);
+            }
+            ServerMsg::Feed(e) => {
+                if let Some(s) = self.find(id) {
+                    s.feed.push_back(e);
+                    while s.feed.len() > FEED_KEEP {
+                        s.feed.pop_front();
+                    }
+                }
+            }
+            ServerMsg::Status {
+                section,
+                detail,
+                attention,
+            } => {
+                if let Some(s) = self.find(id)
+                    && s.ended.is_none()
+                {
+                    Self::set_section(s, section_of(section), now);
+                    s.detail = detail;
+                    Self::set_attention(s, attention, now);
+                }
+            }
+            ServerMsg::Renamed { name, desc } => {
+                if let Some(s) = self.find(id) {
+                    s.facts.name = name;
+                    s.facts.desc = desc;
+                }
+            }
+            ServerMsg::Ended { exit, summary } => {
+                if let Some(s) = self.find(id) {
+                    s.ended = Some((exit, summary));
+                    s.ended_ns = now_ns();
+                    Self::set_section(s, RowSection::Ended, now);
+                    s.prompts.clear();
+                    s.attention.clear();
+                    s.detail.clear();
+                }
+                self.fix_prompt(id, now);
+            }
+            // @spec DASH-SEC-003
+            ServerMsg::Error { code, .. } => {
+                if code == "sandboxed" {
+                    self.notice = Some(format!(
+                        "sessions refuse this dash: run it from an ordinary terminal; it is running inside a sandbox ({})",
+                        if cfg!(target_os = "linux") {
+                            "seccomp or no-new-privileges"
+                        } else {
+                            "a Seatbelt profile"
+                        }
+                    ));
+                }
+            }
+        }
+    }
+
+    /// The connection to session `id` closed; `live` says whether the session still runs.
+    pub fn disconnected(&mut self, id: &str, live: bool, now: Instant) {
+        let _ = now;
+        let Some(s) = self.find(id) else { return };
+        s.connected = false;
+        if live || s.ended.is_some() {
+            return;
+        }
+        // Gone without `ended`: drop it.
+        self.sessions.retain(|s| s.id != id);
+        if self.selected.as_deref() == Some(id) {
+            self.select_first(now);
+        }
+    }
+
+    fn select_first(&mut self, now: Instant) {
+        self.selected = self.order().first().map(|s| s.id.clone());
+        self.visible_since = Some(now);
+    }
+
+    fn order(&self) -> Vec<&Session> {
+        let mut v: Vec<&Session> = self.sessions.iter().collect();
+        v.sort_by_key(|s| (s.section, s.entered, s.seq));
+        v
+    }
+
+    fn guard_ok(&self, since: Option<Instant>, now: Instant) -> bool {
+        let base = match (self.visible_since, since) {
+            (Some(a), Some(b)) => a.max(b),
+            (a, b) => a.or(b).unwrap_or(now),
+        };
+        now.saturating_duration_since(base) >= PROMPT_GUARD
+    }
+
+    fn move_sel(&mut self, delta: isize, now: Instant) {
+        let ids: Vec<String> = self.order().iter().map(|s| s.id.clone()).collect();
+        if ids.is_empty() {
+            return;
+        }
+        let cur = self
+            .selected
+            .as_ref()
+            .and_then(|s| ids.iter().position(|i| i == s))
+            .unwrap_or(0) as isize;
+        let next = (cur + delta).clamp(0, ids.len() as isize - 1) as usize;
+        if ids.get(next) != self.selected.as_ref() {
+            self.selected = Some(ids[next].clone());
+            self.visible_since = Some(now);
+            let id = ids[next].clone();
+            self.fix_prompt(&id, now);
+        }
+    }
+
+    fn any_prompts(&self) -> bool {
+        self.sessions.iter().any(|s| !s.prompts.is_empty())
+    }
+
+    /// A key; what to send or do.
+    // @spec DASH-UI-006, DASH-UI-007
+    pub fn input(&mut self, i: Input, now: Instant) -> Vec<Out> {
+        let mode = self.mode.clone().unwrap_or(Mode::Normal);
+        match mode {
+            Mode::Help => {
+                if matches!(
+                    i,
+                    Input::Esc | Input::Char('?') | Input::Char('q') | Input::Enter
+                ) {
+                    self.mode = None;
+                    // The prompt is visible again from now: a fresh guard.
+                    self.visible_since = Some(now);
+                }
+                return vec![];
+            }
+            Mode::Rename(mut t) | Mode::Describe(mut t) => {
+                let rename = matches!(self.mode, Some(Mode::Rename(_)));
+                match i {
+                    Input::Char(c) => t.push(c),
+                    Input::Backspace => {
+                        t.pop();
+                    }
+                    Input::Esc => {
+                        self.mode = None;
+                        self.visible_since = Some(now);
+                        return vec![];
+                    }
+                    Input::Enter => {
+                        self.mode = None;
+                        self.visible_since = Some(now);
+                        let Some(session) = self.selected.clone() else {
+                            return vec![];
+                        };
+                        let msg = if rename {
+                            ClientMsg::Rename {
+                                name: Some(t),
+                                desc: None,
+                            }
+                        } else {
+                            ClientMsg::Rename {
+                                name: None,
+                                desc: Some(t),
+                            }
+                        };
+                        return vec![Out::Send { session, msg }];
+                    }
+                    _ => {}
+                }
+                self.mode = Some(if rename {
+                    Mode::Rename(t)
+                } else {
+                    Mode::Describe(t)
+                });
+                return vec![];
+            }
+            Mode::ConfirmAllow => {
+                self.mode = None;
+                if i == Input::Enter
+                    && let (Some(session), Some(prompt)) =
+                        (self.selected.clone(), self.selected_prompt())
+                {
+                    return vec![Out::Send {
+                        session,
+                        msg: ClientMsg::Answer {
+                            prompt,
+                            choice: Choice::Allowlist,
+                        },
+                    }];
+                }
+                return vec![];
+            }
+            Mode::ConfirmQuit => {
+                self.mode = None;
+                if i == Input::Char('y') {
+                    return vec![Out::Quit];
+                }
+                return vec![];
+            }
+            Mode::Normal => {}
+        }
+        match i {
+            Input::Up | Input::Char('k') => self.move_sel(-1, now),
+            Input::Down | Input::Char('j') => self.move_sel(1, now),
+            Input::Tab => {
+                let Some(id) = self.selected.clone() else {
+                    return vec![];
+                };
+                let mut moved = false;
+                if let Some(s) = self.find(&id)
+                    && !s.prompts.is_empty()
+                {
+                    let pos = s
+                        .sel_prompt
+                        .and_then(|p| s.prompts.iter().position(|h| h.info.id == p))
+                        .unwrap_or(0);
+                    let next = s.prompts[(pos + 1) % s.prompts.len()].info.id;
+                    moved = Some(next) != s.sel_prompt;
+                    s.sel_prompt = Some(next);
+                }
+                if moved {
+                    self.visible_since = Some(now);
+                }
+            }
+            Input::Char(c @ ('o' | 's' | 'd')) => {
+                if !self.guard_ok(None, now) {
+                    return vec![];
+                }
+                if let (Some(session), Some(prompt)) =
+                    (self.selected.clone(), self.selected_prompt())
+                {
+                    let choice = match c {
+                        'o' => Choice::ApproveOnce,
+                        's' => Choice::AllowSession,
+                        _ => Choice::Deny,
+                    };
+                    return vec![Out::Send {
+                        session,
+                        msg: ClientMsg::Answer { prompt, choice },
+                    }];
+                }
+            }
+            Input::Char('a') => {
+                if !self.guard_ok(None, now) {
+                    return vec![];
+                }
+                if let Some(p) = self.selected_held()
+                    && p.info.kind == "network"
+                {
+                    self.mode = Some(Mode::ConfirmAllow);
+                }
+            }
+            Input::Char('r') => {
+                if let Some(s) = self.selected_session() {
+                    self.mode = Some(Mode::Rename(s.facts.name.clone()));
+                }
+            }
+            Input::Char('e') => {
+                if let Some(s) = self.selected_session() {
+                    self.mode = Some(Mode::Describe(s.facts.desc.clone()));
+                }
+            }
+            Input::Char('x') => return self.dismiss(now),
+            Input::Char('F') => {
+                let Some(id) = self.selected.clone() else {
+                    return vec![];
+                };
+                let flood = self.session(&id).and_then(|s| {
+                    s.attention
+                        .iter()
+                        .any(|a| a.id == "flood")
+                        .then_some(s.flood_since)
+                });
+                if let Some(since) = flood
+                    && self.guard_ok(since, now)
+                {
+                    return vec![Out::Send {
+                        session: id,
+                        msg: ClientMsg::FloodOverride,
+                    }];
+                }
+            }
+            Input::Char('?') => self.mode = Some(Mode::Help),
+            Input::Char('q') => {
+                if self.any_prompts() {
+                    self.mode = Some(Mode::ConfirmQuit);
+                } else {
+                    return vec![Out::Quit];
+                }
+            }
+            _ => {}
+        }
+        vec![]
+    }
+
+    /// `x`: dismiss an ended session, acknowledge a burst, or hide a guard item (DASH-UI-007).
+    fn dismiss(&mut self, now: Instant) -> Vec<Out> {
+        let Some(id) = self.selected.clone() else {
+            return vec![];
+        };
+        let Some(s) = self.find(&id) else {
+            return vec![];
+        };
+        if s.ended.is_some() {
+            self.sessions.retain(|s| s.id != id);
+            self.select_first(now);
+            return vec![];
+        }
+        let item = s
+            .attention
+            .iter()
+            .find(|a| {
+                !s.hidden.contains(&a.id)
+                    && (a.id.starts_with("burst:") || a.id.starts_with("guard:"))
+            })
+            .map(|a| a.id.clone());
+        match item {
+            Some(i) if i.starts_with("burst:") => vec![Out::Send {
+                session: id,
+                msg: ClientMsg::Ack { item: i },
+            }],
+            Some(i) => {
+                s.hidden.insert(i);
+                vec![]
+            }
+            None => vec![],
+        }
+    }
+
+    /// The session list, in display order (DASH-UI-004).
+    // @spec DASH-UI-004
+    pub fn rows(&self, now: Instant) -> Vec<Row> {
+        let _ = now;
+        let wall = now_ns();
+        self.order()
+            .into_iter()
+            .map(|s| Row {
+                section: s.section,
+                id: s.id.clone(),
+                name: s.facts.name.clone(),
+                agent: s.facts.agent.clone(),
+                detail: s.detail.clone(),
+                sigil: s.facts.sigil.clone(),
+                age: Duration::from_nanos(
+                    if s.ended.is_some() { s.ended_ns } else { wall }
+                        .saturating_sub(s.facts.start_ns),
+                ),
+                ended: s.ended.as_ref().map(|(e, sum)| (*e, summary_text(*e, sum))),
+            })
+            .collect()
+    }
+    pub fn selected(&self) -> Option<String> {
+        self.selected.clone()
+    }
+    pub fn selected_session(&self) -> Option<&Session> {
+        self.selected.as_deref().and_then(|id| self.session(id))
+    }
+    fn selected_held(&self) -> Option<&Held> {
+        let s = self.selected_session()?;
+        let p = s.sel_prompt?;
+        s.prompts.iter().find(|h| h.info.id == p)
+    }
+    /// The selected session's selected prompt ID.
+    pub fn selected_prompt(&self) -> Option<u64> {
+        self.selected_held().map(|h| h.info.id)
+    }
+    pub fn mode(&self) -> Mode {
+        self.mode.clone().unwrap_or(Mode::Normal)
+    }
+    /// How many prompts are open across every session.
+    pub fn open_prompts(&self) -> usize {
+        self.sessions.iter().map(|s| s.prompts.len()).sum()
+    }
+    pub fn len(&self) -> usize {
+        self.sessions.len()
+    }
+    pub fn is_empty(&self) -> bool {
+        self.sessions.is_empty()
+    }
+}

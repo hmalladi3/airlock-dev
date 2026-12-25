@@ -1146,6 +1146,14 @@ fn run_009_idle_sleep_assertion() -> Result<(), Failed> {
     c.args(["--", "--non-interactive", "--"])
         .arg(self_exe())
         .args(["--probe", "sleep", "3000"]);
+    // Sessions already running on this machine hold their own assertions: only a new one counts.
+    let named = |t: &str| -> Vec<String> {
+        t.lines()
+            .filter_map(|l| l.split("\"muzzle session ").nth(1))
+            .map(|r| r.trim_end_matches('"').to_string())
+            .collect()
+    };
+    let before = named(&assertions());
     let mut child = c.spawn().unwrap();
     // Poll for as long as the session runs: under a loaded test run, start-up alone can take
     // seconds.
@@ -1154,7 +1162,7 @@ fn run_009_idle_sleep_assertion() -> Result<(), Failed> {
     while child.try_wait().unwrap().is_none() && t0.elapsed() < std::time::Duration::from_secs(30) {
         std::thread::sleep(std::time::Duration::from_millis(100));
         during = assertions();
-        if during.contains("muzzle session ") {
+        if named(&during).iter().any(|i| !before.contains(i)) {
             break;
         }
     }

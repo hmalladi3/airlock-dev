@@ -16,6 +16,7 @@ pub fn plain_reason(code: &str) -> String {
         "auto_denied_flood" => "too many approval requests, so muzzle refuses them for 5 minutes",
         "prompt_queue_full" => "too many approval requests are waiting",
         "shutdown" | "cancelled" => "the session is ending",
+        "dash_disconnected" => "the dashboard closed before anyone answered",
         "audit_degraded" => "muzzle can't write its audit log",
         "not_allowlisted" => "the host isn't allowed in this session",
         "credential_unavailable" => "muzzle can't read the credential it needs",

@@ -405,6 +405,10 @@ fn schema_defines_all_record_types() {
             "audit.degraded",
             "session.end",
             "session.abort",
+            "dash.connected",
+            "dash.disconnected",
+            "dash.refused",
+            "session.renamed",
         ]
     );
 }

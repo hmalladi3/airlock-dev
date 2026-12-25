@@ -142,7 +142,7 @@ Terms used throughout:
 - [x] **GATE-CH-005**: When the developer allows for the session, the system shall add the prompt's session key to the session overlay.
 - [x] **GATE-CH-008**: When a prompt is shown for `git-push-ci`, the system shall show, after the rules and for each command with a `ci_change`, a line naming the ref and its base, then each changed CI path (at most 10, then `and N more`) with `added`, `modified` or `removed` and its line count (`1 line`, `N lines`) before and after, or its size in bytes for a blob over 1 MiB or containing a NUL byte, `symlink to <target>` for a symlink, `submodule <id>` for a submodule, and a mode change in parentheses, followed by `see: git diff <base>..<new> -- <paths>` with full object ids (the empty tree for an empty base), shell-quoted paths, and, when that line would exceed 160 characters, the CI paths that matched in place of the paths; for a command that could not be inspected (GATE-PUSH-029), it shall show that and the cause in place of the list.
 - [x] **GATE-CH-009**: The system shall key a `git-push-ci` session approval on the reduced repository and the set of changed CI paths, each with its new mode and object id or its removal, and not on the refs pushed when the only rules prompting are `git-push-ci` and `git-push-foreign-repo`; when another rule prompts as well, the key shall also carry the refs pushed.
-- [x] **GATE-CH-006**: If the developer has not decided within the prompt timeout (default 60 s; `[gating] prompt_timeout`), then the system shall deny with reason `timeout`.
+- [x] **GATE-CH-006**: If the developer has not decided within the prompt timeout (default 60 s; `[gating] prompt_timeout`; while a dash is connected, DASH-PR-006), then the system shall deny with reason `timeout`.
 - [x] **GATE-CH-007**: While a prompt for a request is pending, the system shall hold that request without responding.
 
 ## Prompt Lifecycle and Limits
@@ -152,12 +152,12 @@ Terms used throughout:
 - [x] **GATE-Q-003**: When a queued request's client connection closes, the system shall drop that waiter, and remove the queued prompt with outcome `cancelled` if no waiters remain. A shown prompt shall stay until decided.
 - [x] **GATE-Q-004**: When the session becomes degraded, the system shall resolve every queued and shown prompt as deny with reason `audit_degraded` and close the overlay (AUD-FAIL-003).
 - [x] **GATE-Q-005**: When shutdown begins or the agent exits, the system shall resolve every queued and shown prompt as deny with reason `shutdown` and close the overlay before PROC restores the terminal.
-- [x] **GATE-Q-006**: When muzzle receives `SIGTSTP` while a prompt is shown, the system shall close the overlay and return the prompt to the head of the queue. On `SIGCONT`, it shall redraw it with a fresh timeout and a fresh input guard (GATE-UI-006).
+- [x] **GATE-Q-006**: When muzzle receives `SIGTSTP` while a prompt is shown, the system shall close the overlay and return the prompt to the head of the queue. On `SIGCONT`, it shall redraw it with a fresh input guard (GATE-UI-006) and, while no dash is connected, a fresh timeout (DASH-PR-008).
 - [x] **GATE-Q-007**: When the developer has denied the same session key twice in a session, the system shall deny later requests with that key without prompting, with reason `auto_denied_repeat`.
-- [x] **GATE-Q-008**: When more than 10 prompts have been shown within 60 s, the system shall deny everything that would prompt for the next 5 minutes with reason `auto_denied_flood`, and show one notice offering `k` to keep prompting. Deduplicated and auto-denied requests shall not count as shown prompts.
+- [x] **GATE-Q-008**: When more than 10 prompts have been shown (counting those of DASH-PR-012) within 60 s, the system shall deny everything that would prompt for the next 5 minutes with reason `auto_denied_flood`, and show one notice offering `k` to keep prompting. Deduplicated and auto-denied requests shall not count as shown prompts.
 - [x] **GATE-Q-009**: When the developer presses `k` on the flood notice after the input guard, the system shall end the auto-deny period and record `gate.decision` with outcome `flood_override`.
 - [x] **GATE-Q-010**: If 32 prompt keys are already queued, then the system shall deny a new prompt-requiring request with reason `prompt_queue_full`.
-- [x] **GATE-Q-011**: While the session is non-interactive, the system shall deny every request that would prompt with reason `denied_noninteractive`, with a `403` body naming the host or rule and the policy setting that would allow it.
+- [x] **GATE-Q-011**: While the session is non-interactive and no dash is connected (DASH-PR-005), the system shall deny every request that would prompt with reason `denied_noninteractive`, with a `403` body naming the host or rule and the policy setting that would allow it.
 
 ## Project Guard
 

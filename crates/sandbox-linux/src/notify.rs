@@ -73,6 +73,8 @@ pub struct NotifyConfig {
     pub proxy_port: u16,
     pub loopback_ports: Vec<u16>,
     pub unix_sockets: Vec<PathBuf>,
+    /// Never connectable (DASH-SEC-001).
+    pub deny_connect: Vec<PathBuf>,
     pub write_grants: Vec<PathBuf>,
     /// Rule provenance (see `SandboxSpec::provenance`).
     pub provenance: std::collections::BTreeMap<String, String>,
@@ -867,7 +869,18 @@ fn on_connect(lfd: RawFd, sh: &Shared, n: &Notif) {
                 }
             };
             let cdest = canon.display().to_string();
-            let rule = if sh.cfg.unix_sockets.contains(&canon) {
+            // @spec DASH-SEC-001
+            let rule = if sh.cfg.deny_connect.iter().any(|d| canon.starts_with(d)) {
+                reply(lfd, n.id, libc::EACCES, 0);
+                sh.audit(
+                    call.tgid,
+                    cdest,
+                    "deny: unix_socket_not_granted",
+                    None,
+                    Some("unix_socket_not_granted"),
+                );
+                return;
+            } else if sh.cfg.unix_sockets.contains(&canon) {
                 sh.rule(
                     format!("unix_sockets:{}", canon.display()),
                     format!("network.unix_sockets {}", canon.display()),

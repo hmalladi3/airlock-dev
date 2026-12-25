@@ -44,3 +44,7 @@ libc = "0.2"
 [[test]]
 name = "cli_session"
 harness = false
+
+[[test]]
+name = "cli_dash_session"
+harness = false

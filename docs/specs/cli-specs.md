@@ -10,7 +10,7 @@ Terms used throughout:
 
 ## Command Surface
 
-- [x] **CLI-CMD-001**: The system shall provide the commands `run`, `init`, `sessions`, `replay`, `verify`, `export`, `trust` (`install`, `uninstall`, `refresh`, `rotate`), `secret` (`set`, `rm`, `list`, `reset-placeholders`), `guard review`, `policy` (`explain`, `trust`, `check`), `setup`, `doctor`, `completions` and `version`.
+- [x] **CLI-CMD-001**: The system shall provide the commands `run`, `init`, `sessions`, `replay`, `verify`, `export`, `trust` (`install`, `uninstall`, `refresh`, `rotate`), `secret` (`set`, `rm`, `list`, `reset-placeholders`), `guard review`, `policy` (`explain`, `trust`, `check`), `setup`, `doctor`, `dash`, `completions` and `version`.
 - [x] **CLI-CMD-002**: For `run`, the system shall treat every argument after `--`, or after the first non-option argument, as the command and its arguments, and pass them to the agent unchanged.
 - [x] **CLI-CMD-003**: If a command line contains an unknown command or option, then the system shall print usage and exit 2. It shall not accept abbreviated option or command names.
 - [x] **CLI-CMD-004**: The system shall accept as a session `<id>` any unique prefix of a session ULID, or `last`.

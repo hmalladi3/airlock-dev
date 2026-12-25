@@ -206,6 +206,8 @@ pub struct PolicyLayer {
     pub ipc_posix_shm: Option<bool>,
     /// `[terminal] new_ptys` (user layer only).
     pub terminal_new_ptys: Option<bool>,
+    /// `[dash] prompt_timeout` (user layer only; DASH-PR-006).
+    pub dash_prompt_timeout: Option<Rule<u32>>,
     pub managed: Option<ManagedSection>,
 }
 

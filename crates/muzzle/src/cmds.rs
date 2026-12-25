@@ -652,6 +652,7 @@ fn rfc3339(t: std::time::SystemTime) -> String {
 }
 
 // @spec CLI-SES-001
+// @spec DASH-NAME-005
 pub fn sessions(sessions_dir: &Path, limit: Option<usize>, json: bool) -> Outcome {
     let index = match sandbox_core::audit::store::read_index(sessions_dir) {
         Ok(i) => i,
@@ -675,6 +676,7 @@ pub fn sessions(sessions_dir: &Path, limit: Option<usize>, json: bool) -> Outcom
             let exit = end.as_ref().and_then(|e| e["exit_code"].as_i64());
             json!({
                 "session_id": e.session_id,
+                "name": e.name,
                 "start": rfc3339(e.start),
                 "project": project,
                 "command": command,
@@ -697,8 +699,14 @@ pub fn sessions(sessions_dir: &Path, limit: Option<usize>, json: bool) -> Outcom
         let exit = r["exit_code"]
             .as_i64()
             .map_or("-".to_string(), |c| c.to_string());
+        // The session's name, when it has one (DASH-NAME-005).
+        let name = r["name"]
+            .as_str()
+            .filter(|n| !n.is_empty())
+            .map(|n| format!("{n}  "))
+            .unwrap_or_default();
         o.push_str(&format!(
-            "{}  {}  {}  exit {exit}  {}  {}\n",
+            "{}  {}  {}  exit {exit}  {name}{}  {}\n",
             r["session_id"].as_str().unwrap_or(""),
             r["start"].as_str().unwrap_or(""),
             r["status"].as_str().unwrap_or(""),
