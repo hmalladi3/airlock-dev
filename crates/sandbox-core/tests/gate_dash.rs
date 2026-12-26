@@ -1707,7 +1707,10 @@ fn ui_011_redraw_restarts_the_input_guard() {
     x.gate.set_terminal(true);
     let h = x.net("g.example.com");
     x.shown(1);
+    let t = Instant::now();
     x.gate.redraw();
+    // The guard counts from the redraw being sent, not from the call (GATE-UI-011).
+    x.until("redrawn", |x| writes_after(x, t).contains("g.example.com"));
     // A key inside the restarted guard is ignored (the person hasn't seen the prompt yet).
     std::thread::sleep(GUARD / 3);
     x.press(b"o");
