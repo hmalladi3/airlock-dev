@@ -1477,22 +1477,21 @@ fn stat_004_a_busy_agent_shows_as_working_from_its_cpu() -> Result<(), Failed> {
         section == Section::Idle,
         format!("idle while sleeping: {section:?}"),
     )?;
+    // On a slow runner the agent's own start-up can already read as Working, before the busy
+    // command exists; wait for the Working status that names it.
     let st = a.until(|m| {
         matches!(
             m,
             ServerMsg::Status {
                 section: Section::Working,
+                detail,
                 ..
-            }
+            } if detail.starts_with("running: ")
         )
     });
-    check(st.is_some(), "working from CPU alone (no requests)")?;
-    let ServerMsg::Status { detail, .. } = st.unwrap() else {
-        unreachable!()
-    };
     check(
-        detail.starts_with("running: "),
-        format!("detail names the command: {detail}"),
+        st.is_some(),
+        "working from CPU alone (no requests), naming the command",
     )?;
     drop(a);
     finish(c);
