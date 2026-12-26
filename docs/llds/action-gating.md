@@ -257,6 +257,8 @@ The agent can write anything in `{project}/.git`, so the walk trusts nothing tha
 
 ### Presentation (through the PROC pty-relay hook)
 
+In a detached session the developer's terminal is the attached terminal (PROC § Interactivity, DASH § Attach): every step below applies to it. "Discard pending developer input" drops the attached terminal's `in` bytes not yet written to the pty, and the 400 ms input guard counts from when the overlay was sent to that terminal. With nothing attached there is no terminal to draw on, and *Non-interactive sessions* applies.
+
 1. **Pause.** Call `pause_output()` (PROC-PTY-003). The relay stops forwarding at a **ground-state boundary**: never in the middle of an escape sequence, so the overlay never lands inside one (PROC).
 2. **Prepare the terminal.** Call `overlay()`. Then:
    - discard pending developer input (`tcflush(TCIFLUSH)`);
@@ -335,7 +337,9 @@ Every resolution is recorded in `gate.decision`, including `cancelled`, `timeout
 
 ### Non-interactive sessions
 
-Every request that would prompt is denied immediately with reason `denied_noninteractive`. The `403` body names the host or rule, and how to allow it in policy.
+Every request that would prompt is denied immediately with reason `denied_noninteractive`, unless a `muzzle dash` is connected to the session: then the prompt waits in the dash (DASH § Prompts from the Dash, which owns the timeouts and what happens when the last dash leaves). The `403` body names the host or rule, and how to allow it in policy.
+
+A detached session with nothing attached is non-interactive. When a terminal attaches while a prompt waits in the dash, the overlay is drawn on it too (first answer wins); when it detaches with the overlay up, the overlay closes and the prompt stays in the dash, or is denied at once with no dash connected (`denied_noninteractive`).
 
 ### What the agent reads
 
@@ -449,7 +453,7 @@ The guard never follows a symlink the agent could have planted. Its own storage 
 
 The outcome of each item is recorded in a `guard.review` event.
 
-**Non-interactive:** no overlay. The stderr summary names the counts and `muzzle guard review <session>`, and blocked items stay blocked.
+**Non-interactive:** no overlay. The stderr summary names the counts and `muzzle guard review <session>`, and blocked items stay blocked. A detached session takes this path even when a terminal is attached at the end (the review would hold the session open for whoever is attached); its summary goes to the `ended` message instead of stderr.
 
 **Later, offline (`muzzle guard review`).** GATE lists the stored sessions with their unresolved counts and reviews one from its stored state alone:
 - It opens `{project}` `O_DIRECTORY|O_NOFOLLOW` and refuses unless its device and inode match the `project` record.

@@ -35,7 +35,8 @@ supervisor main(), before any thread exists:
      macOS: claim slot; compile or load the cached profile (MAC)
   2. start the proxy (EGR) and other threads
   3. Linux: PR_SET_CHILD_SUBREAPER
-  4. if interactive: openpty(); copy the developer's termios and winsize to the slave
+  4. if interactive: openpty(); copy the developer's termios and winsize to the slave.
+     If detached: openpty() with the pty's default termios and the size the foreground part passed (DASH § Starting)
   5. build everything the child needs: argv, env array, BPF program, Landlock path fds / profile bytecode
   6. socketpair() for the handshake; fork() from the main thread
      child (async-signal-safe only; no allocation, no locks):
@@ -72,12 +73,15 @@ supervisor main(), before any thread exists:
 
 If muzzle starts in a background process group (`tcgetpgrp(0) ≠ getpgrp()`), it runs without the pty relay, as though non-interactive. That avoids `SIGTTOU` from `tcsetattr`.
 
-## Pty Relay (interactive only)
+**Detached** (`muzzle run --detach`, DASH § Detached Sessions and Attach) is a third mode. The supervisor has no developer terminal (stdin, stdout and stderr are `/dev/null`, and it leads its own session), yet the agent gets a pty, because a terminal can be attached later. A detached session counts as interactive exactly while a terminal is attached, and as non-interactive otherwise.
+
+## Pty Relay (interactive and detached)
 
 - **Loop.** A single `poll`/`kqueue` loop on the main thread copies:
   - developer stdin (raw mode) → master
   - master → developer stdout
   - `SIGWINCH` → `TIOCSWINSZ` on the master
+- **Detached:** the developer's side is the attached terminal, if any, reached through the control socket (DASH § Attach): its `in` bytes → master; master → the **screen model** (always) and the attached terminal's buffer; its `resize` → `TIOCSWINSZ` and the model's size. With nothing attached, output still feeds the model, and nothing else. The relay's GATE hooks act on the attached terminal: pausing holds that terminal's output, and the overlay draws there.
 - **Terminal state tracking.** The relay runs master output through a minimal VT parser. It tracks whether the stream is in the **ground state** (not inside an escape, CSI, OSC, DCS or string sequence), and which DEC private modes the agent has set: alternate screen, mouse reporting (1000/1002/1003/1006), bracketed paste (2004), application cursor keys (1), cursor visibility (25).
 - **GATE hook:**
   - `pause_output()` keeps forwarding until the parser is in the ground state, then buffers master output up to 1 MiB and stops reading, so the agent's writes block. If the stream isn't in the ground state within 100 ms, it writes `CAN` (`0x18`) to the developer's terminal, which aborts any sequence in progress, and pauses there.
@@ -85,22 +89,22 @@ If muzzle starts in a background process group (`tcgetpgrp(0) ≠ getpgrp()`), i
   - `modes()` returns the tracked modes, so GATE can disable them while drawing and restore them afterward.
   - `resume()` flushes the buffer.
 - **End of output.** Reading the master returns `EIO` on Linux, or `0`/`EIO` on macOS, once every slave fd is closed. That is a hang-up, not an error. After the agent is reaped, muzzle drains the master until `EIO`/`0` or **200 ms**, whichever comes first, then stops relaying.
-- **Terminal closed.** `SIGHUP` to muzzle, or end-of-file on the developer's stdin, triggers shutdown. Master end-of-file does not.
+- **Terminal closed.** `SIGHUP` to muzzle, or end-of-file on the developer's stdin, triggers shutdown. Master end-of-file does not. A detached session has no developer's stdin: an attached terminal going away is a detach, never a shutdown.
 - **Job control.**
   - Ctrl-Z in raw mode is a byte delivered to the agent's foreground group. muzzle isn't stopped by it.
   - If muzzle *itself* receives `SIGTSTP` (from `kill`), it restores the terminal, forwards `SIGTSTP` to the agent's process group, and stops itself (`raise(SIGSTOP)`).
   - On `SIGCONT` it re-enters raw mode, reapplies the window size, and forwards `SIGCONT`.
-- **Restore.** The developer's termios is saved on entry. It is restored on every exit path: normal exit, error, a panic (through an unwind guard), and the handlers for `SIGTERM`, `SIGINT`, `SIGHUP` and `SIGQUIT`. `SIGKILL` can't be handled, and the README documents `reset` for that case.
+- **Restore.** (Interactive; a detached supervisor has no terminal to restore.) The developer's termios is saved on entry. It is restored on every exit path: normal exit, error, a panic (through an unwind guard), and the handlers for `SIGTERM`, `SIGINT`, `SIGHUP` and `SIGQUIT`. `SIGKILL` can't be handled, and the README documents `reset` for that case.
 
 ## Signals
 
-| Signal to muzzle | Interactive | Non-interactive |
-|---|---|---|
-| `SIGINT` | Not received (raw mode) | Forwarded to the agent's process group |
-| `SIGTERM`, `SIGHUP`, `SIGQUIT` | Forwarded to the agent's process group; shutdown begins | Same |
-| `SIGTSTP`, `SIGCONT` | See Job control | Forwarded; muzzle stops and continues alongside |
-| `SIGWINCH` | Propagated to the pty | n/a |
-| `SIGPIPE` | Ignored in the supervisor, reset to default in the child | Same |
+| Signal to muzzle | Interactive | Non-interactive | Detached |
+|---|---|---|---|
+| `SIGINT` | Not received (raw mode) | Forwarded to the agent's process group | Same as non-interactive (Ctrl-C at an attached terminal is a byte to the pty) |
+| `SIGTERM`, `SIGHUP`, `SIGQUIT` | Forwarded to the agent's process group; shutdown begins | Same | Same |
+| `SIGTSTP`, `SIGCONT` | See Job control | Forwarded; muzzle stops and continues alongside | Same as non-interactive |
+| `SIGWINCH` | Propagated to the pty | n/a | n/a (the attached terminal sends `resize`) |
+| `SIGPIPE` | Ignored in the supervisor, reset to default in the child | Same | Same |
 
 The agent can't signal muzzle (LNX signal isolation; MAC `same-sandbox`).
 
@@ -132,11 +136,12 @@ The agent can't signal muzzle (LNX signal isolation; MAC `same-sandbox`).
 Triggers:
 - the agent exits;
 - muzzle receives `SIGTERM`, `SIGHUP` or `SIGQUIT`;
-- the developer's terminal is closed (`SIGHUP` or end-of-file on stdin).
+- the developer's terminal is closed (`SIGHUP` or end-of-file on stdin);
+- a dash sends `stop` (DASH § Stop), recorded as reason `stopped`.
 
 Sequence:
 
-1. **Stop new work.** The proxy refuses new connections, the connect supervisor denies new connects, and the pty relay stops forwarding output to the developer's terminal (it drains to `/dev/null`).
+1. **Stop new work.** The proxy refuses new connections, the connect supervisor denies new connects, and the pty relay stops forwarding output to the developer's terminal (it drains to `/dev/null`). A detached session keeps sending output to an attached terminal until the agent is reaped, so the person sees how it ended.
 2. **Graceful phase.** `SIGTERM` goes to the agent's process group and to every tracked descendant. muzzle waits for the grace period (default 2 s; user config `[session] shutdown_grace`, 0–30 s), reaping as processes exit.
 3. **Forced phase.** `SIGKILL` goes to every survivor.
    - **Linux:** each kill is sent through `pidfd_open(pid)`. Before sending, muzzle re-checks that the pidfd's process still has a session parent chain, then uses `pidfd_send_signal`. It re-enumerates and repeats until no descendants remain, for at most 50 rounds, 20 ms apart (about 1 s at most): a killed process takes a moment to finish exiting, more on a loaded machine, and back-to-back rounds would report a dying process as a survivor.
@@ -161,6 +166,8 @@ Sequence:
 | Could not execute: other `EACCES`/`ENOEXEC` | 126, "not executable" |
 
 muzzle's own failures (policy, kernel, audit) use exit codes owned by the CLI LLD, which must stay distinct from the codes above.
+
+A detached supervisor's own exit status has no reader. The agent's outcome, mapped as above, goes into `session.end`, the `ended` message and the session index, and `muzzle attach` exits with it when the session ends while attached (DASH § Attach). The 126/127 cases are reported to the waiting foreground part, which exits with them.
 
 ## Decisions & Alternatives
 

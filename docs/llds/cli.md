@@ -27,7 +27,9 @@ Guiding principles:
 ## Command Surface
 
 ```
-muzzle run [--non-interactive] [--unsafe-no-kernel-sandbox] [--preset <name>] [--trust-policy <sha256>] [--quiet] [--] <cmd> [args…]
+muzzle run [--non-interactive | --detach] [--unsafe-no-kernel-sandbox] [--preset <name>] [--trust-policy <sha256>] [--quiet] [--name <text>] [--desc <text>] [--report-fd <n>] [--] <cmd> [args…]
+muzzle attach <name | sigil | id>
+muzzle dash
 muzzle init [--preset <name>] [--yes] [--force]
 muzzle sessions [--limit N] [--json]
 muzzle replay <id> [--type T] [--denied] [--since D]
@@ -46,6 +48,8 @@ muzzle version
 - **`<id>`** is any unique prefix of a session ULID, or `last` (AUD).
 - **`run` argument handling.** Everything after `--`, or after the first non-option argument, is the command and its arguments, passed through byte for byte. muzzle never interprets them.
 - **`--trust-policy <sha256>`** trusts the project's `muzzle.toml` for this run only when its SHA-256 (64 hex digits, any case) equals the value. It's for CI and scripts, where nobody can answer a review. A mismatch or a missing file aborts with exit 125, and the error names the file's actual hash. Get the value with `shasum -a 256 muzzle.toml` or `sha256sum muzzle.toml`. See POL § Trust store.
+- **`--detach`** starts the session in the background and returns once the agent has spawned (DASH § Starting): the foreground part does the review, sign-in and checks in this terminal, then a supervisor with no terminal runs the session. With `--non-interactive` it is a usage error (exit 2): a detached session decides interactivity by attachment. Inside a session it is refused (exit 125, nested session): an agent must not start sessions that outlive its own. **`--report-fd <n>`** (with `--detach` only) writes the session ID and a newline to the open file descriptor *n* once the agent has spawned, then closes it: how the dash, or a script, learns which session it started.
+- **`attach`** and **`dash`** are owned by DASH (*Attach*, *The Dash Process*), including their exit codes; both refuse to run inside a session.
 - **Unknown options and subcommands** are errors (exit 2, usage). No abbreviation matching.
 - `--help` and `-h` work on every command. `version` prints the version, the target triple, the git commit and whether the binary is a signed release build. The commit comes from `MUZZLE_BUILD_COMMIT` at build time when set (a Nix flake build has no `.git`), otherwise from `.git`, otherwise `unknown`.
 
@@ -54,6 +58,8 @@ muzzle version
 **Interactive** ≡ stdin is a terminal **and** stdout is a terminal **and** muzzle is in the terminal's foreground process group at start (`tcgetpgrp(0) == getpgrp()`) **and** `--non-interactive` is not set.
 
 A background job (`muzzle run … &`) is therefore non-interactive: it gets no pty (PROC-PTY-002), no prompts, and no project-file review.
+
+With `--detach` the test applies to the **foreground part** only, which decides whether the review and sign-in can be asked. The supervisor is detached (PROC § Interactivity): interactive exactly while a terminal is attached.
 
 - `CI=true`, `CI=1` or a missing controlling terminal do **not** silently change this. They only matter through the two terminal tests.
 - Consumers: POL (project review), PROC (pty relay), GATE (prompts, guard review), CLI (notices, init prompts).
@@ -183,6 +189,8 @@ Components never write to the terminal after start-up begins. They emit **notice
 | After spawn, interactive | nothing, except GATE overlays | — |
 | After spawn, non-interactive | post-spawn notices (CRED-WARN, EGR-GIT-003, GATE-GRD-008) as they occur | stderr |
 | After the agent exits and the terminal is restored | session-end summary, including notices deferred from the interactive session | stderr |
+| Detached supervisor | nothing: notices and the summary go to the audit log and the dash's `ended` message; `muzzle attach` prints the summary when the session ends while attached | — |
+| `--detach` foreground part | startup line, then `attach: muzzle attach <name>` | stderr |
 
 - **Startup line** (one line, unless `--quiet`):
   `muzzle: session 01JF… [K7QF] · preset claude-code · net 14 hosts · credentials github→github.com,api.github.com · replay: muzzle replay last`
@@ -211,6 +219,7 @@ Printed after PROC restores the terminal (PROC-STOP-011), before exiting:
 | 126, 127 | the command couldn't be executed (PROC) |
 | **125** | muzzle failed before the agent started: policy invalid or untrusted, kernel unsupported, integrity check, sink failure, nested session, user cancelled. The reason is printed and recorded in `session.abort`. |
 | 2 | usage error (any command) |
+| `--detach` | 0 once the agent spawned; 125, 126 or 127 as above when the supervisor reports them; 125 when it reports nothing within 30 s |
 
 - **After spawn, muzzle's own failures don't replace the agent's exit code.** A degraded audit or a seal failure is reported in the summary and in `sessions`, and the session's index status records it. Scripts that need a guarantee run `muzzle verify last`, whose exit codes are AUD's.
 - Other commands: 0 success, 1 failure, 2 usage, and `verify` uses AUD's 0–4.

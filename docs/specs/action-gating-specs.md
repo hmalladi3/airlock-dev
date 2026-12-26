@@ -131,6 +131,7 @@ Terms used throughout:
 - [x] **GATE-UI-007**: When a prompt closes, the system shall clear it, restore the cursor, re-enable the terminal modes the agent had enabled (PROC-PTY-008), and resume agent output.
 - [x] **GATE-UI-008**: After resuming, the system shall set the pty to one column narrower and then back to the developer's size, signalling `SIGWINCH` to the agent's foreground process group after each change, 50 ms apart.
 - [x] **GATE-UI-009**: While the agent isn't on the alternate screen, before drawing a prompt the system shall write one index (`ESC D`) per box line and then move the cursor up by the same count, so that the box covers no line of the agent's output and the cursor restored at close is on the same text.
+- [ ] **GATE-UI-011**: In a detached session with a terminal attached, the system shall draw prompts on the attached terminal as GATE-UI-001 to GATE-UI-010 specify, where discarding pending terminal input drops the attached connection's input not yet written to the pty, and GATE-UI-006's 400 ms input guard counts from sending the overlay to that terminal.
 - [x] **GATE-UI-010**: The `always allow` confirmation box shall have the same number of lines as the prompt it replaces.
 
 ## Choices
@@ -157,6 +158,7 @@ Terms used throughout:
 - [x] **GATE-Q-008**: When more than 10 prompts have been shown (counting those of DASH-PR-012) within 60 s, the system shall deny everything that would prompt for the next 5 minutes with reason `auto_denied_flood`, and show one notice offering `k` to keep prompting. Deduplicated and auto-denied requests shall not count as shown prompts.
 - [x] **GATE-Q-009**: When the developer presses `k` on the flood notice after the input guard, the system shall end the auto-deny period and record `gate.decision` with outcome `flood_override`.
 - [x] **GATE-Q-010**: If 32 prompt keys are already queued, then the system shall deny a new prompt-requiring request with reason `prompt_queue_full`.
+- [ ] **GATE-Q-012**: In a detached session, the system shall treat the session as non-interactive while no terminal is attached (GATE-Q-011, DASH-PR-005). When a terminal attaches while a prompt is waiting, it shall show the prompt on it as well, keeping its deadline (first answer wins, DASH-PR-002). When the terminal detaches while a prompt is shown on it, it shall close the overlay and, with a dash connected, leave the prompt waiting with its deadline unchanged; otherwise it shall deny it with `denied_noninteractive`.
 - [x] **GATE-Q-011**: While the session is non-interactive and no dash is connected (DASH-PR-005), the system shall deny every request that would prompt with reason `denied_noninteractive`, with a `403` body naming the host or rule and the policy setting that would allow it.
 
 ## Project Guard
@@ -184,6 +186,7 @@ Terms used throughout:
   - quarantined and reverted items default to staying blocked, and `r` followed by `Enter` restores the agent's version, recorded as `guard.restored`;
   - review files default to kept, and `v` followed by `Enter` reverts to the snapshot;
   - the system shall record each item's outcome in `guard.review`.
+- [ ] **GATE-GRD-026**: A detached session shall take GATE-GRD-015's non-interactive path at session end whether or not a terminal is attached, putting the counts and `muzzle guard review <session>` in the `ended` summary instead of stderr.
 - [x] **GATE-GRD-015**: When a non-interactive session ends with guard items, the system shall print their counts and `muzzle guard review <session>` to stderr, keep blocked items blocked, and record `guard.review` with outcome `deferred_noninteractive`.
 - [x] **GATE-GRD-016**: While the session is degraded, the system shall continue quarantining and reverting.
 - [x] **GATE-GRD-017**: The system shall record the project directory's device, inode and path as the `project` record of the session's guard snapshot. For each quarantined hook and each reverted config file, it shall store the agent's version in the session's quarantine directory and append a `quarantine/manifest` record with its number, kind (`hook`, `link` or `config`), original mode, stored file name and path: relative to `{project}`, or for an item in a common dir granted by POL-ROOT-004, relative to it and prefixed `@gitdir/`. For a linked worktree, the snapshot shall also hold a `gitdir` record with the common dir's device, inode and path.

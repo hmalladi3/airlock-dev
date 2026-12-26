@@ -10,17 +10,19 @@ Terms used throughout:
 
 ## Command Surface
 
-- [x] **CLI-CMD-001**: The system shall provide the commands `run`, `init`, `sessions`, `replay`, `verify`, `export`, `trust` (`install`, `uninstall`, `refresh`, `rotate`), `secret` (`set`, `rm`, `list`, `reset-placeholders`), `guard review`, `policy` (`explain`, `trust`, `check`), `setup`, `doctor`, `dash`, `completions` and `version`.
+- [ ] **CLI-CMD-001**: The system shall provide the commands `run`, `init`, `sessions`, `replay`, `verify`, `export`, `trust` (`install`, `uninstall`, `refresh`, `rotate`), `secret` (`set`, `rm`, `list`, `reset-placeholders`), `guard review`, `policy` (`explain`, `trust`, `check`), `setup`, `doctor`, `dash`, `attach`, `completions` and `version`.
 - [x] **CLI-CMD-002**: For `run`, the system shall treat every argument after `--`, or after the first non-option argument, as the command and its arguments, and pass them to the agent unchanged.
 - [x] **CLI-CMD-003**: If a command line contains an unknown command or option, then the system shall print usage and exit 2. It shall not accept abbreviated option or command names.
 - [x] **CLI-CMD-004**: The system shall accept as a session `<id>` any unique prefix of a session ULID, or `last`.
 - [x] **CLI-CMD-005**: `muzzle version` shall print the version, target triple, git commit, and whether the binary is a signed release build (`signed release: yes` for every binary the release workflow builds from a version tag, on macOS and Linux).
+- [ ] **CLI-CMD-008**: `run` shall accept `--detach` and `--report-fd <n>`. If `--detach` is given with `--non-interactive`, or `--report-fd` without `--detach`, or *n* isn't a file descriptor open for writing, then the system shall print usage and exit 2. With `--report-fd`, the calling process shall write the session ID and a newline to *n* once the agent has spawned, then close it.
 - [x] **CLI-CMD-007**: When `MUZZLE_BUILD_COMMIT` is set at build time, `muzzle version` shall report it as the git commit instead of the commit read from `.git`.
 - [x] **CLI-CMD-006**: The system shall not read any environment variable to configure policy, protection, prompting or presets.
 
 ## Interactive
 
 - [x] **CLI-INT-001**: The system shall consider a session interactive if and only if stdin is a terminal, stdout is a terminal, muzzle is in the terminal's foreground process group at start, and `--non-interactive` is not set.
+- [ ] **CLI-INT-003**: With `--detach`, the system shall apply CLI-INT-001 to the calling process only (DASH-DET-001); the supervisor shall count as interactive exactly while a terminal is attached (DASH-ATT-001).
 - [x] **CLI-INT-002**: When `run` starts a non-interactive session, the startup line shall state that unknown hosts and gated actions will be denied.
 
 ## Session Start-up
@@ -47,6 +49,7 @@ Terms used throughout:
 - [x] **CLI-NEST-001**: The system shall set `MUZZLE_SESSION` to the session id in the agent's environment (PROC-SPAWN-009).
 - [x] **CLI-NEST-002**: If `muzzle run` starts with `MUZZLE_SESSION` present in its environment and the process is proven to be inside a muzzle sandbox (CLI-NEST-003), then the system shall print `muzzle: already inside session <id>; running under its sandbox and policy, this run's own policy and flags are ignored` to stderr, even with `--quiet`, and shall exec the command directly without resolving policy, reading the project's `muzzle.toml` or applying any flag. An exec failure shall exit 127 when the command is not found and 126 otherwise.
 - [x] **CLI-NEST-003**: The system shall treat the process as inside a muzzle sandbox only when opening muzzle's state dir fails with a permission error and, on macOS, `sandbox_check` reports the process sandboxed, or, on Linux, `/proc/self/status` shows `NoNewPrivs: 1` and a seccomp mode of 2. If `MUZZLE_SESSION` is present and the proof fails, then the system shall exit 125 with `MUZZLE_SESSION is set, but this process is not inside a muzzle sandbox; unset it to start a new session`.
+- [ ] **CLI-NEST-005**: If `muzzle run --detach` starts inside a muzzle sandbox (CLI-NEST-003), then the system shall print a one-line reason naming nested sessions and exit 125, instead of passing through (CLI-NEST-002).
 - [x] **CLI-NEST-004**: The system shall grant the session read and execute on the canonical path of the running muzzle binary.
 - [x] **CLI-SETUP-001**: When an interactive `run`'s agent command is detected as Claude Code (CLI-HINT), the OS secret store is available, and no `anthropic`, `anthropic-auth` or `claude-oauth` credential would be usable (active, and when it comes from the OS secret store, readable by this build per the CLI-DOC-004 probe), the system shall ask `Claude Code isn't signed in for muzzle yet. Sign in now? [Y/n]`, or, when one is stored but this build can't read it, `Claude Code's sign-in for muzzle can't be read by this muzzle build (reinstalled?). Sign in again now? [Y/n]`, before session start-up, run the Claude sign-in (CLI-SETUP-002) unless the answer is no, and then continue the run. A no shall be recorded as `setup-declined-claude` in the state dir, and the question shall not be asked again.
 - [x] **CLI-SETUP-002**: The Claude sign-in shall run `claude setup-token` outside any sandbox on a pty 1000 columns wide relayed to the developer's terminal, take the single distinct `sk-ant-oat01-` token from its output with escape sequences removed, ask the developer to paste the token with echo off when there isn't exactly one, and store it as `secret set claude-oauth` does (CLI-SEC-001 to CLI-SEC-004, CLI-SEC-009).
@@ -71,6 +74,7 @@ Terms used throughout:
 
 - [x] **CLI-EXIT-001**: When the agent ran, `run` shall exit as specified by PROC's exit-status rules.
 - [x] **CLI-EXIT-002**: If an audit failure or seal failure occurs after the agent was spawned, then the system shall keep the agent's exit outcome, report the failure in the session-end summary, and record it in the session's index status.
+- [ ] **CLI-EXIT-004**: With `--detach`, `run` shall exit as DASH-DET-002 specifies, instead of CLI-EXIT-001.
 - [x] **CLI-EXIT-003**: Commands other than `run` and `verify` shall exit 0 on success, 1 on failure, and 2 on usage errors. `verify` shall use AUD's exit codes.
 
 ## `init`
