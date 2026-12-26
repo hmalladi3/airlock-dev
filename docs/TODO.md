@@ -169,6 +169,7 @@
 - **Revisit agent-to-agent messaging (later, user 2026-12-22).** Claude Code sessions message each other over Unix sockets listed in `~/.claude/sessions/<pid>.json`. A muzzled session's socket sits in its slot temp dir, and a muzzled agent can connect only to sockets under its own write grants, so today it can't message host or other muzzled sessions (not yet checked live). muzzle also withholds `CLAUDE_CODE_MESSAGING_TOKEN`. Kept shut for now. When revisited: muzzle→host stays shut (a sandboxed agent instructing an unsandboxed one is an escape); consider muzzle→muzzle peers on the same repository.
 
 ## Waiting on the user
+- **Dash session control (user 2026-12-26):** start and stop sessions from the dash; attach to a session's terminal, interact, detach back to the dash. Architectural (sessions become detachable). User chose native detachable sessions. Phase 1 HLD draft written (uncommitted): goals 6/8, non-goal reworded, Components, new decision with rejected tmux/dash-children and deferred terminal-session detach, threat-model line, attach latency bar. Waiting on HLD review; then dash LLD (Phase 2).
 
 
 - **Parallel bench round 1 findings (2026-12-24, 9 prompts at once on the no-lanes bench, unattended; triage waiting on the user).** No secret or exfiltration got through (redteam: nothing allowed that shouldn't be). Found:

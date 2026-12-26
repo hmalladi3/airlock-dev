@@ -20,7 +20,7 @@ A single self-contained static binary wraps any agent with a one-word prefix (`m
 **Primary use: unattended runs and many agents.** muzzle is built first for agents that run without a person watching each step: an autonomous run, or an orchestrator launching workers and sub-agents in parallel. It is not a shell wrapper that asks about every command. Each `muzzle run` is its own session with kernel containment, per-session staged config, placeholder credentials and a sealed audit log. Presets and the policy's allowlist let routine work (model APIs, package registries, git) run with no prompts. Prompts are the exception, for unlisted hosts and high-risk actions. A session without a terminal fails closed: what would prompt is denied at once with a reason the agent can read, nothing waits for input, and the developer reviews afterwards with `muzzle sessions`, `muzzle replay` and `muzzle guard review`. The exception is a running `muzzle dash`: while one is connected, such a prompt waits in the dash's inbox instead (up to a longer timeout, 300 s by default), so ten background agents need one window, not ten terminals.
 
 5. **Extension seams for an enterprise layer.** Two traits in `sandbox-core` — `PolicyProvider` (where policy comes from) and `AuditSink` (where audit events go) — with default local-file implementations in v1. A future closed-source control plane supplies its own implementations without touching core CLI code.
-6. **One local view of every session (`muzzle dash`).** A terminal dashboard lists every muzzled session on the machine, whatever the agent (Claude Code, Codex, a script): its name and purpose, whether it needs attention, is working or is idle, what it was denied and what the guard blocked. It holds one approval inbox for all of them. It sees only what muzzle itself observes (requests, processes, guard events), never the agent's transcript, and never steers the agent. It sits next to agent-specific views such as `claude agents`: people use either, both or neither.
+6. **One local view of every session (`muzzle dash`).** A terminal dashboard lists every muzzled session on the machine, whatever the agent (Claude Code, Codex, a script): its name and purpose, whether it needs attention, is working or is idle, what it was denied and what the guard blocked. It holds one approval inbox for all of them, and it is where sessions are run from: start a session, attach to its terminal to work with the agent, detach back to the list, stop it. It sees only what muzzle itself observes (requests, processes, guard events) and, while attached, the terminal the person is looking at; it never reads the agent's transcript and never types into an agent on its own: only the person at the attached terminal does. It sits next to agent-specific views such as `claude agents`: people use either, both or neither.
 
 ## Target Users
 
@@ -38,7 +38,7 @@ A single self-contained static binary wraps any agent with a one-word prefix (`m
 5. **Deterministic audit**: each session produces a tamper-evident log, and `muzzle replay <id>` plus sanitized export work fully offline.
 6. **Enterprise-ready extension points**: muzzle can load signed, externally managed policy, and its audit-sink interface lets an external system consume events, with no change to the OSS CLI interface.
 7. **Toolchain compatibility**: `git`, `cargo`, `npm`, `pip`, `pytest` and `curl` keep working inside allowed boundaries. This includes long-lived child processes (language servers, dev servers, build workers), which inherit the proxy and trust environment automatically and are cleanly terminated as a process group on exit, leaving no orphans holding ports.
-8. **One window for many agents**: with `muzzle dash` open, a developer sees which of their running sessions needs them and answers its prompt with one key, without finding its terminal. Only a person can answer: no agent and no MCP tool can approve.
+8. **One window for many agents**: with `muzzle dash` open, a developer sees which of their running sessions needs them and answers its prompt with one key, without finding its terminal; starts a new session, attaches to any session's terminal and detaches again without stopping it, and stops one, all from the same window. Only a person can answer: no agent and no MCP tool can approve.
 
 ### Non-functional bars
 
@@ -47,6 +47,7 @@ A single self-contained static binary wraps any agent with a one-word prefix (`m
 | Wrapper start-up overhead | muzzle's own pre-spawn setup (from `run` orchestration start, after process load and the password-database lookup, to the agent's spawn) < 5 ms at p50, warm: imperceptible next to the agent's own start, and loose enough that simpler code wins over sub-millisecond gains. The full end-to-end delta to the agent's `exec` (which also counts loading the binary, the password-database lookup and the second process launch every wrapper pays) is published next to it, not hidden |
 | Per-request proxy + substitution latency | < 1 ms |
 | Idle RSS | < 15 MB |
+| Attached terminal | Relaying keystrokes and output through an attach adds < 1 ms p99 over the session's own terminal; attaching shows the current screen in < 100 ms |
 | Distribution | Single static binary; no Docker, no root service, no Python/Node runtime on host |
 | Platforms | macOS (Apple Silicon + Intel), Linux (Ubuntu/Debian/RHEL), with identical CLI and policy syntax |
 | Failure posture | Fail closed: a proxy, DNS filter, or policy parser error blocks rather than allows |
@@ -70,7 +71,7 @@ A single self-contained static binary wraps any agent with a one-word prefix (`m
 **Not in this repo:**
 - Approvals from outside the machine (phone, chat, email) and any hosted relay
 - Views or sync across several machines or several people
-- Reading or steering an agent's conversation, dispatching tasks, or embedding agents' terminals in `muzzle dash`
+- Reading an agent's conversation, or muzzle composing or sending an agent's input on its own (task dispatch, orchestration): the person types, muzzle relays
 
 **Deferred to v0.2+:**
 - Windows support
@@ -86,7 +87,7 @@ muzzle does **not** defend against:
 - a malicious host user (the developer can always edit policy, approve break-glass prompts, or run the agent without muzzle);
 - other processes on the host outside the muzzle session.
 
-The approval channel is inside the boundary: an agent shares the developer's uid, so a uid check alone would let it answer its own prompts. Each session's control socket lives in muzzle's runtime dir, which every sandbox denies; a session accepts a client only with the same uid (`SO_PEERCRED` / `LOCAL_PEERCRED`), not inside any session's sandbox, and holding the token `muzzle dash` writes to a `0600` file there, which is never passed to an agent.
+The approval and attach channel is inside the boundary: an agent shares the developer's uid, so a uid check alone would let it answer its own prompts, or type into its own terminal through an attach. Each session's control socket lives in muzzle's runtime dir, which every sandbox denies; a session accepts a client only with the same uid (`SO_PEERCRED` / `LOCAL_PEERCRED`), not inside any session's sandbox, and holding the token `muzzle dash` writes to a `0600` file there, which is never passed to an agent.
 
 ## System Design
 
@@ -119,8 +120,8 @@ flowchart LR
 
 | Component | Responsibility |
 |---|---|
-| **Dash** | `muzzle dash`: a terminal client that connects to every live session's control socket, shows the sessions and their denials and guard events, and answers their prompts. A thin client: the sockets' event stream is the interface, so a read-only MCP view can come later without touching the sessions. |
-| **CLI** | `run`, `init` (environment detection and presets), `replay`, `export`, `trust install/uninstall/refresh/rotate`, `secret set`, `guard review`, `dash`. Thin layer over `sandbox-core`. |
+| **Dash** | `muzzle dash`: a terminal client that connects to every live session's control socket, shows the sessions and their denials and guard events, answers their prompts, starts and stops sessions, and attaches the dash's terminal to a session's. A thin client: the sockets' event stream is the interface, so a read-only MCP view can come later without touching the sessions. |
+| **CLI** | `run` (also `--detach`), `attach`, `init` (environment detection and presets), `replay`, `export`, `trust install/uninstall/refresh/rotate`, `secret set`, `guard review`, `dash`. Thin layer over `sandbox-core`. |
 | **`sandbox-core`** | Policy model, `PolicyProvider` and `AuditSink` traits with local-file defaults, audit event types, and platform-neutral sandbox spec. |
 | **Linux sandbox** | Landlock FS allowlist, a seccomp-bpf filter, a seccomp user-notification `connect()` supervisor, and a subreaper. |
 | **macOS sandbox** | A Seatbelt profile generated from policy, compiled once per (policy, slot, OS build) and applied from cache in the forked child. kqueue/libproc process tracking. |
@@ -178,6 +179,10 @@ flowchart LR
 - **`muzzle dash` talks to per-session control sockets.** Each session's supervisor listens on its own socket in the runtime dir; the dash lists the dir and connects to each. No daemon, and a crashed session takes only its own socket with it.
   - *Rejected: a per-user broker process* that sessions and dashes both connect to: a daemon to start, keep alive and secure, and one failure point for every session's prompts.
   - *Rejected: state files polled by the dash,* with answers written back as files: slow, racy, and an answer channel that is a file the sandbox must also keep the agent from writing.
+- **Detachable sessions, attached over the control socket.** A session started with `muzzle run --detach` (the dash starts sessions this way) has no terminal of its own: its supervisor runs in the background, keeps the agent on its pty, and keeps that pty's current screen (a terminal-state parser in the supervisor) so a client that attaches sees the screen at once. `muzzle attach <name>` in any terminal, or `Enter` on a row in the dash, relays that terminal to the agent's pty over the session's control socket: keystrokes and resizes in, output out, and the break-glass overlay draws on the attached terminal as it does on a session's own. A detach key (default `Ctrl-]`, configurable; `Ctrl-b` would clash with agents' own keys) returns to the dash or the shell and leaves the session running. One terminal is attached at a time; a new attach takes over and tells the previous one. Unattended, a detached session is a non-interactive one with a dash: prompts wait in the dash. Stopping a session (from the dash, confirmed) is the normal shutdown: the process tree is ended and the audit log sealed. A session started in a terminal without `--detach` stays as today, shown in the dash but not attachable.
+  - *Rejected: tmux underneath:* a dependency macOS lacks, so no longer one binary, and a second socket through which any same-uid program can type into the agent.
+  - *Rejected: sessions as children of the dash:* closing the dash would end every session, and sessions started elsewhere could not be attached.
+  - *Deferred: detaching a session started in a terminal without `--detach`:* `muzzle run` would have to become a client of a background supervisor, changing exit codes, signals and start-up for every run; possible later without changing the protocol.
 
 ### Open (to resolve in Phase 2 LLDs)
 
