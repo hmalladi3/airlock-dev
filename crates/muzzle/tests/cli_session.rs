@@ -1371,6 +1371,17 @@ fn out_001_startup_and_summary() -> Result<(), Failed> {
 
 // @spec CLI-RUN-007
 fn run_007_wait_input() -> Result<(), Failed> {
+    // `wait_input` blocks; if a regression made it miss its wake-up, fail in seconds instead
+    // of hanging the suite.
+    let done = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let d = done.clone();
+    std::thread::spawn(move || {
+        std::thread::sleep(std::time::Duration::from_secs(30));
+        if !d.load(std::sync::atomic::Ordering::SeqCst) {
+            eprintln!("run_007_wait_input: wait_input still waiting after 30 s");
+            std::process::abort();
+        }
+    });
     let pipe = || {
         let mut fds = [0; 2];
         assert_eq!(unsafe { libc::pipe(fds.as_mut_ptr()) }, 0);
@@ -1391,6 +1402,10 @@ fn run_007_wait_input() -> Result<(), Failed> {
     for sig in [libc::SIGINT, libc::SIGTERM, libc::SIGHUP] {
         let p3 = pipe();
         unsafe {
+            // An ignored signal is discarded, never pending, and a background job of a
+            // non-interactive shell starts with SIGINT ignored. The default action, blocked,
+            // leaves it pending as at a terminal.
+            libc::signal(sig, libc::SIG_DFL);
             let mut set: libc::sigset_t = std::mem::zeroed();
             libc::sigemptyset(&mut set);
             libc::sigaddset(&mut set, sig);
@@ -1402,6 +1417,7 @@ fn run_007_wait_input() -> Result<(), Failed> {
         let got = run::wait_input(p3[0])?;
         check(got == Wait::Cancelled, format!("signal {sig}: {got:?}"))?;
     }
+    done.store(true, std::sync::atomic::Ordering::SeqCst);
     Ok(())
 }
 
