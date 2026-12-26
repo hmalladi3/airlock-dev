@@ -1703,19 +1703,30 @@ fn ui_011_redraw_draws_the_shown_prompt_again() {
 
 #[test]
 fn ui_011_redraw_restarts_the_input_guard() {
-    let x = det();
+    // A long guard, so a slow runner's oversleeping can't carry the key past it: the first
+    // guard has run out before the redraw, so only a restarted one can ignore the key.
+    let guard = Duration::from_secs(1);
+    let x = t_with(GateConfig {
+        input_guard: guard,
+        ..ni()
+    });
     x.gate.set_terminal(true);
     let h = x.net("g.example.com");
-    x.shown(1);
+    x.until("drawn", |x| x.opens() == 1);
+    std::thread::sleep(guard + Duration::from_millis(100));
     let t = Instant::now();
     x.gate.redraw();
     // The guard counts from the redraw being sent, not from the call (GATE-UI-011).
     x.until("redrawn", |x| writes_after(x, t).contains("g.example.com"));
     // A key inside the restarted guard is ignored (the person hasn't seen the prompt yet).
-    std::thread::sleep(GUARD / 3);
     x.press(b"o");
-    std::thread::sleep(GUARD + Duration::from_millis(80));
-    assert!(!h.is_finished(), "the key inside the new guard was ignored");
+    std::thread::sleep(guard + Duration::from_millis(100));
+    if h.is_finished() {
+        panic!(
+            "the key inside the new guard was taken: {:?}",
+            h.join().unwrap()
+        );
+    }
     assert_eq!(x.decisions().len(), 0);
     x.press(b"d");
     assert_eq!(deny_reason(&h.join().unwrap()), "user_cancelled");

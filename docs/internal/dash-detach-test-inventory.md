@@ -335,7 +335,7 @@ Each was a fault in the test, not in the behavior it checks. Nothing was loosene
 - `det_005` form test: after each detach it waits for the list's header and `> formed`. The status line also contains `formed`, so a wait on that alone could pass while still attached (CI, kernel 6.7).
 - `q_012` nothing attached: waits for the `denied_noninteractive` record, which can land just after the 403 (CI, macos-26).
 - `att_016` watching: `api` asks only after its log shows `dash.connected`, not after a 5 s sleep; and the dash quits while `api`'s prompt is open, since `q` asks only then (DASH-UI-007). Both raced under load on al-k68.
-- `gate_dash` `ui_011_redraw_restarts_the_input_guard`: times the guard from the redraw being written, not from the `redraw()` call, as its sibling test does (CI, macos-15-intel).
+- `gate_dash` `ui_011_redraw_restarts_the_input_guard`: a 1 s guard, the first guard run out before the redraw, and the key pressed as soon as the redraw is written. With the 150 ms guard, a 50 ms sleep on a macOS CI runner overslept past the guard (all three macOS runners). Removing the restart from the gate makes it fail (`Allow(Some(Once))`).
 
 ## Phase 6: results
 
