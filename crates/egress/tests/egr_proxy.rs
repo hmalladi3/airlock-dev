@@ -367,6 +367,16 @@ impl ObsCfg {
     fn body(&self) -> Vec<u8> {
         self.runs().concat()
     }
+    /// The ends seen, once there is one: the client can have the last bytes before the proxy
+    /// reads the end of the upstream's framing and tells the observer.
+    fn ended(&self) -> Vec<Ended> {
+        let t0 = std::time::Instant::now();
+        while self.ends().is_empty() && t0.elapsed() < Duration::from_secs(10) {
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        self.ends()
+    }
+
     fn ends(&self) -> Vec<Ended> {
         self.calls()
             .iter()
@@ -2195,7 +2205,7 @@ fn resp_001_identity_body_passed_in_order() {
     }
     assert_eq!(cfg.heads(), [200]);
     assert_eq!(cfg.body(), b"hello world");
-    assert_eq!(cfg.ends(), [Ended::Complete]);
+    assert_eq!(cfg.ended(), [Ended::Complete]);
     assert_eq!(
         calls.last(),
         Some(&Call::End(Ended::Complete)),
@@ -2213,7 +2223,7 @@ fn resp_001_chunked_body_dechunked() {
     let (st, _, body) = observed(&e, r, &cfg);
     assert_eq!((st, body.as_slice()), (200, b"hello world".as_slice()));
     assert_eq!(cfg.body(), b"hello world");
-    assert_eq!(cfg.ends(), [Ended::Complete]);
+    assert_eq!(cfg.ended(), [Ended::Complete]);
 }
 
 // @spec EGR-RESP-001
@@ -2240,7 +2250,7 @@ fn resp_001_decoded_for_the_observer_forwarded_as_sent() {
         );
         // The observer gets the decoded body.
         assert_eq!(cfg.body(), plain, "{name}: decoded for the observer");
-        assert_eq!(cfg.ends(), [Ended::Complete], "{name}");
+        assert_eq!(cfg.ended(), [Ended::Complete], "{name}");
     }
 }
 
@@ -2346,7 +2356,7 @@ fn resp_002_short_body_is_cut_off() {
     assert_eq!(rest, b"abc");
     until("the observer is told", || !cfg.ends().is_empty());
     assert_eq!(cfg.body(), b"abc");
-    assert_eq!(cfg.ends(), [Ended::CutOff]);
+    assert_eq!(cfg.ended(), [Ended::CutOff]);
 }
 
 /// A TLS upstream for api.example.com that runs `f` on each connection after the handshake.
@@ -2383,7 +2393,7 @@ fn resp_002_corrupt_encoding_cuts_off_the_observer_only() {
     let (st, _, body) = observed(&e, reply(Some("gzip"), &junk), &cfg);
     assert_eq!(st, 200);
     assert_eq!(body, junk, "the response is forwarded as sent");
-    assert_eq!(cfg.ends(), [Ended::CutOff]);
+    assert_eq!(cfg.ended(), [Ended::CutOff]);
     assert!(
         cfg.calls()
             .iter()
@@ -2458,7 +2468,7 @@ fn resp_003_redialed_request_observed_once() {
     );
     assert_eq!(cfg.heads(), [200]);
     assert_eq!(cfg.body(), b"ok");
-    assert_eq!(cfg.ends(), [Ended::Complete]);
+    assert_eq!(cfg.ended(), [Ended::Complete]);
 }
 
 // @spec EGR-RESP-004
@@ -2477,7 +2487,7 @@ fn resp_004_runs_are_bounded() {
             .all(|r| !r.is_empty() && r.len() <= MAX_RUN)
     );
     assert_eq!(cfg.body(), plain);
-    assert_eq!(cfg.ends(), [Ended::Complete]);
+    assert_eq!(cfg.ended(), [Ended::Complete]);
 }
 
 // @spec EGR-RESP-004
@@ -2502,7 +2512,7 @@ fn resp_004_decompression_bomb_cut_off_at_the_limit() {
         "never past the limit: {}",
         cfg.body().len()
     );
-    assert_eq!(cfg.ends(), [Ended::CutOff]);
+    assert_eq!(cfg.ended(), [Ended::CutOff]);
 }
 
 // @spec EGR-RESP-004
@@ -2706,7 +2716,7 @@ fn resp_002_client_gone_is_cut_off() {
     let _ = t.sock.shutdown(Shutdown::Both);
     drop(t);
     until("the observer is told", || !cfg.ends().is_empty());
-    assert_eq!(cfg.ends(), [Ended::CutOff]);
+    assert_eq!(cfg.ended(), [Ended::CutOff]);
 }
 
 // ---------------------------------------------------------------------------------------------
