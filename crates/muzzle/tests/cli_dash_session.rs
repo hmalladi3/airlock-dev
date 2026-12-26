@@ -547,10 +547,11 @@ fn reg_006_a_starting_session_sweeps_stale_entries_only() -> Result<(), Failed> 
 // @spec DASH-NAME-001
 fn name_001_default_names_and_collisions() -> Result<(), Failed> {
     let w = world();
-    let a = spawn(&w, &[], &["--non-interactive"], "sleep 3000");
+    // Each session outlives the reads of its facts file with room for a slow runner.
+    let a = spawn(&w, &[], &["--non-interactive"], "sleep 8000");
     let run = w.run_dir();
     let a_id = wait_sock(&run, &[])?;
-    let b = spawn(&w, &[], &["--non-interactive"], "sleep 1000");
+    let b = spawn(&w, &[], &["--non-interactive"], "sleep 6000");
     let b_id = wait_sock(&run, std::slice::from_ref(&a_id))?;
     let fact = |id: &str| -> Value {
         serde_json::from_str(&std::fs::read_to_string(run.join(format!("{id}.json"))).unwrap())
@@ -565,7 +566,7 @@ fn name_001_default_names_and_collisions() -> Result<(), Failed> {
     finish(b);
     finish(a);
     // With the other gone, the name is free again.
-    let c = spawn(&w, &[], &["--non-interactive"], "sleep 800");
+    let c = spawn(&w, &[], &["--non-interactive"], "sleep 5000");
     let c_id = wait_sock(&run, &[])?;
     check(fact(&c_id)["name"] == "proj", "free again")?;
     finish(c);

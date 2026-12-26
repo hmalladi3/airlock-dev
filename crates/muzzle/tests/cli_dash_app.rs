@@ -1879,3 +1879,35 @@ fn ui_004_summary_counts_are_singular_for_one() {
         "exit 3 · 5 allowed, 0 denied, 0 prompts"
     );
 }
+
+// ---------------------------------------------------------------------------------------------
+// DASH-STAT-001's CPU rule: a process tree's CPU includes children that already exited
+
+// @spec DASH-STAT-001
+#[test]
+fn stat_001_cpu_counts_children_that_ran_and_were_reaped() {
+    use std::io::BufRead;
+    // The outer shell runs a CPU-bound child to completion, says so, then sleeps.
+    let mut c = std::process::Command::new("/bin/sh")
+        .args([
+            "-c",
+            "/bin/sh -c 'i=0; while [ $i -lt 400000 ]; do i=$((i+1)); done'; echo done; sleep 20",
+        ])
+        .stdout(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut line = String::new();
+    std::io::BufReader::new(c.stdout.take().unwrap())
+        .read_line(&mut line)
+        .unwrap();
+    assert_eq!(line.trim(), "done");
+    let p = muzzle_cli::proctree::read(&[c.id() as i32]);
+    let _ = c.kill();
+    let _ = c.wait();
+    assert_eq!(p.len(), 1);
+    assert!(
+        p[0].cpu >= Duration::from_millis(100),
+        "the reaped child's CPU is counted: {:?}",
+        p[0].cpu
+    );
+}

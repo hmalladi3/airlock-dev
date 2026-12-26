@@ -83,7 +83,7 @@ Three sections, re-sorted live:
 | Section | A session is here when |
 |---|---|
 | **Needs attention** | it has an open prompt, an unacknowledged denial burst, an unresolved guard item, or the flood guard is active |
-| **Working** | not in attention, and within the last 10 s: a request to one of the agent's **model hosts** was in flight, any request went through the proxy, or the session's process tree used more than 2 % of one CPU on average |
+| **Working** | not in attention, and within the last 10 s: a request to one of the agent's **model hosts** was in flight, any request went through the proxy, or the session's process tree used more than 2 % of one CPU on average (children that already exited count, so a build of many short processes reads as Working) |
 | **Idle** | alive and none of the above |
 
 Ended sessions stay at the bottom, dimmed, with their exit status and the summary counts, until dismissed (`x`) or the dash exits.

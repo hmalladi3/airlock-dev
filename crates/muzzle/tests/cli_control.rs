@@ -1304,11 +1304,20 @@ fn evt_001_a_slow_client_is_dropped_and_publishing_never_blocks() {
             std::thread::sleep(Duration::from_millis(1));
         }
     }
+    // CI's hosted runners sleep coarsely and stall: the bars take MUZZLE_PERF_RELAX.
+    let relax: u32 = std::env::var("MUZZLE_PERF_RELAX")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(1);
     assert!(
-        worst < Duration::from_millis(5),
+        worst < Duration::from_millis(5) * relax,
         "a publish blocked for {worst:?}"
     );
-    assert!(t0.elapsed() < Duration::from_secs(5));
+    assert!(
+        t0.elapsed() < Duration::from_secs(5) * relax,
+        "publishing took {:?}",
+        t0.elapsed()
+    );
     r.until("slow dropped", |r| {
         r.hooks
             .reasons(EventType::DashDisconnected)

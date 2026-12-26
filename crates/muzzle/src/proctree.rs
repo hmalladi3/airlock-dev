@@ -39,7 +39,8 @@ fn one(pid: i32) -> Option<Proc> {
     let num = |i: usize| f.get(i - 3).and_then(|v| v.parse::<u64>().ok());
     // SAFETY: sysconf has no failure mode that matters here.
     let tck = unsafe { libc::sysconf(libc::_SC_CLK_TCK) }.max(1) as u64;
-    let cpu_ticks = num(14)? + num(15)?;
+    // utime + stime, and cutime + cstime: reaped children's CPU counts (DASH-STAT-001).
+    let cpu_ticks = num(14)? + num(15)? + num(16)? + num(17)?;
     let start_ticks = num(22)?;
     let btime = boot_time_s()?;
     Some(Proc {
@@ -101,7 +102,9 @@ fn one(pid: i32) -> Option<Proc> {
         let mut tb = libc::mach_timebase_info { numer: 0, denom: 0 };
         // SAFETY: fills the timebase.
         unsafe { libc::mach_timebase_info(&mut tb) };
-        let ticks = r.ri_user_time + r.ri_system_time;
+        // Its own CPU and its reaped children's (DASH-STAT-001).
+        let ticks =
+            r.ri_user_time + r.ri_system_time + r.ri_child_user_time + r.ri_child_system_time;
         let ns = if tb.denom == 0 {
             ticks
         } else {
