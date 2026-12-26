@@ -472,6 +472,12 @@ impl Term {
                 if libc::ioctl(0, libc::TIOCSCTTY.into(), 0) < 0 {
                     return Err(std::io::Error::last_os_error());
                 }
+                // A terminal's shell starts with the default signal actions; a harness run as
+                // a background job inherits SIGINT and SIGQUIT ignored, and Ctrl-C would do
+                // nothing.
+                for s in [libc::SIGINT, libc::SIGQUIT, libc::SIGTERM, libc::SIGHUP] {
+                    libc::signal(s, libc::SIG_DFL);
+                }
                 Ok(())
             });
         }
