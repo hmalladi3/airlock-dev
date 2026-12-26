@@ -2,14 +2,14 @@
 
 ## Context and Design Philosophy
 
-`muzzle dash` is one terminal view of every muzzled session on the machine (HLD Approach 6, Goal 8). It answers two questions for a developer running many agents: *which session needs me*, and *what did muzzle stop*. It also holds one approval inbox for all of them.
+`muzzle dash` is one terminal view of every muzzled session on the machine (HLD Approach 6, Goal 8). It answers two questions for a developer running many agents: *which session needs me*, and *what did muzzle stop*. It also holds one approval inbox for all of them, and it is where sessions are run from: start one, attach to its terminal, detach back to the list, stop it (*Detached Sessions and Attach*).
 
-It looks at what muzzle itself observes: requests, the process tree, prompts, denials and guard events. It never reads an agent's transcript, never calls a model and never steers an agent, so it works the same for Claude Code, Codex or a shell script. Agent-specific views such as `claude agents` cover the conversation: people use either, both or neither.
+It looks at what muzzle itself observes: requests, the process tree, prompts, denials and guard events, and, while attached, the terminal the person is looking at. It never reads an agent's transcript, never calls a model and never types into an agent on its own (only the person at an attached terminal does), so it works the same for Claude Code, Codex or a shell script. Agent-specific views such as `claude agents` cover the conversation: people use either, both or neither.
 
 Three rules shape the design:
 - **Only a person answers.** The approval channel is out of every agent's reach (*Security of the channel*). No MCP tool, and no other agent-reachable path, can approve.
 - **The dash adds a place to answer; it doesn't take one away.** The terminal overlay (GATE § Break-Glass Prompt) stays. The first answer wins, wherever it comes from.
-- **The dash can't slow a session down.** A session never waits on a dash client: a slow or stuck client is dropped, never waited for (*Event stream*).
+- **The dash can't slow a session down.** A session never waits on a dash client: a slow or stuck client is dropped, never waited for (*Event stream*); a slow attached terminal is repainted from the screen model, never waited for (*Attach*).
 
 Per-session control sockets, not a broker daemon or polled files (HLD § Decided).
 
@@ -21,7 +21,7 @@ Every session with a supervisor (every `muzzle run`) registers in the **run dir*
 - **Socket path length.** `sun_path` holds 104 bytes on macOS and 108 on Linux. When `<state dir>/run/<session id>.sock` would be longer, the run dir moves to a short location that every sandbox also denies: on macOS `<Darwin user temp dir>/muzzle-run/` (the `confstr(_CS_DARWIN_USER_TEMP_DIR)` dir, already denied apart from `xcrun_db`); on Linux `$XDG_RUNTIME_DIR/muzzle/` when that is set, owned by the user and `0700` (no sandbox grant names `/run` or `$XDG_RUNTIME_DIR`, so Landlock and the connect supervisor deny it; checked in the code 2026-12-25, tested in a VM in Phase 5). The chosen dir is written to `<state dir>/run-dir` so the dash finds it. If neither fits, the session starts without a socket and prints one warning; the dash can't see it.
 - **Entries per session** (file name = session ID):
   - `<id>.sock`: the control socket, bound by the supervisor before the agent spawns, mode `0600`.
-  - `<id>.json`: static facts, written once with an exclusive temp file renamed into place: session ID, sigil, name, description, project path, agent command (`argv[0]` basename and the argument count, never the arguments: prompts can hold secrets), supervisor pid, start time, interactive or not.
+  - `<id>.json`: static facts, written once with an exclusive temp file renamed into place: session ID, sigil, name, description, project path, agent command (`argv[0]` basename and the argument count, never the arguments: prompts can hold secrets), supervisor pid, start time, interactive or not, and detached or not (only a detached session can be attached).
   - `<id>.lock`: an exclusive `flock` the supervisor holds for its lifetime (close-on-exec), as the guard's per-session files do (GATE § Several sessions, one git dir). A session is **live** while its lock can't be taken.
 - **Each entry appears complete.** Another process (a dash, a sweeping session) may look at any moment, so every entry is made under a temporary name (`.<id>.…`) and renamed into place only when finished: the lock first, already locked; then the facts; then the socket, already `0600` and listening. A visible lock is always held, and a visible socket always has its facts and accepts connections.
 - **End:** at shutdown, after the seal, the supervisor removes its three entries, socket first and lock last.
@@ -44,6 +44,8 @@ A Unix stream socket carrying newline-delimited JSON, one message per line, at m
 - `rename {name?, desc?}`
 - `ack {item}`: dismisses an attention item (*Attention*).
 - `flood_override {}`: ends the flood guard's auto-deny period, as `k` does at the terminal (in the dash the key is `F`).
+- `stop {}`: ends the session (*Stop*).
+- `attach {cols, rows}`, then `in {data}`, `resize {cols, rows}`, `detach {}`: an attach connection (*Attach*). `data` is base64.
 
 **Session → client:**
 - `welcome {version, snapshot}`: the full current state: the `<id>.json` facts, status, every open prompt, unacknowledged attention items, and the last 50 feed entries.
@@ -52,6 +54,7 @@ A Unix stream socket carrying newline-delimited JSON, one message per line, at m
 - `feed {time, kind, ...}`: a denial (host, rule, reason code and plain reason) or a guard event (kind, path, `shared_gitdir`).
 - `status {state, detail}` (*Status*).
 - `renamed {name, desc}`, `ended {exit, summary}`.
+- On an attach connection: `attached {cols, rows}`, `out {data}` (base64, at most 16 KiB of terminal bytes each), `detached {reason, exit?}` (`reason`: `client`, `taken_over`, `ended`).
 - `error {code, message}`, followed by close for protocol errors.
 
 **Version:** the dash and the session both send their protocol version; a session refuses a client whose major version differs, with `error {code: "version"}` naming both versions.
@@ -64,7 +67,7 @@ An agent runs with the developer's uid, so a uid check alone would let it answer
 2. **Peer check on accept.** `getpeereid` / `LOCAL_PEERPID` on macOS, `SO_PEERCRED` on Linux: the peer's uid must be the session's, and the peer must not be sandboxed: on macOS `sandbox_check(pid, NULL, 0)` reports no sandbox; on Linux `/proc/<pid>/status` must not show `Seccomp: 2` or `NoNewPrivs: 1`, which every muzzle agent has (a dash run inside another seccomp sandbox, such as a Flatpak terminal or a systemd unit with `NoNewPrivileges`, is refused too, and told why). The pid is read at accept and the check is a hardening layer, not the boundary (pid reuse). On Linux it can't see an agent whose connect the connect supervisor makes for it (an allowed Unix-socket connect): `SO_PEERCRED` then names the supervisor, which isn't sandboxed. Such an agent still has no token, and the run dir is outside every grant, so it is refused all the same.
 3. **Token.** `muzzle dash` creates `<state dir>/run/dash.token` (32 random bytes, `0600`, exclusive create) when it's missing and sends it in `hello`; the session reads the file and compares in constant time. The token never enters any agent's environment or any file the sandbox can read. Deleting the file revokes every dash; the next dash makes a new one. Two dashes starting together race on the exclusive create: the one that loses gets `EEXIST`, and reads the file the winner wrote (retrying the read for up to 1 s while it is still shorter than 32 bytes).
 
-A failed check closes the connection without reading further, and the session records `dash.refused` with the reason (`uid`, `sandboxed`, `token`, `version`, `timeout`). Accepted clients are recorded as `dash.connected` and `dash.disconnected`.
+The same checks guard every message type. An attach is the strongest thing a client can do (typing into the agent's terminal), but it needs nothing an answer doesn't: whoever passes them can already approve any prompt. A failed check closes the connection without reading further, and the session records `dash.refused` with the reason (`uid`, `sandboxed`, `token`, `version`, `timeout`). Accepted clients are recorded as `dash.connected` and `dash.disconnected`.
 
 ## Prompts from the Dash (cross-segment: GATE § Break-Glass Prompt)
 
@@ -76,6 +79,33 @@ A failed check closes the connection without reading further, and the session re
 - **The last dash leaves.** When the last connected dash disconnects while prompts are open: a session without a terminal denies them at once (`dash_disconnected`, plain reason "the dashboard closed before anyone answered"); an interactive session moves them back to the terminal timeout, counted from when each opened, and denies any already past it (`timeout`).
 - **Degraded audit log:** the session still accepts a dash, view-only: it shows under Needs attention as `audit log failing`, and answers are refused (every prompt is denied anyway, AUD-FAIL-003). Refusing the dash would hide the problem.
 - **Queue and flood rules stay per session** (GATE § Queuing): a prompt queued while a dash is connected counts as shown for the flood guard, and a dash `deny` counts toward the repeated-denial rule; the 32-key cap, deduplication, `auto_denied_repeat`, and the flood guard (more than 10 prompts opened in 60 s). The flood notice and its `k` override appear in the dash as an attention item.
+
+## Detached Sessions and Attach (cross-segment: PROC § Pty Relay, CLI § `muzzle run`, GATE § Break-Glass Prompt)
+
+### Starting
+
+- **`muzzle run --detach [run options] -- <cmd>`** runs in two parts. The **foreground part** runs in the caller's terminal and does everything that may need the developer: the project-policy review, Claude sign-in, the certificate offer, and every pre-spawn check that can fail with 125. It then starts the **supervisor**: muzzle re-executes itself (a fresh process, so no threads are forked) in a new session (`setsid`), with stdin, stdout and stderr on `/dev/null`, the same options, and `--trust-policy` pinned to the hash of the policy the foreground part accepted, so a file changed in between aborts. The foreground part waits on a pipe until the supervisor reports the agent spawned (or its abort code and reason), prints the startup line and `attach: muzzle attach <name>`, and exits 0, or with the supervisor's 125, 126 or 127. A supervisor that reports nothing within 30 s is killed, and the foreground part exits 125 saying so.
+- **The supervisor** is a normal session with a pty and no developer terminal: the relay copies the agent's output into the screen model and to the attached terminal, if any. Its notices and its session-end summary go to the audit log and the `ended` message; nothing is printed. `SIGHUP` keeps its meaning (shutdown), since no terminal can send it.
+- **Pty size** at start: the caller's terminal size, else 120×40. Each attach resizes the pty to the attached terminal (clamped to 500×200).
+- **From the dash:** `n` opens a form: directory (default: the dash's working directory), command (default: the last one started from this dash, else `claude`), name and description (defaults as in *Names*). `Enter` leaves the dash's screen and runs `muzzle run --detach` in the dash's own terminal, so a policy review or sign-in happens right there, as it would in a shell. On success the dash attaches to the new session at once; on failure it shows the reason and goes back to the list. The command line typed in the form is passed to `muzzle run` and not kept: the dash remembers only the last command's name and arguments in memory, for the next form.
+
+### Attach
+
+- **Who can be attached:** detached sessions only. A session started in a terminal without `--detach` is shown but answers `attach` with `error {code: "not_attachable"}`; the dash says to use its own terminal.
+- **Connection:** an attach is its own connection (`hello`, then `attach {cols, rows}`), so terminal bytes never queue behind events. The session resizes the pty, replies `attached`, and sends a **repaint**: the screen model's contents and the agent's terminal modes (alternate screen, cursor, bracketed paste, mouse reporting, application keys) as one `out` sequence, so the attached terminal shows exactly the current screen.
+- **Relay:** `in` bytes are written to the pty master as typed; `resize` resizes the pty; `out` carries the agent's output as it arrives. Nothing is translated: the attached terminal is the agent's terminal.
+- **One at a time.** A new attach takes over: the previous one gets `detached {reason: "taken_over"}`. Event connections are unaffected; up to 8 clients still applies to all connections together.
+- **Never waits on the terminal.** Output for the attached terminal is buffered up to 1 MiB. Past that, the buffer is dropped and replaced by a fresh repaint from the screen model, so a slow or stopped terminal never blocks the agent and never sees a garbled screen.
+- **The attached view.** The attaching client (the dash or `muzzle attach`) draws the agent's screen from its own screen model fed by `out`, as tmux does, so the agent can never overwrite or scroll away the client's **status line**, the terminal's bottom row: the session's name and sigil, how many other sessions need attention and how many prompts are waiting, and the detach key, for example `shop·K7QF · 1 prompt waiting in api · Ctrl-] detach`. The pty is one row shorter than the terminal. The client passes the agent's terminal modes (mouse reporting, bracketed paste, cursor keys), its bell and its window title through to the real terminal; other sequences take effect only on the client's model. Redraws are diffs of the model, so a keystroke's echo costs one small write.
+- **Detach key** (`Ctrl-]` by default; `[dash] detach_key` in user config, `ctrl-` plus one of `]\^_` or a letter not used by common agents). The attaching client (the dash or `muzzle attach`) watches its own input for the key, never forwards it, and sends `detach`. The session keeps running.
+- **Prompts while attached.** The attached terminal is the session's terminal: GATE's overlay is drawn there, with its 400 ms input guard, as it is in an interactive session, and the dash inbox shows the same prompt (first answer wins). With nothing attached, the session follows the rules for a session without a terminal: prompts wait in a connected dash, else they are denied at once. A detach while the overlay is up closes the overlay and leaves the prompt to the dash, as when the last terminal leaves.
+- **The session ends while attached:** the attached terminal gets the last output, then `detached {reason: "ended", exit}`; the dash shows the list with the ended row, `muzzle attach` prints the summary and exits with the agent's status.
+- **The connection drops** without `detached` (the supervisor died, or the client did): the session treats it as a detach (`attach.ended` reason `closed`), and the client restores its terminal and says the session is gone; `muzzle attach` exits 1. A dash that exits or is killed while attached is a dropped connection: its sessions keep running.
+- **`muzzle attach <name | sigil | session-ID prefix>`** from any terminal on the host (not inside a session, like `muzzle dash`): finds the live session (exact name, then sigil, then ID prefix; more than one match lists them and exits 2), attaches with the same token (creating it as the dash does), and restores the terminal on every exit path. Exit codes: 0 after a detach, the agent's status if the session ended while attached, 1 if no live session matches or it can't be attached.
+
+### Stop
+
+- `X` on a live session asks `Stop <name>? y/n`; `y` sends `stop`. The session runs PROC's normal shutdown (the process tree is signalled, then killed after the grace period) with reason `stopped`, seals its audit log, and sends `ended`. Any session can be stopped, detached or not; an interactive session's own terminal then shows the session-end summary as after any shutdown.
 
 ## Status
 
@@ -104,8 +134,9 @@ Ended sessions stay at the bottom, dimmed, with their exit status and the summar
 
 - `muzzle dash` runs on the host, outside any session (it refuses to start inside one, detected as nested sessions are (`MUZZLE_SESSION`, CLI), exit 2 with a one-line reason).
 - **Discovery:** it watches the run dir (kqueue on macOS, inotify on Linux) and rescans every 2 s, so sessions started after the dash opened appear within 2 s, usually at once. It connects to each new socket, checks stale ones as above, and reconnects with backoff (100 ms doubling to 5 s) to a live session whose connection dropped.
-- **Layout:** the session list on the left (sections, name, agent, status detail, sigil, age), the selected session's detail on the right: its open prompts in full, then its feed (last 50). Idle rows show no status detail, so they read as idle. When a session opens a prompt and the selected session has none open, the selection moves to the asking session (not while a rename, description or confirmation is being typed, which would retarget it); the 400 ms guard starts from the move. `↑`/`↓` or `j`/`k` select a session, `Tab` cycles its prompts, `o`/`s`/`a`/`d` answer, `r` rename, `e` describe, `x` acknowledge or dismiss, `F` end a flood guard's auto-deny, `?` help, `q` quits. Quitting with prompts open asks for confirmation, because sessions without a terminal will deny them.
-- **Terminal handling:** alternate screen, raw mode restored on every exit path (panic, signal), redraw on resize. All session-supplied text is sanitized before drawing.
+- **Layout:** the session list on the left (sections, name, agent, status detail, sigil, age), the selected session's detail on the right: its open prompts in full, then its feed (last 50). Idle rows show no status detail, so they read as idle. When a session opens a prompt and the selected session has none open, the selection moves to the asking session (not while a rename, description or confirmation is being typed, which would retarget it); the 400 ms guard starts from the move. `↑`/`↓` or `j`/`k` select a session, `Tab` cycles its prompts, `o`/`s`/`a`/`d` answer, `r` rename, `e` describe, `x` acknowledge or dismiss, `F` end a flood guard's auto-deny, `n` new session, `Enter` attach, `X` stop, `?` help, `q` quits. Detached rows carry a marker, so it is clear which can be attached. Quitting with prompts open asks for confirmation, because sessions without a terminal will deny them.
+- **Terminal handling:** alternate screen, raw mode restored on every exit path (panic, signal), redraw on resize. All session-supplied text is sanitized before drawing, except an attached session's terminal bytes, which are the agent's own terminal by design.
+- **While attached** the dash leaves its alternate screen and hands its terminal to the session; it keeps every other connection and its model up to date, and redraws its list on detach. Quitting the dash while attached isn't possible: detach first.
 - **Rendering:** no TUI library. `render::lines(model, width, height, now)` builds the screen as plain lines (session strings escaped first, styling added after truncation, so a cut never splits an escape), and the terminal layer repaints only the lines that changed. Raw mode is `termios` through `libc`, already a dependency. A widget library (`ratatui` with `crossterm`) was the first plan; one screen of lists and text didn't need it, and no new dependency is added.
 - **Sessions it can't see:** sessions started by a muzzle without the dash (before this release) have no socket and don't appear. The guide says so.
 
@@ -113,6 +144,7 @@ Ended sessions stay at the bottom, dimmed, with their exit status and the summar
 
 - The supervisor keeps, per connected client, a bounded queue of 1 024 messages. The proxy, GATE and the guard hand events to a fan-out that never blocks: when a client's queue is full, that client is disconnected (`dash.disconnected` with reason `slow`), and it resyncs from `welcome` on reconnect.
 - At most 8 clients per session; a ninth gets `error {code: "busy"}`.
+- The attached terminal's output doesn't go through this queue (*Attach*: its own 1 MiB buffer, repainted on overflow).
 - With no client connected, nothing is buffered and nothing is sampled: a session nobody watches pays only the accept loop.
 
 ## Non-Functional Targets
@@ -121,10 +153,12 @@ Ended sessions stay at the bottom, dimmed, with their exit status and the summar
 - With 100 live sessions and no events, the dash uses under 1 % of one CPU and under 30 MB RSS.
 - A connected dash adds no more than 5 % to the proxy's per-request latency (HLD: < 1 ms), measured with the bench's request loop.
 - Idle session cost with no dash: unchanged start-up bar; RSS within the HLD's 15 MB.
+- Attached terminal (HLD): the relay through an attach adds < 1 ms at p99 per keystroke and per output chunk over a session's own terminal; attach shows the current screen in < 100 ms. Measured on the reference hardware with a fake agent echoing input.
+- A detached supervisor, screen model included, stays within the HLD's 15 MB idle RSS; its pre-spawn setup keeps the 5 ms bar (the foreground part's review and checks are not pre-spawn work of the session).
 
 ## Audit
 
-New events: `dash.connected`, `dash.disconnected` (reason: `closed`, `slow`, `shutdown`), `dash.refused` (reason), `session.renamed`. `gate.decision` gains `via` (`terminal`, `dash`, `system`). New reason code `dash_disconnected`.
+New events: `dash.connected`, `dash.disconnected` (reason: `closed`, `slow`, `shutdown`), `dash.refused` (reason), `session.renamed`, `attach.started`, `attach.ended` (reason: `client`, `taken_over`, `ended`, `closed`), `session.stopped` (the dash's pid). Attached terminal bytes are never written to the audit log. `gate.decision` gains `via` (`terminal`, `dash`, `system`). New reason code `dash_disconnected`.
 
 ## Decisions & Alternatives
 
@@ -136,15 +170,23 @@ New events: `dash.connected`, `dash.disconnected` (reason: `closed`, `slow`, `sh
 | Non-interactive sessions | Wait while a dash is connected | Always deny | The point of the dash: background agents get answered. |
 | Status | Model-request, request and CPU signals; process facts as detail | Process-tree states | The tree can't tell waiting from watching (spike). |
 | Agent arguments in the registry | Command name only | Full argv | Prompts passed as arguments can hold secrets. |
+| Detach | Foreground part, then a re-executed supervisor with the reviewed policy's hash pinned | `fork` after setup; reviewing in the supervisor | A fork after the proxy's threads start is unsafe; the review needs the caller's terminal. |
+| Screen for attach | A screen model in the supervisor (`vt100` crate, MIT, depends on `vte`) | Writing our own; asking the agent to repaint (`SIGWINCH`); replaying recent raw output | Exact screen at once for any program; a full emulator is weeks of work; agents that don't repaint would show nothing; replayed bytes garble. The one new dependency. |
+| Attach transport | Its own connection on the same socket, NDJSON with base64 | A raw byte mode after `attach` | One framing and one parser; base64's third more bytes is nothing at terminal rates. |
+| Slow attached terminal | Drop the buffer and repaint from the model | Block the agent; disconnect | Never waits, never garbles, never loses the session. |
+| Several attachers | One; a new one takes over | Several, shared input | Two people typing into one agent is a bug, not a feature. |
+| Other sessions' prompts while attached | A status line on the terminal's bottom row, drawn by the client from its own screen model | Terminal bell; nothing | User choice 2026-12-26: always visible, and it shows the detach key. Drawing from a model is what keeps an agent's scrolling or scroll-region reset from moving it. |
 
 ## Open Questions & Future Decisions
 
 - Read-only `muzzle mcp` over the same stream (HLD Components): later, never with `answer`.
 - A dash-side notification (terminal bell or OS notification) when something enters Needs attention.
 - How shared-git-dir guard events are shown, once the parked guard-attribution design is settled.
+- Detaching a session started without `--detach` (HLD: deferred).
+- Scrollback for an attached terminal: v1 shows the current screen only.
 
 ## References
 
 - HLD: Approach 3 and 6, Goal 8, Threat model boundary, Decided (per-session control sockets).
 - GATE: Break-Glass Prompt (presentation, choices, lifecycle, queuing), Project Guard.
-- PROC: process tracker, pty relay. POL: state dir, protected paths. LNX/MAC: Unix-socket connect rules. AUD: events, session index. CLI: `run` options.
+- PROC: process tracker, pty relay, shutdown. POL: state dir, protected paths, project review. LNX/MAC: Unix-socket connect rules. AUD: events, session index. CLI: `run` options (`--detach`), `attach`, exit codes, Interactive.
