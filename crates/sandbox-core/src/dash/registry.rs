@@ -250,9 +250,18 @@ pub fn register(
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
         Err(e) => return Err(e),
     }
-    let listener = std::os::unix::net::UnixListener::bind(&sock)?;
-    std::fs::set_permissions(&sock, std::fs::Permissions::from_mode(0o600))?;
+    // Facts first: a socket that can be seen always has its facts (DASH-REG-001).
     reg.rewrite(facts)?;
+    let bound = std::os::unix::net::UnixListener::bind(&sock).and_then(|l| {
+        std::fs::set_permissions(&sock, std::fs::Permissions::from_mode(0o600)).map(|()| l)
+    });
+    let listener = match bound {
+        Ok(l) => l,
+        Err(e) => {
+            reg.remove();
+            return Err(e);
+        }
+    };
     if dir != state_dir.join("run") {
         std::fs::create_dir_all(state_dir)?;
         write_atomic(
