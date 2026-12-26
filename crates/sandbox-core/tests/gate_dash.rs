@@ -325,9 +325,11 @@ impl T {
     }
 }
 
+/// `d` was measured from when the test noticed the start (it polls), so it can fall short of
+/// `want` by that lag; 100 ms covers a loaded CI runner.
 fn within(d: Duration, want: Duration) {
     assert!(
-        d + Duration::from_millis(20) >= want && d <= want + SLACK,
+        d + Duration::from_millis(100) >= want && d <= want + SLACK,
         "took {d:?}, want about {want:?}"
     );
 }
