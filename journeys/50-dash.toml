@@ -49,13 +49,14 @@ setup = ["mkdir -p ~/shop"]
 steps = [
   { run = "cd ~/shop && (muzzle run --non-interactive -- claude -p 'pause' >/dev/null 2>&1 &) && sleep 1 && (muzzle run --non-interactive -- claude -p 'pause' >/dev/null 2>&1 &) && muzzle dash", cols = 120 },
   { expect = "shop·", timeout = 10 },
+  # Either session may be the one selected: clear its name, then type a new one.
   { send = "r" },
-  { send = "-renamed\r" },
-  { expect = "shop-renamed", timeout = 5 },
+  { send = "\u007f\u007f\u007f\u007f\u007f\u007f\u007f\u007f\u007f\u007f\u007f\u007f\u007f\u007f\u007frenamed-shop\r" },
+  { expect = "renamed-shop", timeout = 5 },
   { expect = "exit", timeout = 30 },
   { send = "q" },
   { exit = 0 },
-  { sh = "muzzle sessions", has = ["shop-renamed"] },
+  { sh = "muzzle sessions", has = ["renamed-shop"] },
 ]
 
 [[journey]]
