@@ -332,6 +332,9 @@ Each was a fault in the test, not in the behavior it checks. Nothing was loosene
 - `World` (detach suite) stops its sessions on drop, so a failed test leaves no supervisor behind.
 - `cli_dash_session` `reg_001_004`: expects eleven facts, with `detached` false (DASH-REG-004).
 - `cli_dash_session` `reg_002`: ignores sockets already in the shared macOS fallback dir before its session starts. Any live session of the user's can be there.
+- `det_005` form test: after each detach it waits for the list's header and `> formed`. The status line also contains `formed`, so a wait on that alone could pass while still attached (CI, kernel 6.7).
+- `q_012` nothing attached: waits for the `denied_noninteractive` record, which can land just after the 403 (CI, macos-26).
+- `att_016` watching: `api` asks only after its log shows `dash.connected`, not after a 5 s sleep; and the dash quits while `api`'s prompt is open, since `q` asks only then (DASH-UI-007). Both raced under load on al-k68.
 
 ## Phase 6: results
 

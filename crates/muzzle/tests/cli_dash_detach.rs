@@ -1593,10 +1593,10 @@ fn q_012_detached_with_nothing_attached_denies_at_once() -> Result<(), Failed> {
     )?;
     eventually("curl finished", || !w.read("curl.done").is_empty())?;
     check(w.read("curl.txt").contains(" 403"), w.read("curl.txt"))?;
-    check(
-        w.log_text().contains("denied_noninteractive"),
-        "denied as non-interactive",
-    )?;
+    // The record can land just after the 403 reaches curl.
+    eventually("denied as non-interactive", || {
+        w.log_text().contains("denied_noninteractive")
+    })?;
     kill_session(&f);
     Ok(())
 }
@@ -1766,7 +1766,11 @@ fn det_005_the_form_starts_a_session_and_attaches_then_detach_returns_to_the_lis
     // Detach: back to the list, the new session selected and marked detached.
     d.send(CTRL_RB);
     d.wait_shown(
-        |s| s.iter().any(|l| l.contains("formed")) && !s.iter().any(|l| l == "GOT:hi"),
+        |s| {
+            s.first().is_some_and(|l| l.starts_with("muzzle dash ·"))
+                && s.iter().any(|l| l.contains("> formed"))
+                && !s.iter().any(|l| l == "GOT:hi")
+        },
         "the list",
     )?;
     check(
@@ -1779,8 +1783,14 @@ fn det_005_the_form_starts_a_session_and_attaches_then_detach_returns_to_the_lis
     d.send(b"\r");
     d.wait_shown(|s| s.iter().any(|l| l == "GOT:hi"), "the repaint")?;
     d.send(CTRL_RB);
-    // X then y stops it.
-    d.wait_shown(|s| s.iter().any(|l| l.contains("formed")), "the list")?;
+    // X then y stops it. The status line also says "formed", so wait for the list's header.
+    d.wait_shown(
+        |s| {
+            s.first().is_some_and(|l| l.starts_with("muzzle dash ·"))
+                && s.iter().any(|l| l.contains("> formed"))
+        },
+        "the list",
+    )?;
     d.send(b"X");
     d.wait_for("Stop formed? y/n", Duration::from_secs(5))?;
     d.send(b"y");
@@ -1903,13 +1913,18 @@ fn att_016_while_attached_the_dash_keeps_watching_other_sessions() -> Result<(),
     d.wait_shown(|s| s.iter().any(|l| l == "READY"), "attached")?;
     // A second session appears and asks while the dash is attached elsewhere: it waits (a dash
     // is connected to it) and the status line counts it.
-    let (_, other) = started(
+    let (api, other) = started(
         &w,
         "api",
-        // The delay lets the dash's rescan (2 s) connect first: with nothing attached and no dash,
-        // a detached session denies at once (GATE-Q-012).
-        "sleep 5; /usr/bin/curl -sv --max-time 60 https://elsewhere.example/ 2> c.txt; echo done > c.done; exec sleep 60",
+        // It asks only once the dash's rescan has connected to it: with nothing attached and no
+        // dash, a detached session denies at once (GATE-Q-012).
+        "until [ -e go ]; do sleep 0.1; done; /usr/bin/curl -sv --max-time 60 https://elsewhere.example/ 2> c.txt; echo done > c.done; exec sleep 60",
     )?;
+    let api_log = w.state().join("sessions").join(format!("{api}.jsonl"));
+    eventually("the dash connected to api", || {
+        std::fs::read_to_string(&api_log).is_ok_and(|t| t.contains("\"dash.connected\""))
+    })?;
+    std::fs::write(w.file("go"), "").unwrap();
     d.wait_shown(
         |s| {
             s.last()
@@ -1930,12 +1945,13 @@ fn att_016_while_attached_the_dash_keeps_watching_other_sessions() -> Result<(),
     )?;
     d.send(b"k");
     d.wait_for("elsewhere.example", Duration::from_secs(10))?;
-    kill_session(&me);
-    kill_session(&other);
+    // Quit while api's prompt is still open, so `q` asks first (DASH-UI-007).
     d.send(b"q");
     d.wait_for("quit", Duration::from_secs(5))?;
     d.send(b"y");
     d.wait_exit(Duration::from_secs(10))?;
+    kill_session(&me);
+    kill_session(&other);
     Ok(())
 }
 
