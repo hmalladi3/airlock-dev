@@ -1007,6 +1007,15 @@ fn curl_script(w: &World, host: &str) -> (String, PathBuf, Hold) {
     )
 }
 
+/// The status the proxy answered curl's CONNECT with, from `curl -v`'s `< HTTP/1.1 NNN` line
+/// (a bare `403` can also appear in the proxy's port).
+fn proxy_status(curl: &str) -> Option<u16> {
+    curl.lines().find_map(|l| {
+        let rest = l.strip_prefix("< HTTP/")?;
+        rest.split_whitespace().nth(1)?.parse().ok()
+    })
+}
+
 // @spec DASH-PR-005, DASH-PR-001, DASH-PR-009
 fn pr_005_an_unattended_session_waits_for_the_dash() -> Result<(), Failed> {
     let w = world();
@@ -1043,7 +1052,10 @@ fn pr_005_an_unattended_session_waits_for_the_dash() -> Result<(), Failed> {
     let r = finish(c);
     check(r.code == 0, r.stderr)?;
     let curl = std::fs::read_to_string(&out).unwrap_or_default();
-    check(!curl.contains(" 403"), format!("not denied: {curl}"))?;
+    check(
+        proxy_status(&curl) != Some(403),
+        format!("not denied: {curl}"),
+    )?;
     let l = &logs(&w)[0];
     let d: Vec<_> = of_type(l, "gate.decision")
         .into_iter()
@@ -1071,7 +1083,7 @@ fn pr_007_the_dash_closing_denies_what_it_left_open() -> Result<(), Failed> {
     let r = finish(c);
     check(r.code == 0, r.stderr)?;
     let curl = std::fs::read_to_string(&out).unwrap_or_default();
-    check(curl.contains("403"), format!("denied: {curl}"))?;
+    check(proxy_status(&curl) == Some(403), format!("denied: {curl}"))?;
     let l = &logs(&w)[0];
     let d: Vec<_> = of_type(l, "gate.decision")
         .into_iter()
@@ -1095,7 +1107,7 @@ fn pr_005_without_a_dash_it_is_denied_at_once() -> Result<(), Failed> {
     check(r.code == 0, r.stderr)?;
     check(t0.elapsed() < Duration::from_secs(15), "no waiting")?;
     let curl = std::fs::read_to_string(&out).unwrap_or_default();
-    check(curl.contains("403"), curl)?;
+    check(proxy_status(&curl) == Some(403), curl)?;
     let l = &logs(&w)[0];
     let d = of_type(l, "gate.decision");
     check(
