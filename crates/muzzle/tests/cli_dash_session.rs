@@ -308,7 +308,7 @@ fn reg_001_004_entries_and_facts() -> Result<(), Failed> {
         &w,
         &[],
         &["--non-interactive", "--name", "api", "--desc", "fixes it"],
-        "sleep 3000 ; print SEKRIT-ARG",
+        &format!("sleep {} ; print SEKRIT-ARG", 3000 * slow()),
     );
     let pid = c.id();
     let run = w.run_dir();
@@ -376,7 +376,7 @@ fn reg_005_entries_go_after_the_log_is_sealed() -> Result<(), Failed> {
         &w,
         &[],
         &["--non-interactive", "--name", "sealed-one"],
-        "sleep 800",
+        &format!("sleep {}", 800 * slow()),
     );
     let run = w.run_dir();
     let id = wait_sock(&run, &[])?;
@@ -442,7 +442,12 @@ fn reg_002_a_long_state_path_uses_the_fallback() -> Result<(), Failed> {
         env.push(("XDG_RUNTIME_DIR", xdg.path().to_str().unwrap().to_string()));
     }
     let envr: Vec<(&str, &str)> = env.iter().map(|(k, v)| (*k, v.as_str())).collect();
-    let c = spawn(&w, &envr, &["--non-interactive"], "sleep 1500");
+    let c = spawn(
+        &w,
+        &envr,
+        &["--non-interactive"],
+        &format!("sleep {}", 1500 * slow()),
+    );
     let rec = w.state().join("run-dir");
     let t0 = Instant::now();
     while !rec.exists() {
@@ -521,7 +526,12 @@ fn reg_003_linux_long_path_without_xdg_runtime_dir() -> Result<(), Failed> {
 // @spec DASH-REG-006
 fn reg_006_a_starting_session_sweeps_stale_entries_only() -> Result<(), Failed> {
     let w = world();
-    let live = spawn(&w, &[], &["--non-interactive"], "sleep 3000");
+    let live = spawn(
+        &w,
+        &[],
+        &["--non-interactive"],
+        &format!("sleep {}", 3000 * slow()),
+    );
     let run = w.run_dir();
     let live_id = wait_sock(&run, &[])?;
     for f in ["STALE.sock", "STALE.json", "STALE.lock"] {
@@ -861,7 +871,7 @@ fn sec_007_a_real_client_is_recorded_in_the_session_log() -> Result<(), Failed> 
         &w,
         &[],
         &["--non-interactive", "--name", "watched"],
-        "sleep 2500",
+        &format!("sleep {}", 2500 * slow()),
     );
     let run = w.run_dir();
     let id = wait_sock(&run, &[])?;
@@ -897,7 +907,12 @@ fn sec_007_a_real_client_is_recorded_in_the_session_log() -> Result<(), Failed> 
 // @spec DASH-SEC-007, DASH-PROTO-005
 fn sec_007_a_client_at_session_end_gets_ended_and_shutdown() -> Result<(), Failed> {
     let w = world();
-    let c = spawn(&w, &[], &["--non-interactive"], "sleep 1200 ; exit 4");
+    let c = spawn(
+        &w,
+        &[],
+        &["--non-interactive"],
+        &format!("sleep {} ; exit 4", 1200 * slow()),
+    );
     let run = w.run_dir();
     let id = wait_sock(&run, &[])?;
     let tok = token::create_or_read(&w.state()).unwrap();
@@ -927,7 +942,8 @@ fn curl_script(w: &World, host: &str) -> (String, PathBuf) {
     let out = w.proj.join("curl.txt");
     (
         format!(
-            "sleep 1500 ; run /usr/bin/curl -sv --max-time 20 --stderr {} https://{host}/",
+            "sleep {} ; run /usr/bin/curl -sv --max-time 20 --stderr {} https://{host}/",
+            1500 * slow(),
             out.display()
         ),
         out,
@@ -1168,7 +1184,7 @@ fn ui_002_a_new_session_appears_within_2s_and_ends_dimmed() -> Result<(), Failed
         &w,
         &[],
         &["--non-interactive", "--name", "fresh-one"],
-        "sleep 2500",
+        &format!("sleep {}", 2500 * slow()),
     );
     let run = w.run_dir();
     wait_sock(&run, &[])?;
@@ -1284,7 +1300,12 @@ fn ui_001_the_refusal_is_one_line() -> Result<(), Failed> {
 // @spec DASH-SEC-003
 fn sec_003_a_sandboxed_dash_says_so() -> Result<(), Failed> {
     let w = world();
-    let s = spawn(&w, &[], &["--non-interactive"], "sleep 4000");
+    let s = spawn(
+        &w,
+        &[],
+        &["--non-interactive"],
+        &format!("sleep {}", 4000 * slow()),
+    );
     wait_sock(&w.run_dir(), &[])?;
     let mut c = if cfg!(target_os = "macos") {
         let mut c = Command::new("/usr/bin/sandbox-exec");
@@ -1323,7 +1344,12 @@ fn sec_003_a_sandboxed_dash_says_so() -> Result<(), Failed> {
 // @spec DASH-REG-006
 fn reg_006_a_starting_dash_sweeps_stale_entries() -> Result<(), Failed> {
     let w = world();
-    let live = spawn(&w, &[], &["--non-interactive"], "sleep 4000");
+    let live = spawn(
+        &w,
+        &[],
+        &["--non-interactive"],
+        &format!("sleep {}", 4000 * slow()),
+    );
     let run = w.run_dir();
     let live_id = wait_sock(&run, &[])?;
     for f in ["OLD.sock", "OLD.json", "OLD.lock"] {
@@ -1358,7 +1384,7 @@ fn name_004_a_rename_reaches_the_json_the_log_and_the_index() -> Result<(), Fail
         &w,
         &[],
         &["--non-interactive", "--name", "before"],
-        "sleep 2500",
+        &format!("sleep {}", 2500 * slow()),
     );
     let run = w.run_dir();
     let id = wait_sock(&run, &[])?;
@@ -1438,7 +1464,7 @@ fn stat_004_a_busy_agent_shows_as_working_from_its_cpu() -> Result<(), Failed> {
         &w,
         &[],
         &["--non-interactive"],
-        &format!("sleep 1500 ; run /bin/sh {}", busy.display()),
+        &format!("sleep {} ; run /bin/sh {}", 1500 * slow(), busy.display()),
     );
     let run = w.run_dir();
     let id = wait_sock(&run, &[])?;
@@ -1475,6 +1501,12 @@ fn stat_004_a_busy_agent_shows_as_working_from_its_cpu() -> Result<(), Failed> {
 
 // ---------------------------------------------------------------------------------------------
 // Non-functional (ignored: reference hardware, `make bench`)
+
+/// How much longer a test session lives on a slow CI runner (MUZZLE_PERF_RELAX, at most 4×), so
+/// it outlives the test's reads of its socket and facts file.
+fn slow() -> u64 {
+    u64::from(relax().min(4))
+}
 
 fn relax() -> u32 {
     std::env::var("MUZZLE_PERF_RELAX")
