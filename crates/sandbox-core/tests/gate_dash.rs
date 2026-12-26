@@ -116,7 +116,16 @@ struct T {
 
 const GUARD: Duration = Duration::from_millis(150);
 /// Scheduling slack for deadline checks on loaded CI runners.
-const SLACK: Duration = Duration::from_millis(250);
+/// CI's slow runners: MUZZLE_PERF_RELAX scales allowed lateness, never allowed earliness.
+fn relax() -> u32 {
+    std::env::var("MUZZLE_PERF_RELAX")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(1)
+}
+fn slack() -> Duration {
+    Duration::from_millis(250) * relax()
+}
 
 fn cfg() -> GateConfig {
     GateConfig {
@@ -329,7 +338,7 @@ impl T {
 /// `want` by that lag; 100 ms covers a loaded CI runner.
 fn within(d: Duration, want: Duration) {
     assert!(
-        d + Duration::from_millis(100) >= want && d <= want + SLACK,
+        d + Duration::from_millis(100) >= want && d <= want + slack(),
         "took {d:?}, want about {want:?}"
     );
 }
@@ -572,6 +581,9 @@ fn pr_002_racing_answers_resolve_once() {
             }
         };
         assert_eq!(v, want);
+        x.until("recorded", |x| {
+            !x.decisions().is_empty() && !x.closed().is_empty()
+        });
         assert_eq!(x.decisions().len(), 1);
         assert_eq!(x.closed().len(), 1);
     }
@@ -691,7 +703,7 @@ fn pr_005_non_interactive_without_a_dash_denies_at_once() {
         deny_reason(&x.net("n.example.com").join().unwrap()),
         "denied_noninteractive"
     );
-    assert!(t0.elapsed() < Duration::from_millis(500));
+    assert!(t0.elapsed() < Duration::from_millis(500) * relax());
     assert_eq!(x.opened().len(), 0);
 }
 
@@ -916,7 +928,7 @@ fn pr_007_non_interactive_prompts_are_denied_when_the_last_dash_leaves() {
         );
         assert!(!deny_body(&v).contains("dash_disconnected"), "no bare code");
     }
-    assert!(t0.elapsed() < Duration::from_millis(500));
+    assert!(t0.elapsed() < Duration::from_millis(500) * relax());
     let d = x.decisions();
     assert_eq!(d.len(), 2);
     assert!(
@@ -986,7 +998,7 @@ fn pr_007_interactive_shown_prompt_past_its_gating_timeout_is_denied_at_once() {
     x.gate.set_dashes(0);
     assert_eq!(deny_reason(&h.join().unwrap()), "timeout");
     assert!(
-        t0.elapsed() < Duration::from_millis(200),
+        t0.elapsed() < Duration::from_millis(200) * relax(),
         "{:?}",
         t0.elapsed()
     );
@@ -1124,6 +1136,7 @@ fn pr_009_via_system_for_timeout_shutdown_degraded_and_cancelled() {
     x.net("a.example.com").join().unwrap();
     assert_eq!(x.last_decision()["outcome"], "timeout");
     assert_eq!(x.last_decision()["via"], "system");
+    x.until("closed", |x| !x.closed().is_empty());
     assert_eq!(x.closed()[0].2, Via::System);
 
     // shutdown

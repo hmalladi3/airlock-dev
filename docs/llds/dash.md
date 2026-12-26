@@ -23,8 +23,9 @@ Every session with a supervisor (every `muzzle run`) registers in the **run dir*
   - `<id>.sock`: the control socket, bound by the supervisor before the agent spawns, mode `0600`.
   - `<id>.json`: static facts, written once with an exclusive temp file renamed into place: session ID, sigil, name, description, project path, agent command (`argv[0]` basename and the argument count, never the arguments: prompts can hold secrets), supervisor pid, start time, interactive or not.
   - `<id>.lock`: an exclusive `flock` the supervisor holds for its lifetime (close-on-exec), as the guard's per-session files do (GATE § Several sessions, one git dir). A session is **live** while its lock can't be taken.
-- **End:** at shutdown, after the seal, the supervisor removes its three entries.
-- **Stale entries** (a crash): whoever finds a socket whose lock it can take (a dash, or a starting session cleaning the run dir) removes that session's entries. A connect that fails with `ECONNREFUSED` or `ENOENT` leads to the same lock check; a live lock with a refusing socket is left alone and retried.
+- **Each entry appears complete.** Another process (a dash, a sweeping session) may look at any moment, so every entry is made under a temporary name (`.<id>.…`) and renamed into place only when finished: the lock first, already locked; then the facts; then the socket, already `0600` and listening. A visible lock is always held, and a visible socket always has its facts and accepts connections.
+- **End:** at shutdown, after the seal, the supervisor removes its three entries, socket first and lock last.
+- **Stale entries** (a crash): whoever finds entries of a session whose lock it can take, or that has no lock (a dash, or a starting session cleaning the run dir), removes them and that session's temporary files; a temporary file with no session's entries is removed once older than 60 s. A connect that fails with `ECONNREFUSED` or `ENOENT` leads to the same lock check; a live lock with a refusing socket is left alone and retried.
 - **Cost.** Registration is pre-spawn work (bind, one small file, one lock) and must keep the start-up bar (HLD: 5 ms p50 for all pre-spawn setup); it has no budget of its own, and it stays on the main thread (a registration thread saved 0.44 ms, not worth the concurrency).
 
 ### Names

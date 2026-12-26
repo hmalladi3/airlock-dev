@@ -764,3 +764,11 @@ Each was a bug in the test, not a change of intent:
 - after the moved-to prompt closes, the selection stays — `ui_010_the_selected_session_answering_its_last_prompt_does_not_jump_back`
 - Idle rows show no detail; back in Working it shows — `ui_005_idle_rows_show_no_status_detail`
 - "1 prompt", "2 prompts", "0 prompts" — `ui_004_summary_counts_are_singular_for_one`
+
+### CI hardening (2026-12-25)
+
+- End-to-end sessions live on `await <file>` (probe) released by the test (`Hold`), not `sleep N`; `curl_script` waits for `go`, released once the client has its welcome.
+- `eventually` replaces sleep-then-check for the session log and the dimmed ended row.
+- Waits for things that must happen and lateness past a specified deadline scale with MUZZLE_PERF_RELAX; earliness bounds stay exact.
+- `stat_001` CPU tests grow CPU at an exact rate against elapsed wall time.
+- New: `dash_registry.rs::reg_001_registration_leaves_exactly_the_three_entries`, `reg_001_a_visible_socket_always_accepts` (300 registrations with a watcher connecting the instant the socket appears; red before the fix), `reg_006_facts_and_a_free_lock_without_a_socket_are_swept`, `reg_006_a_free_lock_alone_is_swept`, `reg_006_a_live_sessions_entries_and_temporary_files_are_kept`, `reg_006_an_orphan_temporary_file_goes_only_once_older_than_60s`.

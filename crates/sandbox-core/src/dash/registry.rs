@@ -211,9 +211,10 @@ fn try_lock(f: &std::fs::File) -> bool {
     unsafe { libc::flock(f.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) == 0 }
 }
 
-/// Create the run dir (`0700`), lock `<id>.lock`, bind `<id>.sock` (`0600`) and write
-/// `<id>.json` (DASH-REG-001, -004). `state_dir` is where `run-dir` is recorded when the run
-/// dir isn't `<state dir>/run`.
+/// Create the run dir (`0700`) and the session's entries, each appearing complete (DASH-REG-001,
+/// -004): `<id>.lock` renamed into place already locked, then `<id>.json`, then `<id>.sock`
+/// renamed into place already `0600` and listening. `state_dir` is where `run-dir` is recorded
+/// when the run dir isn't `<state dir>/run`.
 // @spec DASH-REG-001, DASH-REG-004
 pub fn register(
     state_dir: &Path,
@@ -223,53 +224,67 @@ pub fn register(
     use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
     super::token::ensure_private_dir(dir)?;
     let id = facts.session.clone();
-    let lock_path = dir.join(format!("{id}.lock"));
-    let lock = std::fs::OpenOptions::new()
-        .read(true)
-        .write(true)
-        .create(true)
-        .truncate(false)
-        .mode(0o600)
-        .custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC)
-        .open(&lock_path)?;
-    if !try_lock(&lock) {
+    // A session already registered under this ID holds its lock.
+    if take_stale(dir, &id).is_none() {
         return Err(std::io::Error::new(
             std::io::ErrorKind::AddrInUse,
             format!("session {id} is already registered"),
         ));
+    }
+    // The lock: locked under a temporary name, then renamed into place.
+    let lock_tmp = dir.join(format!(".{id}.l"));
+    let _ = std::fs::remove_file(&lock_tmp);
+    let lock = std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_CLOEXEC)
+        .open(&lock_tmp)?;
+    if !try_lock(&lock) {
+        let _ = std::fs::remove_file(&lock_tmp);
+        return Err(std::io::Error::other("can't lock a new lock file"));
     }
     let reg = Registration {
         dir: dir.to_path_buf(),
         id: id.clone(),
         lock,
     };
-    let sock = reg.sock_path();
-    // A leftover entry under our ID (its lock was free): replace it.
-    match std::fs::remove_file(&sock) {
-        Ok(()) => {}
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
-        Err(e) => return Err(e),
+    if let Err(e) = std::fs::rename(&lock_tmp, reg.lock_path()) {
+        let _ = std::fs::remove_file(&lock_tmp);
+        return Err(e);
     }
-    // Facts first: a socket that can be seen always has its facts (DASH-REG-001).
-    reg.rewrite(facts)?;
-    let bound = std::os::unix::net::UnixListener::bind(&sock).and_then(|l| {
-        std::fs::set_permissions(&sock, std::fs::Permissions::from_mode(0o600)).map(|()| l)
-    });
-    let listener = match bound {
-        Ok(l) => l,
+    // From here a failure removes what was made.
+    let made = (|| {
+        reg.rewrite(facts)?;
+        // The socket: bound, `0600` and listening under a temporary name, then renamed.
+        let sock_tmp = dir.join(format!(".{id}.t"));
+        let _ = std::fs::remove_file(&sock_tmp);
+        let bound = std::os::unix::net::UnixListener::bind(&sock_tmp).and_then(|l| {
+            std::fs::set_permissions(&sock_tmp, std::fs::Permissions::from_mode(0o600))?;
+            std::fs::rename(&sock_tmp, reg.sock_path())?;
+            Ok(l)
+        });
+        if bound.is_err() {
+            let _ = std::fs::remove_file(&sock_tmp);
+        }
+        let listener = bound?;
+        if dir != state_dir.join("run") {
+            std::fs::create_dir_all(state_dir)?;
+            write_atomic(
+                &state_dir.join("run-dir"),
+                &format!("{}\n", dir.to_string_lossy()),
+            )?;
+        }
+        Ok(listener)
+    })();
+    match made {
+        Ok(listener) => Ok((reg, listener)),
         Err(e) => {
             reg.remove();
-            return Err(e);
+            Err(e)
         }
-    };
-    if dir != state_dir.join("run") {
-        std::fs::create_dir_all(state_dir)?;
-        write_atomic(
-            &state_dir.join("run-dir"),
-            &format!("{}\n", dir.to_string_lossy()),
-        )?;
     }
-    Ok((reg, listener))
 }
 
 /// The `<id>.json` text for `facts` (DASH-REG-004).
@@ -329,14 +344,56 @@ pub fn is_live(dir: &Path, id: &str) -> bool {
 /// (DASH-REG-006).
 // @spec DASH-REG-006
 pub fn sweep_stale(dir: &Path) -> Vec<String> {
+    let names: Vec<String> = std::fs::read_dir(dir)
+        .map(|rd| {
+            rd.flatten()
+                .filter_map(|e| e.file_name().into_string().ok())
+                .collect()
+        })
+        .unwrap_or_default();
+    // Sessions with any entry.
+    let mut ids: Vec<String> = names
+        .iter()
+        .filter_map(|n| {
+            let (id, ext) = n.rsplit_once('.')?;
+            (matches!(ext, "sock" | "json" | "lock") && !id.is_empty() && !id.starts_with('.'))
+                .then(|| id.to_string())
+        })
+        .collect();
+    ids.sort();
+    ids.dedup();
+    let temp_of = |n: &str| -> Option<String> {
+        let rest = n.strip_prefix('.')?;
+        rest.split_once('.').map(|(id, _)| id.to_string())
+    };
     let mut out = Vec::new();
-    for id in listed(dir) {
-        if let Some(held) = take_stale(dir, &id) {
+    for id in &ids {
+        if let Some(held) = take_stale(dir, id) {
             for ext in ["sock", "json", "lock"] {
                 let _ = std::fs::remove_file(dir.join(format!("{id}.{ext}")));
             }
+            for n in names.iter().filter(|n| temp_of(n).as_deref() == Some(id)) {
+                let _ = std::fs::remove_file(dir.join(n));
+            }
             drop(held);
-            out.push(id);
+            out.push(id.clone());
+        }
+    }
+    // A temporary file whose session has no entries: a crash mid-registration, once it is
+    // older than any registration takes.
+    for n in &names {
+        let Some(id) = temp_of(n) else { continue };
+        if ids.contains(&id) {
+            continue;
+        }
+        let p = dir.join(n);
+        let old = std::fs::symlink_metadata(&p)
+            .and_then(|m| m.modified())
+            .ok()
+            .and_then(|t| t.elapsed().ok())
+            .is_some_and(|a| a > std::time::Duration::from_secs(60));
+        if old {
+            let _ = std::fs::remove_file(&p);
         }
     }
     out

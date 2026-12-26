@@ -202,6 +202,46 @@ fn finish(mut c: Child) -> Ran {
     }
 }
 
+/// A session that lives until the test releases it. Its script is `await <file>`, and the file
+/// sits in the project, which the sandbox can read: tests end sessions on events, not clocks.
+struct Hold(PathBuf);
+
+impl Hold {
+    fn new(w: &World, tag: &str) -> Hold {
+        Hold(w.proj.join(format!(".hold-{tag}")))
+    }
+    fn script(&self) -> String {
+        format!("await {} 120000", self.0.display())
+    }
+    fn release(&self) {
+        std::fs::write(&self.0, b"").unwrap();
+    }
+}
+
+/// Poll `f` until it holds, failing with `what` after 30 s (a stuck test, not a slow one).
+fn eventually(what: &str, f: impl Fn() -> bool) -> Result<(), Failed> {
+    let t0 = Instant::now();
+    while !f() {
+        if t0.elapsed() > Duration::from_secs(30) {
+            return Err(format!("never happened: {what}").into());
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    Ok(())
+}
+
+/// The session log so far, as text (it is appended event by event).
+fn log_text(w: &World) -> String {
+    std::fs::read_dir(w.state().join("sessions"))
+        .map(|rd| {
+            rd.flatten()
+                .filter(|e| e.file_name() != "index.jsonl")
+                .map(|e| std::fs::read_to_string(e.path()).unwrap_or_default())
+                .collect()
+        })
+        .unwrap_or_default()
+}
+
 fn probe_lines(w: &World) -> Vec<String> {
     muzzle_testkit::read_results(&w.out)
 }
@@ -304,11 +344,12 @@ impl Client {
 // @spec DASH-REG-001, DASH-REG-004
 fn reg_001_004_entries_and_facts() -> Result<(), Failed> {
     let w = world();
+    let hold = Hold::new(&w, "reg1");
     let c = spawn(
         &w,
         &[],
         &["--non-interactive", "--name", "api", "--desc", "fixes it"],
-        &format!("sleep {} ; print SEKRIT-ARG", 3000 * slow()),
+        &format!("{} ; print SEKRIT-ARG", hold.script()),
     );
     let pid = c.id();
     let run = w.run_dir();
@@ -342,8 +383,8 @@ fn reg_001_004_entries_and_facts() -> Result<(), Failed> {
         v["agent"] == exe_name.as_str(),
         format!("agent basename: {v}"),
     )?;
-    // `--probe sleep 3000 ; print SEKRIT-ARG`: 6 arguments after argv[0].
-    check(v["argc"] == 6, format!("argc: {v}"))?;
+    // `--probe await <file> 120000 ; print SEKRIT-ARG`: 7 arguments after argv[0].
+    check(v["argc"] == 7, format!("argc: {v}"))?;
     check(v["pid"] == pid, format!("supervisor pid {pid}: {v}"))?;
     check(v["interactive"] == false, format!("interactive: {v}"))?;
     check(
@@ -361,9 +402,10 @@ fn reg_001_004_entries_and_facts() -> Result<(), Failed> {
         format!("exactly ten facts: {v}"),
     )?;
     check(
-        !text.contains("SEKRIT") && !text.contains("--probe") && !text.contains("3000"),
+        !text.contains("SEKRIT") && !text.contains("--probe") && !text.contains(".hold-"),
         format!("no arguments: {text}"),
     )?;
+    hold.release();
     let r = finish(c);
     check(r.code == 0, r.stderr.clone())?;
     Ok(())
@@ -372,14 +414,16 @@ fn reg_001_004_entries_and_facts() -> Result<(), Failed> {
 // @spec DASH-REG-005, DASH-NAME-005
 fn reg_005_entries_go_after_the_log_is_sealed() -> Result<(), Failed> {
     let w = world();
+    let hold = Hold::new(&w, "sealed");
     let c = spawn(
         &w,
         &[],
         &["--non-interactive", "--name", "sealed-one"],
-        &format!("sleep {}", 800 * slow()),
+        &hold.script(),
     );
     let run = w.run_dir();
     let id = wait_sock(&run, &[])?;
+    hold.release();
     let sock = run.join(format!("{id}.sock"));
     let index = w.state().join("sessions/index.jsonl");
     // Watch for the socket to vanish; at that moment the index must already hold the session.
@@ -442,12 +486,8 @@ fn reg_002_a_long_state_path_uses_the_fallback() -> Result<(), Failed> {
         env.push(("XDG_RUNTIME_DIR", xdg.path().to_str().unwrap().to_string()));
     }
     let envr: Vec<(&str, &str)> = env.iter().map(|(k, v)| (*k, v.as_str())).collect();
-    let c = spawn(
-        &w,
-        &envr,
-        &["--non-interactive"],
-        &format!("sleep {}", 1500 * slow()),
-    );
+    let hold = Hold::new(&w, "fb");
+    let c = spawn(&w, &envr, &["--non-interactive"], &hold.script());
     let rec = w.state().join("run-dir");
     let t0 = Instant::now();
     while !rec.exists() {
@@ -478,6 +518,7 @@ fn reg_002_a_long_state_path_uses_the_fallback() -> Result<(), Failed> {
         fb.join(format!("{id}.sock")).as_os_str().len() < 104,
         "fits",
     )?;
+    hold.release();
     let r = finish(c);
     check(r.code == 0, r.stderr)?;
     check(
@@ -526,12 +567,8 @@ fn reg_003_linux_long_path_without_xdg_runtime_dir() -> Result<(), Failed> {
 // @spec DASH-REG-006
 fn reg_006_a_starting_session_sweeps_stale_entries_only() -> Result<(), Failed> {
     let w = world();
-    let live = spawn(
-        &w,
-        &[],
-        &["--non-interactive"],
-        &format!("sleep {}", 3000 * slow()),
-    );
+    let hold = Hold::new(&w, "live");
+    let live = spawn(&w, &[], &["--non-interactive"], &hold.script());
     let run = w.run_dir();
     let live_id = wait_sock(&run, &[])?;
     for f in ["STALE.sock", "STALE.json", "STALE.lock"] {
@@ -547,6 +584,7 @@ fn reg_006_a_starting_session_sweeps_stale_entries_only() -> Result<(), Failed> 
         run.join(format!("{live_id}.sock")).exists(),
         "the live session kept its entries",
     )?;
+    hold.release();
     finish(live);
     Ok(())
 }
@@ -557,11 +595,11 @@ fn reg_006_a_starting_session_sweeps_stale_entries_only() -> Result<(), Failed> 
 // @spec DASH-NAME-001
 fn name_001_default_names_and_collisions() -> Result<(), Failed> {
     let w = world();
-    // Each session outlives the reads of its facts file with room for a slow runner.
-    let a = spawn(&w, &[], &["--non-interactive"], "sleep 8000");
+    let (ha, hb, hc) = (Hold::new(&w, "a"), Hold::new(&w, "b"), Hold::new(&w, "c"));
+    let a = spawn(&w, &[], &["--non-interactive"], &ha.script());
     let run = w.run_dir();
     let a_id = wait_sock(&run, &[])?;
-    let b = spawn(&w, &[], &["--non-interactive"], "sleep 6000");
+    let b = spawn(&w, &[], &["--non-interactive"], &hb.script());
     let b_id = wait_sock(&run, std::slice::from_ref(&a_id))?;
     let fact = |id: &str| -> Value {
         serde_json::from_str(&std::fs::read_to_string(run.join(format!("{id}.json"))).unwrap())
@@ -573,12 +611,15 @@ fn name_001_default_names_and_collisions() -> Result<(), Failed> {
         fact(&b_id)["name"] == format!("proj·{sigil}").as_str(),
         format!("{}", fact(&b_id)),
     )?;
+    hb.release();
+    ha.release();
     finish(b);
     finish(a);
     // With the other gone, the name is free again.
-    let c = spawn(&w, &[], &["--non-interactive"], "sleep 5000");
+    let c = spawn(&w, &[], &["--non-interactive"], &hc.script());
     let c_id = wait_sock(&run, &[])?;
     check(fact(&c_id)["name"] == "proj", "free again")?;
+    hc.release();
     finish(c);
     Ok(())
 }
@@ -620,7 +661,8 @@ fn name_002_bad_names_are_usage_errors_before_any_session() -> Result<(), Failed
 // @spec DASH-SEC-001
 fn sec_001_the_run_dir_is_sealed_from_every_sandbox() -> Result<(), Failed> {
     let w = world();
-    let victim = spawn(&w, &[], &["--non-interactive"], "sleep 6000");
+    let hold = Hold::new(&w, "victim");
+    let victim = spawn(&w, &[], &["--non-interactive"], &hold.script());
     let run = w.run_dir();
     let vid = wait_sock(&run, &[])?;
     token::create_or_read(&w.state()).unwrap();
@@ -650,7 +692,7 @@ fn sec_001_the_run_dir_is_sealed_from_every_sandbox() -> Result<(), Failed> {
         "socket() itself is fine",
     )?;
     // Nothing reached the victim.
-    check(victim.id() > 0, "")?;
+    hold.release();
     let rv = finish(victim);
     check(rv.code == 0, rv.stderr)?;
     let vlog = logs(&w);
@@ -675,7 +717,8 @@ fn sec_001_the_fallback_run_dir_is_sealed_too() -> Result<(), Failed> {
         _xdg = x;
     }
     let e: Vec<(&str, &str)> = envs.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect();
-    let victim = spawn(&long, &e, &["--non-interactive"], "sleep 5000");
+    let hold = Hold::new(&long, "victim");
+    let victim = spawn(&long, &e, &["--non-interactive"], &hold.script());
     let rec = long.state().join("run-dir");
     let t0 = Instant::now();
     while !rec.exists() {
@@ -698,6 +741,7 @@ fn sec_001_the_fallback_run_dir_is_sealed_too() -> Result<(), Failed> {
         l[0].starts_with("errno") && l[1].starts_with("errno") && l[3].starts_with("errno"),
         format!("{l:?}"),
     )?;
+    hold.release();
     finish(victim);
     Ok(())
 }
@@ -782,8 +826,9 @@ fn sec_003_a_real_sandboxed_peer_is_refused() -> Result<(), Failed> {
         &[],
         &["--non-interactive"],
         &format!(
-            "socket 1 1 0 ; connect unix:{} ; sleep 1500",
-            sock.display()
+            "socket 1 1 0 ; connect unix:{} ; sleep {}",
+            sock.display(),
+            1500 * slow()
         ),
     );
     check(r.code == 0, r.stderr)?;
@@ -867,11 +912,12 @@ fn sec_006_no_token_or_socket_paths_reach_the_agent() -> Result<(), Failed> {
 // @spec DASH-SEC-007, DASH-PROTO-004
 fn sec_007_a_real_client_is_recorded_in_the_session_log() -> Result<(), Failed> {
     let w = world();
+    let hold = Hold::new(&w, "watched");
     let c = spawn(
         &w,
         &[],
         &["--non-interactive", "--name", "watched"],
-        &format!("sleep {}", 2500 * slow()),
+        &hold.script(),
     );
     let run = w.run_dir();
     let id = wait_sock(&run, &[])?;
@@ -888,7 +934,11 @@ fn sec_007_a_real_client_is_recorded_in_the_session_log() -> Result<(), Failed> 
         format!("{facts:?}"),
     )?;
     drop(cl);
-    std::thread::sleep(Duration::from_millis(300));
+    // The session notices the close before it ends.
+    eventually("dash.disconnected in the log", || {
+        log_text(&w).contains("\"dash.disconnected\"")
+    })?;
+    hold.release();
     let r = finish(c);
     check(r.code == 0, r.stderr)?;
     let l = &logs(&w)[0];
@@ -907,16 +957,19 @@ fn sec_007_a_real_client_is_recorded_in_the_session_log() -> Result<(), Failed> 
 // @spec DASH-SEC-007, DASH-PROTO-005
 fn sec_007_a_client_at_session_end_gets_ended_and_shutdown() -> Result<(), Failed> {
     let w = world();
+    let hold = Hold::new(&w, "end");
     let c = spawn(
         &w,
         &[],
         &["--non-interactive"],
-        &format!("sleep {} ; exit 4", 1200 * slow()),
+        &format!("{} ; exit 4", hold.script()),
     );
     let run = w.run_dir();
     let id = wait_sock(&run, &[])?;
     let tok = token::create_or_read(&w.state()).unwrap();
     let mut cl = Client::connect(&run.join(format!("{id}.sock")), &tok);
+    cl.until(|m| matches!(m, ServerMsg::Welcome { .. }));
+    hold.release();
     let ended = cl.until(|m| matches!(m, ServerMsg::Ended { .. }));
     check(
         matches!(ended, Some(ServerMsg::Ended { exit: 4, .. })),
@@ -938,27 +991,33 @@ fn sec_007_a_client_at_session_end_gets_ended_and_shutdown() -> Result<(), Faile
 // ---------------------------------------------------------------------------------------------
 // DASH-PR over a real session
 
-fn curl_script(w: &World, host: &str) -> (String, PathBuf) {
+/// The agent waits for `go` (released once the test's client is connected), then asks for
+/// `host`; curl's verbose output lands in the returned file.
+fn curl_script(w: &World, host: &str) -> (String, PathBuf, Hold) {
     let out = w.proj.join("curl.txt");
+    let go = Hold::new(w, "go");
     (
         format!(
-            "sleep {} ; run /usr/bin/curl -sv --max-time 20 --stderr {} https://{host}/",
-            1500 * slow(),
+            "{} ; run /usr/bin/curl -sv --max-time 20 --stderr {} https://{host}/",
+            go.script(),
             out.display()
         ),
         out,
+        go,
     )
 }
 
 // @spec DASH-PR-005, DASH-PR-001, DASH-PR-009
 fn pr_005_an_unattended_session_waits_for_the_dash() -> Result<(), Failed> {
     let w = world();
-    let (script, out) = curl_script(&w, "dash-approve.example");
+    let (script, out, go) = curl_script(&w, "dash-approve.example");
     let c = spawn(&w, &[], &["--non-interactive"], &script);
     let run = w.run_dir();
     let id = wait_sock(&run, &[])?;
     let tok = token::create_or_read(&w.state()).unwrap();
     let mut cl = Client::connect(&run.join(format!("{id}.sock")), &tok);
+    cl.until(|m| matches!(m, ServerMsg::Welcome { .. }));
+    go.release();
     let Some(ServerMsg::PromptOpen(p)) = cl.until(|m| matches!(m, ServerMsg::PromptOpen(_))) else {
         return Err("no prompt".into());
     };
@@ -999,12 +1058,14 @@ fn pr_005_an_unattended_session_waits_for_the_dash() -> Result<(), Failed> {
 // @spec DASH-PR-007, DASH-PR-009
 fn pr_007_the_dash_closing_denies_what_it_left_open() -> Result<(), Failed> {
     let w = world();
-    let (script, out) = curl_script(&w, "dash-left.example");
+    let (script, out, go) = curl_script(&w, "dash-left.example");
     let c = spawn(&w, &[], &["--non-interactive"], &script);
     let run = w.run_dir();
     let id = wait_sock(&run, &[])?;
     let tok = token::create_or_read(&w.state()).unwrap();
     let mut cl = Client::connect(&run.join(format!("{id}.sock")), &tok);
+    cl.until(|m| matches!(m, ServerMsg::Welcome { .. }));
+    go.release();
     cl.until(|m| matches!(m, ServerMsg::PromptOpen(_)));
     drop(cl);
     let r = finish(c);
@@ -1027,7 +1088,8 @@ fn pr_007_the_dash_closing_denies_what_it_left_open() -> Result<(), Failed> {
 // @spec DASH-PR-005, GATE-Q-011
 fn pr_005_without_a_dash_it_is_denied_at_once() -> Result<(), Failed> {
     let w = world();
-    let (script, out) = curl_script(&w, "nobody.example");
+    let (script, out, go) = curl_script(&w, "nobody.example");
+    go.release();
     let t0 = Instant::now();
     let r = session(&w, &[], &["--non-interactive"], &script);
     check(r.code == 0, r.stderr)?;
@@ -1177,6 +1239,7 @@ const RESTORE: &str = "\x1b[?1049l";
 // @spec DASH-UI-002, DASH-UI-004, DASH-UI-008
 fn ui_002_a_new_session_appears_within_2s_and_ends_dimmed() -> Result<(), Failed> {
     let w = world();
+    let hold = Hold::new(&w, "fresh");
     let mut d = pty_spawn(&mut dash_cmd(&w), 120, 40);
     d.wait_for("\x1b[?1049h", Duration::from_secs(10))?;
     let before = d.termios();
@@ -1184,7 +1247,7 @@ fn ui_002_a_new_session_appears_within_2s_and_ends_dimmed() -> Result<(), Failed
         &w,
         &[],
         &["--non-interactive", "--name", "fresh-one"],
-        &format!("sleep {}", 2500 * slow()),
+        &hold.script(),
     );
     let run = w.run_dir();
     wait_sock(&run, &[])?;
@@ -1192,15 +1255,17 @@ fn ui_002_a_new_session_appears_within_2s_and_ends_dimmed() -> Result<(), Failed
     d.wait_for("fresh-one", Duration::from_secs(5))?;
     let seen = bound.elapsed();
     check(
-        seen <= Duration::from_millis(2_300),
+        seen <= Duration::from_millis(2_300) * relax(),
         format!("shown after {seen:?}"),
     )?;
+    hold.release();
     finish(s);
     // Ended: still listed, dimmed, with its exit status.
-    std::thread::sleep(Duration::from_millis(800));
-    let screen = d.text();
-    let tail = &screen[screen.rfind("fresh-one").unwrap().saturating_sub(40)..];
-    check(tail.contains("\x1b[2m"), format!("dimmed: {tail:?}"))?;
+    let dimmed = |t: &str| {
+        t.rfind("fresh-one")
+            .is_some_and(|i| t[i.saturating_sub(40)..].contains("\x1b[2m"))
+    };
+    eventually("the ended row drawn dimmed", || dimmed(&d.text()))?;
     d.send(b"q");
     let st = d.wait_exit(Duration::from_secs(5))?;
     check(st.code() == Some(0), format!("{st:?}"))?;
@@ -1300,12 +1365,8 @@ fn ui_001_the_refusal_is_one_line() -> Result<(), Failed> {
 // @spec DASH-SEC-003
 fn sec_003_a_sandboxed_dash_says_so() -> Result<(), Failed> {
     let w = world();
-    let s = spawn(
-        &w,
-        &[],
-        &["--non-interactive"],
-        &format!("sleep {}", 4000 * slow()),
-    );
+    let hold = Hold::new(&w, "s");
+    let s = spawn(&w, &[], &["--non-interactive"], &hold.script());
     wait_sock(&w.run_dir(), &[])?;
     let mut c = if cfg!(target_os = "macos") {
         let mut c = Command::new("/usr/bin/sandbox-exec");
@@ -1331,6 +1392,7 @@ fn sec_003_a_sandboxed_dash_says_so() -> Result<(), Failed> {
         )?;
     }
     let _ = d.child.kill();
+    hold.release();
     finish(s);
     let l = &logs(&w)[0];
     check(
@@ -1344,12 +1406,8 @@ fn sec_003_a_sandboxed_dash_says_so() -> Result<(), Failed> {
 // @spec DASH-REG-006
 fn reg_006_a_starting_dash_sweeps_stale_entries() -> Result<(), Failed> {
     let w = world();
-    let live = spawn(
-        &w,
-        &[],
-        &["--non-interactive"],
-        &format!("sleep {}", 4000 * slow()),
-    );
+    let hold = Hold::new(&w, "live");
+    let live = spawn(&w, &[], &["--non-interactive"], &hold.script());
     let run = w.run_dir();
     let live_id = wait_sock(&run, &[])?;
     for f in ["OLD.sock", "OLD.json", "OLD.lock"] {
@@ -1359,7 +1417,7 @@ fn reg_006_a_starting_dash_sweeps_stale_entries() -> Result<(), Failed> {
     let t0 = Instant::now();
     while run.join("OLD.sock").exists() {
         check(
-            t0.elapsed() < Duration::from_secs(5),
+            t0.elapsed() < Duration::from_secs(5) * relax(),
             format!("dash did not sweep; screen {:?}", d.text()),
         )?;
         std::thread::sleep(Duration::from_millis(20));
@@ -1373,6 +1431,7 @@ fn reg_006_a_starting_dash_sweeps_stale_entries() -> Result<(), Failed> {
         "the live session is kept",
     )?;
     let _ = d.child.kill();
+    hold.release();
     finish(live);
     Ok(())
 }
@@ -1380,11 +1439,12 @@ fn reg_006_a_starting_dash_sweeps_stale_entries() -> Result<(), Failed> {
 // @spec DASH-NAME-004, DASH-NAME-005
 fn name_004_a_rename_reaches_the_json_the_log_and_the_index() -> Result<(), Failed> {
     let w = world();
+    let hold = Hold::new(&w, "rename");
     let c = spawn(
         &w,
         &[],
         &["--non-interactive", "--name", "before"],
-        &format!("sleep {}", 2500 * slow()),
+        &hold.script(),
     );
     let run = w.run_dir();
     let id = wait_sock(&run, &[])?;
@@ -1433,6 +1493,7 @@ fn name_004_a_rename_reaches_the_json_the_log_and_the_index() -> Result<(), Fail
     )?;
     drop(a);
     drop(b);
+    hold.release();
     let r = finish(c);
     check(r.code == 0, r.stderr)?;
     let l = &logs(&w)[0];
@@ -1453,10 +1514,15 @@ fn name_004_a_rename_reaches_the_json_the_log_and_the_index() -> Result<(), Fail
 // @spec DASH-STAT-001, DASH-STAT-004
 fn stat_004_a_busy_agent_shows_as_working_from_its_cpu() -> Result<(), Failed> {
     let w = world();
+    let (go, stop) = (Hold::new(&w, "go"), Hold::new(&w, "stop"));
     let busy = w.proj.join("busy.sh");
+    // Spins (no requests) until the test stops it.
     std::fs::write(
         &busy,
-        "#!/bin/sh\nend=$(( $(date +%s) + 8 ))\nwhile [ $(date +%s) -lt $end ]; do :; done\n",
+        format!(
+            "#!/bin/sh\nwhile [ ! -e {} ]; do :; done\n",
+            stop.0.display()
+        ),
     )
     .unwrap();
     std::fs::set_permissions(&busy, std::fs::Permissions::from_mode(0o755)).unwrap();
@@ -1464,21 +1530,16 @@ fn stat_004_a_busy_agent_shows_as_working_from_its_cpu() -> Result<(), Failed> {
         &w,
         &[],
         &["--non-interactive"],
-        &format!("sleep {} ; run /bin/sh {}", 1500 * slow(), busy.display()),
+        &format!("{} ; run /bin/sh {}", go.script(), busy.display()),
     );
     let run = w.run_dir();
     let id = wait_sock(&run, &[])?;
     let tok = token::create_or_read(&w.state()).unwrap();
     let mut a = Client::connect(&run.join(format!("{id}.sock")), &tok);
-    let Some(ServerMsg::Welcome { section, .. }) = a.recv() else {
-        return Err("no welcome".into());
-    };
-    check(
-        section == Section::Idle,
-        format!("idle while sleeping: {section:?}"),
-    )?;
-    // On a slow runner the agent's own start-up can already read as Working, before the busy
-    // command exists; wait for the Working status that names it.
+    a.until(|m| matches!(m, ServerMsg::Welcome { .. }));
+    go.release();
+    // The agent's own start-up can read as Working first; wait for the status naming the
+    // busy command.
     let st = a.until(|m| {
         matches!(
             m,
@@ -1489,6 +1550,7 @@ fn stat_004_a_busy_agent_shows_as_working_from_its_cpu() -> Result<(), Failed> {
             } if detail.starts_with("running: ")
         )
     });
+    stop.release();
     check(
         st.is_some(),
         "working from CPU alone (no requests), naming the command",

@@ -926,3 +926,115 @@ fn sec_003_linux_spacing_and_lookalike_fields() {
     // Garbage values are not a decision either way for that field.
     assert_eq!(peer::linux_status_sandboxed("Seccomp:\tx\n"), None);
 }
+
+// ---------------------------------------------------------------------------------------------
+// DASH-REG-001 / REG-006: each entry appears complete; crash leftovers and temporary files
+
+fn set_mtime_ago(p: &Path, secs: i64) {
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs() as i64;
+    let t = libc::timeval {
+        tv_sec: (now - secs) as _,
+        tv_usec: 0,
+    };
+    let c = std::ffi::CString::new(p.as_os_str().as_encoded_bytes()).unwrap();
+    assert_eq!(unsafe { libc::utimes(c.as_ptr(), [t, t].as_ptr()) }, 0);
+}
+
+// @spec DASH-REG-001
+#[test]
+fn reg_001_registration_leaves_exactly_the_three_entries() {
+    let (_d, base) = tmp();
+    let run = base.join("run");
+    let (_r, _l) = register(&base, &run, &facts(ID)).unwrap();
+    assert_eq!(
+        names_in(&run),
+        vec![
+            format!("{ID}.json"),
+            format!("{ID}.lock"),
+            format!("{ID}.sock")
+        ]
+    );
+}
+
+#[test]
+fn reg_001_a_visible_socket_always_accepts() {
+    // A watcher connects the moment `<id>.sock` appears; it must never be refused (a socket
+    // seen between bind and listen would be). Probabilistic: it caught the race under load.
+    let (_d, base) = tmp();
+    let run = base.join("run");
+    for i in 0..300 {
+        let id = format!("01MAKJ2BQRVWVTTW2DKAQW{i:04}");
+        let sock = run.join(format!("{id}.sock"));
+        let w = std::thread::spawn(move || {
+            let t0 = Instant::now();
+            while t0.elapsed() < Duration::from_secs(5) {
+                if sock.exists() {
+                    return std::os::unix::net::UnixStream::connect(&sock).map(|_| ());
+                }
+                std::hint::spin_loop();
+            }
+            Ok(())
+        });
+        let (r, _l) = register(&base, &run, &facts(&id)).unwrap();
+        let got = w.join().unwrap();
+        assert!(
+            got.is_ok(),
+            "attempt {i}: a visible socket refused: {got:?}"
+        );
+        r.remove();
+    }
+}
+
+// @spec DASH-REG-006
+#[test]
+fn reg_006_facts_and_a_free_lock_without_a_socket_are_swept() {
+    // A crash after the facts were written, before the socket was renamed into place.
+    let (_d, base) = tmp();
+    let run = base.join("run");
+    fs::create_dir_all(&run).unwrap();
+    fs::write(run.join("C.json"), b"{}").unwrap();
+    fs::write(run.join("C.lock"), b"").unwrap();
+    fs::write(run.join(".C.t"), b"").unwrap();
+    assert_eq!(sweep_stale(&run), vec!["C".to_string()]);
+    assert_eq!(names_in(&run), Vec::<String>::new());
+}
+
+#[test]
+fn reg_006_a_free_lock_alone_is_swept() {
+    let (_d, base) = tmp();
+    let run = base.join("run");
+    fs::create_dir_all(&run).unwrap();
+    fs::write(run.join("L.lock"), b"").unwrap();
+    assert_eq!(sweep_stale(&run), vec!["L".to_string()]);
+    assert_eq!(names_in(&run), Vec::<String>::new());
+}
+
+#[test]
+fn reg_006_a_live_sessions_entries_and_temporary_files_are_kept() {
+    let (_d, base) = tmp();
+    let run = base.join("run");
+    fs::create_dir_all(&run).unwrap();
+    fs::write(run.join("LIVE.json"), b"{}").unwrap();
+    fs::write(run.join("LIVE.lock"), b"").unwrap();
+    let _held = hold_lock(&run, "LIVE");
+    fs::write(run.join(".LIVE.t"), b"").unwrap();
+    set_mtime_ago(&run.join(".LIVE.t"), 3600);
+    assert_eq!(sweep_stale(&run), Vec::<String>::new());
+    assert_eq!(names_in(&run), vec![".LIVE.t", "LIVE.json", "LIVE.lock"]);
+}
+
+#[test]
+fn reg_006_an_orphan_temporary_file_goes_only_once_older_than_60s() {
+    let (_d, base) = tmp();
+    let run = base.join("run");
+    fs::create_dir_all(&run).unwrap();
+    fs::write(run.join(".OLD.l"), b"").unwrap();
+    set_mtime_ago(&run.join(".OLD.l"), 120);
+    fs::write(run.join(".NEW.l"), b"").unwrap();
+    set_mtime_ago(&run.join(".NEW.l"), 10);
+    sweep_stale(&run);
+    assert_eq!(names_in(&run), vec![".NEW.l"]);
+}

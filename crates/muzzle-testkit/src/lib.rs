@@ -555,6 +555,21 @@ fn run_op(w: &[&str], sock: &mut libc::c_int) -> String {
                 std::thread::sleep(std::time::Duration::from_millis(num(w[1]) as u64));
                 "ok".into()
             }
+            // Hold until the test creates `<path>` (it lives in a dir the sandbox can read), or
+            // `<max_ms>` passes: `ok`, or `timeout`. Tests end sessions on events, not clocks.
+            "await" => {
+                let t0 = std::time::Instant::now();
+                let max = std::time::Duration::from_millis(num(w[2]) as u64);
+                loop {
+                    if std::fs::metadata(w[1]).is_ok() {
+                        break "ok".into();
+                    }
+                    if t0.elapsed() >= max {
+                        break "timeout".into();
+                    }
+                    std::thread::sleep(std::time::Duration::from_millis(5));
+                }
+            }
             "print" => format!("ok {}", w[1..].join(" ")),
             // Run a program to completion: `ok <exit code>`, or the spawn error.
             "run" => match std::process::Command::new(w[1])

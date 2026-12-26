@@ -23,8 +23,21 @@ use sandbox_core::gate::{Action, Class, Facts as GateFacts, GateRule, Match};
 use sandbox_core::http::Request;
 use sandbox_core::policy::{DomainPattern, LayerKind};
 
-const WAIT: Duration = Duration::from_secs(5);
-const SLACK: Duration = Duration::from_millis(300);
+/// CI's slow runners: MUZZLE_PERF_RELAX scales every "by now it has happened" bound.
+fn relax() -> u32 {
+    std::env::var("MUZZLE_PERF_RELAX")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(1)
+}
+/// How long a wait for something that must happen may take.
+fn wait() -> Duration {
+    Duration::from_secs(5) * relax()
+}
+/// Allowed lateness past a specified deadline (never earliness).
+fn slack() -> Duration {
+    Duration::from_millis(300) * relax()
+}
 
 // ---------------------------------------------------------------------------------------------
 // Fakes
@@ -241,7 +254,7 @@ impl Rig {
     fn until(&self, what: &str, f: impl Fn(&Self) -> bool) {
         let t0 = Instant::now();
         while !f(self) {
-            assert!(t0.elapsed() < WAIT, "never happened: {what}");
+            assert!(t0.elapsed() < wait(), "never happened: {what}");
             std::thread::sleep(Duration::from_millis(5));
         }
     }
@@ -285,7 +298,7 @@ struct Client {
 impl Client {
     fn connect(p: &std::path::Path) -> Client {
         let s = UnixStream::connect(p).unwrap();
-        s.set_read_timeout(Some(WAIT)).unwrap();
+        s.set_read_timeout(Some(wait())).unwrap();
         Client {
             r: BufReader::new(s.try_clone().unwrap()),
             w: s,
@@ -298,14 +311,14 @@ impl Client {
         let _ = self.w.write_all(bytes);
         let _ = self.w.write_all(b"\n");
     }
-    /// The next message; `None` at end of stream. Panics after 5 s of silence.
+    /// The next message; `None` at end of stream. Panics after `wait()` of silence.
     fn recv(&mut self) -> Option<ServerMsg> {
         let mut l = Vec::new();
         match self.r.read_until(b'\n', &mut l) {
             Ok(0) => None,
             Ok(_) => Some(parse_server(l.strip_suffix(b"\n").unwrap_or(&l)).expect("server line")),
             Err(e) if e.kind() == std::io::ErrorKind::ConnectionReset => None,
-            Err(e) => panic!("no message within 5 s: {e}"),
+            Err(e) => panic!("no message within {:?}: {e}", wait()),
         }
     }
     /// Skip messages until one matches.
@@ -353,7 +366,7 @@ fn proto_001_an_oversize_line_gets_a_protocol_error_and_closes() {
     big.extend(br#""}"#);
     c.line(&big);
     assert_eq!(c.error().0, "protocol");
-    assert!(c.ends_within(WAIT));
+    assert!(c.ends_within(wait()));
 }
 
 #[test]
@@ -368,7 +381,7 @@ fn proto_001_an_oversize_line_without_a_newline_is_refused_too() {
         }
     }
     assert_eq!(c.error().0, "protocol");
-    assert!(c.ends_within(WAIT));
+    assert!(c.ends_within(wait()));
 }
 
 #[test]
@@ -412,7 +425,7 @@ fn proto_001_bad_lines_get_a_protocol_error_and_close() {
             "{:?}",
             String::from_utf8_lossy(bad)
         );
-        assert!(c.ends_within(WAIT));
+        assert!(c.ends_within(wait()));
         r.until("disconnected", |r| r.c().clients() == 0);
     }
 }
@@ -482,7 +495,7 @@ fn proto_002_a_first_message_other_than_hello_closes_and_records_protocol() {
         prompt: 1,
         choice: Choice::ApproveOnce,
     });
-    assert!(c.ends_within(WAIT));
+    assert!(c.ends_within(wait()));
     r.until("refused", |r| {
         !r.hooks.of(EventType::DashRefused).is_empty()
     });
@@ -495,7 +508,7 @@ fn proto_002_garbage_before_hello_is_protocol() {
     let r = rig();
     let mut c = r.raw();
     c.line(b"GET / HTTP/1.1");
-    assert!(c.ends_within(WAIT));
+    assert!(c.ends_within(wait()));
     r.until("refused", |r| {
         !r.hooks.of(EventType::DashRefused).is_empty()
     });
@@ -507,10 +520,10 @@ fn proto_002_no_hello_within_the_timeout_closes_and_records_timeout() {
     let r = rig_with(false, |c| c.hello_timeout = Duration::from_millis(400));
     let mut c = r.raw();
     let t0 = Instant::now();
-    assert!(c.ends_within(WAIT));
+    assert!(c.ends_within(wait()));
     let e = t0.elapsed();
     assert!(
-        e >= Duration::from_millis(380) && e <= Duration::from_millis(400) + SLACK,
+        e >= Duration::from_millis(380) && e <= Duration::from_millis(400) + slack(),
         "{e:?}"
     );
     r.until("refused", |r| {
@@ -525,8 +538,8 @@ fn proto_002_a_partial_hello_still_times_out() {
     let mut c = r.raw();
     c.w.write_all(br#"{"type":"hel"#).unwrap();
     let t0 = Instant::now();
-    assert!(c.ends_within(WAIT));
-    assert!(t0.elapsed() <= Duration::from_millis(400) + SLACK);
+    assert!(c.ends_within(wait()));
+    assert!(t0.elapsed() <= Duration::from_millis(400) + slack());
     r.until("refused", |r| {
         !r.hooks.of(EventType::DashRefused).is_empty()
     });
@@ -548,9 +561,9 @@ fn proto_002_a_trickled_hello_cannot_extend_the_timeout() {
             std::thread::sleep(Duration::from_millis(40));
         }
     });
-    assert!(c.ends_within(WAIT));
+    assert!(c.ends_within(wait()));
     assert!(
-        t0.elapsed() <= Duration::from_millis(400) + SLACK,
+        t0.elapsed() <= Duration::from_millis(400) + slack(),
         "{:?}",
         t0.elapsed()
     );
@@ -573,7 +586,7 @@ fn proto_002_a_silent_client_does_not_block_others() {
     let t0 = Instant::now();
     let (_c, _) = r.client();
     assert!(
-        t0.elapsed() < Duration::from_millis(500),
+        t0.elapsed() < Duration::from_millis(500) * relax(),
         "accepted while another waits"
     );
 }
@@ -594,7 +607,7 @@ fn proto_003_another_major_version_is_refused_naming_both() {
             msg.contains(&format!("{}.{}", v.0, v.1)) && msg.contains("1.0"),
             "{msg}"
         );
-        assert!(c.ends_within(WAIT));
+        assert!(c.ends_within(wait()));
         r.until("refused", |r| {
             !r.hooks.of(EventType::DashRefused).is_empty()
         });
@@ -1086,7 +1099,7 @@ fn sec_002_the_real_peer_check_refuses_another_uid() {
     }
     let t0 = Instant::now();
     while hooks.of(EventType::DashRefused).is_empty() {
-        assert!(t0.elapsed() < WAIT);
+        assert!(t0.elapsed() < wait());
         std::thread::sleep(Duration::from_millis(5));
     }
     assert_eq!(hooks.reasons(EventType::DashRefused), vec!["uid"]);
@@ -1114,7 +1127,7 @@ fn sec_003_a_sandboxed_peer_gets_an_error_and_is_closed() {
         c.send(&hello(&r.tok));
         let (code, _) = c.error();
         assert_eq!(code, "sandboxed", "{state:?}");
-        assert!(c.ends_within(WAIT));
+        assert!(c.ends_within(wait()));
         r.until("refused", |r| {
             !r.hooks.of(EventType::DashRefused).is_empty()
         });
@@ -1304,11 +1317,7 @@ fn evt_001_a_slow_client_is_dropped_and_publishing_never_blocks() {
             std::thread::sleep(Duration::from_millis(1));
         }
     }
-    // CI's hosted runners sleep coarsely and stall: the bars take MUZZLE_PERF_RELAX.
-    let relax: u32 = std::env::var("MUZZLE_PERF_RELAX")
-        .ok()
-        .and_then(|v| v.parse().ok())
-        .unwrap_or(1);
+    let relax = relax();
     // A publish that blocked on the stuck client would never return; a shared runner can still
     // stall a thread now and then, so the bar is on the 99th percentile.
     each.sort();
@@ -1376,7 +1385,7 @@ fn evt_001_a_stuck_client_does_not_hold_up_the_gate() {
         .map(|i| r.net(&format!("g{i}.example.com")))
         .collect();
     r.until("all queued", |r| r.gate.open_prompts().len() == 10);
-    assert!(t0.elapsed() < Duration::from_secs(2));
+    assert!(t0.elapsed() < Duration::from_secs(2) * relax());
     r.gate.shutdown();
     for h in hs {
         h.join().unwrap();
@@ -1392,7 +1401,7 @@ fn evt_002_a_ninth_client_is_busy() {
     let mut ninth = r.raw();
     ninth.send(&hello(&r.tok));
     assert_eq!(ninth.error().0, "busy");
-    assert!(ninth.ends_within(WAIT));
+    assert!(ninth.ends_within(wait()));
     assert_eq!(r.c().clients(), 8);
     assert_eq!(r.hooks.of(EventType::DashConnected).len(), 8);
     drop(eight);
@@ -1805,12 +1814,7 @@ fn stat_001_cpu_use_makes_the_session_working() {
     let hooks = r.hooks.clone();
     let stop = Arc::new(AtomicBool::new(false));
     let s2 = stop.clone();
-    let bump = std::thread::spawn(move || {
-        while !s2.load(Ordering::SeqCst) {
-            *hooks.cpu.lock().unwrap() += Duration::from_millis(3);
-            std::thread::sleep(Duration::from_millis(100));
-        }
-    });
+    let bump = std::thread::spawn(move || cpu_at_rate(&hooks.cpu, 0.03, &s2));
     a.r.get_ref()
         .set_read_timeout(Some(Duration::from_secs(15)))
         .unwrap();
@@ -1827,6 +1831,17 @@ fn stat_001_cpu_use_makes_the_session_working() {
     bump.join().unwrap();
 }
 
+/// Grow `cpu` at `rate` of one CPU against the wall time that actually passed, so a runner
+/// whose sleeps run long still reports the intended rate.
+fn cpu_at_rate(cpu: &Mutex<Duration>, rate: f64, stop: &AtomicBool) {
+    let t0 = Instant::now();
+    let base = *cpu.lock().unwrap();
+    while !stop.load(Ordering::SeqCst) {
+        *cpu.lock().unwrap() = base + t0.elapsed().mul_f64(rate);
+        std::thread::sleep(Duration::from_millis(50));
+    }
+}
+
 #[test]
 fn stat_001_a_little_cpu_keeps_it_idle() {
     let r = rig();
@@ -1834,12 +1849,7 @@ fn stat_001_a_little_cpu_keeps_it_idle() {
     let hooks = r.hooks.clone();
     let stop = Arc::new(AtomicBool::new(false));
     let s2 = stop.clone();
-    let bump = std::thread::spawn(move || {
-        while !s2.load(Ordering::SeqCst) {
-            *hooks.cpu.lock().unwrap() += Duration::from_millis(1); // 1 %
-            std::thread::sleep(Duration::from_millis(100));
-        }
-    });
+    let bump = std::thread::spawn(move || cpu_at_rate(&hooks.cpu, 0.01, &s2));
     a.r.get_ref()
         .set_read_timeout(Some(Duration::from_secs(4)))
         .unwrap();
@@ -2004,7 +2014,7 @@ fn stat_002_a_model_request_stays_in_flight_until_it_ends() {
         "no change while in flight: {l}"
     );
     r.c().request_end(1);
-    a.r.get_ref().set_read_timeout(Some(WAIT)).unwrap();
+    a.r.get_ref().set_read_timeout(Some(wait())).unwrap();
     a.until(|m| matches!(m, ServerMsg::Status { detail, .. } if detail.is_empty()));
 }
 
