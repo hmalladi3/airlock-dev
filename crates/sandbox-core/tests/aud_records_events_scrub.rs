@@ -409,6 +409,9 @@ fn schema_defines_all_record_types() {
             "dash.disconnected",
             "dash.refused",
             "session.renamed",
+            "attach.started",
+            "attach.ended",
+            "session.stopped",
         ]
     );
 }

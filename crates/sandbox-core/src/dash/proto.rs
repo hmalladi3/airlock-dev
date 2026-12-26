@@ -22,11 +22,20 @@ pub enum Via {
     System,
 }
 
+/// What a client is (DASH-PROTO-007): a dash makes prompts wait and may act; a watcher only
+/// receives.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Role {
+    Dash,
+    Watch,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ClientMsg {
     Hello {
         version: (u32, u32),
         token: Vec<u8>,
+        role: Role,
     },
     Answer {
         prompt: u64,
@@ -40,6 +49,20 @@ pub enum ClientMsg {
         item: String,
     },
     FloodOverride,
+    /// End the session (DASH-STOP-001).
+    Stop,
+    /// Make this connection the attached terminal (DASH-ATT-001).
+    Attach {
+        cols: u16,
+        rows: u16,
+    },
+    /// Terminal input for the agent's pty (DASH-ATT-003).
+    In(Vec<u8>),
+    Resize {
+        cols: u16,
+        rows: u16,
+    },
+    Detach,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -64,6 +87,8 @@ pub struct Facts {
     /// Start time, nanoseconds since the Unix epoch.
     pub start_ns: u64,
     pub interactive: bool,
+    /// Started with `muzzle run --detach`: only such a session can be attached (DASH-REG-004).
+    pub detached: bool,
 }
 
 /// An open prompt as a dash sees it (DASH-PROTO-006).
@@ -117,11 +142,21 @@ pub struct AttentionItem {
     pub text: String,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct Summary {
     pub allowed: u64,
     pub denied: u64,
     pub prompts: u64,
+    /// The session-end guard summary (GATE-GRD-026, DASH-PROTO-005): present when the guard
+    /// quarantined or reverted anything, so a client can print `muzzle guard review <session>`.
+    pub guard: Option<GuardCounts>,
+}
+
+/// Guard actions over the session (GATE-GRD-015's counts).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct GuardCounts {
+    pub quarantined: u64,
+    pub reverted: u64,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -159,6 +194,18 @@ pub enum ServerMsg {
         code: String,
         message: String,
     },
+    /// The attach took effect, at this pty size (DASH-ATT-001).
+    Attached {
+        cols: u16,
+        rows: u16,
+    },
+    /// The agent's terminal output (DASH-ATT-003).
+    Out(Vec<u8>),
+    /// The attach ended: `client`, `taken_over` or `ended`; `exit` when ended (DASH-ATT-008).
+    Detached {
+        reason: String,
+        exit: Option<i32>,
+    },
 }
 
 /// Why a line was refused (DASH-PROTO-001).
@@ -172,6 +219,7 @@ pub enum ProtoError {
     BadField(&'static str),
 }
 
+use base64::Engine;
 use serde_json::{Map, Value, json};
 
 fn choice_str(c: Choice) -> &'static str {
@@ -280,6 +328,24 @@ fn get_u64(o: &Map<String, Value>, k: &'static str) -> Result<u64, ProtoError> {
         .ok_or(ProtoError::BadField(k))
 }
 
+fn get_u16(o: &Map<String, Value>, k: &'static str) -> Result<u16, ProtoError> {
+    o.get(k)
+        .and_then(Value::as_u64)
+        .and_then(|n| u16::try_from(n).ok())
+        .ok_or(ProtoError::BadField(k))
+}
+
+/// Terminal bytes: standard base64 with padding (DASH-ATT-003).
+const B64: base64::engine::GeneralPurpose = base64::engine::general_purpose::STANDARD;
+
+fn get_b64(o: &Map<String, Value>, k: &'static str) -> Result<Vec<u8>, ProtoError> {
+    use base64::Engine;
+    o.get(k)
+        .and_then(Value::as_str)
+        .and_then(|s| B64.decode(s).ok())
+        .ok_or(ProtoError::BadField(k))
+}
+
 fn get_i64(o: &Map<String, Value>, k: &'static str) -> Result<i64, ProtoError> {
     o.get(k)
         .and_then(Value::as_i64)
@@ -334,7 +400,17 @@ pub fn parse_client(line: &[u8]) -> Result<ClientMsg, ProtoError> {
                 .and_then(Value::as_str)
                 .and_then(|t| hex::decode(t).ok())
                 .ok_or(ProtoError::BadField("token"))?;
-            Ok(ClientMsg::Hello { version, token })
+            let role = match o.get("role") {
+                None => Role::Dash,
+                Some(Value::String(r)) if r == "dash" => Role::Dash,
+                Some(Value::String(r)) if r == "watch" => Role::Watch,
+                Some(_) => return Err(ProtoError::BadField("role")),
+            };
+            Ok(ClientMsg::Hello {
+                version,
+                token,
+                role,
+            })
         }
         "answer" => {
             let prompt = get_u64(&o, "prompt")?;
@@ -362,6 +438,17 @@ pub fn parse_client(line: &[u8]) -> Result<ClientMsg, ProtoError> {
             item: get_str(&o, "item")?.to_string(),
         }),
         "flood_override" => Ok(ClientMsg::FloodOverride),
+        "stop" => Ok(ClientMsg::Stop),
+        "detach" => Ok(ClientMsg::Detach),
+        "attach" => Ok(ClientMsg::Attach {
+            cols: get_u16(&o, "cols")?,
+            rows: get_u16(&o, "rows")?,
+        }),
+        "resize" => Ok(ClientMsg::Resize {
+            cols: get_u16(&o, "cols")?,
+            rows: get_u16(&o, "rows")?,
+        }),
+        "in" => Ok(ClientMsg::In(get_b64(&o, "data")?)),
         _ => Err(ProtoError::UnknownType(t)),
     }
 }
@@ -375,9 +462,14 @@ fn line(v: Value) -> Vec<u8> {
 /// One client message as a line, newline included.
 pub fn encode_client(m: &ClientMsg) -> Vec<u8> {
     line(match m {
-        ClientMsg::Hello { version, token } => {
-            json!({"type": "hello", "version": version_str(*version), "token": hex::encode(token)})
-        }
+        ClientMsg::Hello {
+            version,
+            token,
+            role,
+        } => json!({
+            "type": "hello", "version": version_str(*version), "token": hex::encode(token),
+            "role": match role { Role::Dash => "dash", Role::Watch => "watch" },
+        }),
         ClientMsg::Answer { prompt, choice } => {
             json!({"type": "answer", "prompt": prompt, "choice": choice_str(*choice)})
         }
@@ -394,6 +486,11 @@ pub fn encode_client(m: &ClientMsg) -> Vec<u8> {
         }
         ClientMsg::Ack { item } => json!({"type": "ack", "item": item}),
         ClientMsg::FloodOverride => json!({"type": "flood_override"}),
+        ClientMsg::Stop => json!({"type": "stop"}),
+        ClientMsg::Detach => json!({"type": "detach"}),
+        ClientMsg::Attach { cols, rows } => json!({"type": "attach", "cols": cols, "rows": rows}),
+        ClientMsg::Resize { cols, rows } => json!({"type": "resize", "cols": cols, "rows": rows}),
+        ClientMsg::In(b) => json!({"type": "in", "data": B64.encode(b)}),
     })
 }
 
@@ -401,7 +498,7 @@ pub fn facts_value(f: &Facts) -> Value {
     json!({
         "session": f.session, "sigil": f.sigil, "name": f.name, "desc": f.desc,
         "project": f.project, "agent": f.agent, "argc": f.argc, "pid": f.pid,
-        "start_ns": f.start_ns, "interactive": f.interactive,
+        "start_ns": f.start_ns, "interactive": f.interactive, "detached": f.detached,
     })
 }
 
@@ -417,6 +514,12 @@ pub fn facts_from(o: &Map<String, Value>) -> Result<Facts, ProtoError> {
         pid: i32::try_from(get_i64(o, "pid")?).map_err(|_| ProtoError::BadField("pid"))?,
         start_ns: get_u64(o, "start_ns")?,
         interactive: get_bool(o, "interactive")?,
+        // Absent from sessions before detach existed.
+        detached: match o.get("detached") {
+            None => false,
+            Some(Value::Bool(b)) => *b,
+            Some(_) => return Err(ProtoError::BadField("detached")),
+        },
     })
 }
 
@@ -586,13 +689,24 @@ pub fn encode_server(m: &ServerMsg) -> Vec<u8> {
             "attention": attention_value(attention),
         }),
         ServerMsg::Renamed { name, desc } => json!({"type": "renamed", "name": name, "desc": desc}),
-        ServerMsg::Ended { exit, summary } => json!({
-            "type": "ended", "exit": exit,
-            "summary": {"allowed": summary.allowed, "denied": summary.denied, "prompts": summary.prompts},
-        }),
+        ServerMsg::Ended { exit, summary } => {
+            let mut s = json!({"allowed": summary.allowed, "denied": summary.denied, "prompts": summary.prompts});
+            if let Some(g) = summary.guard {
+                s["guard"] = json!({"quarantined": g.quarantined, "reverted": g.reverted});
+            }
+            json!({"type": "ended", "exit": exit, "summary": s})
+        }
         ServerMsg::Error { code, message } => {
             json!({"type": "error", "code": code, "message": message})
         }
+        ServerMsg::Attached { cols, rows } => {
+            json!({"type": "attached", "cols": cols, "rows": rows})
+        }
+        ServerMsg::Out(b) => json!({"type": "out", "data": B64.encode(b)}),
+        ServerMsg::Detached { reason, exit } => match exit {
+            Some(e) => json!({"type": "detached", "reason": reason, "exit": e}),
+            None => json!({"type": "detached", "reason": reason}),
+        },
     })
 }
 
@@ -653,12 +767,37 @@ pub fn parse_server(line: &[u8]) -> Result<ServerMsg, ProtoError> {
                     allowed: get_u64(s, "allowed")?,
                     denied: get_u64(s, "denied")?,
                     prompts: get_u64(s, "prompts")?,
+                    guard: match s.get("guard") {
+                        None => None,
+                        Some(Value::Object(g)) => Some(GuardCounts {
+                            quarantined: get_u64(g, "quarantined")
+                                .map_err(|_| ProtoError::BadField("guard"))?,
+                            reverted: get_u64(g, "reverted")
+                                .map_err(|_| ProtoError::BadField("guard"))?,
+                        }),
+                        Some(_) => return Err(ProtoError::BadField("guard")),
+                    },
                 },
             }
         }
         "error" => ServerMsg::Error {
             code: get_str(&o, "code")?.into(),
             message: get_str(&o, "message")?.into(),
+        },
+        "attached" => ServerMsg::Attached {
+            cols: get_u16(&o, "cols")?,
+            rows: get_u16(&o, "rows")?,
+        },
+        "out" => ServerMsg::Out(get_b64(&o, "data")?),
+        "detached" => ServerMsg::Detached {
+            reason: get_str(&o, "reason")?.into(),
+            exit: match o.get("exit") {
+                None => None,
+                Some(_) => Some(
+                    i32::try_from(get_i64(&o, "exit")?)
+                        .map_err(|_| ProtoError::BadField("exit"))?,
+                ),
+            },
         },
         _ => return Err(ProtoError::UnknownType(t)),
     })

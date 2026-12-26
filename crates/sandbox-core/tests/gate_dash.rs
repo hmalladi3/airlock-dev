@@ -1508,3 +1508,237 @@ fn proto_004_open_prompts_lists_shown_and_queued_oldest_first() {
     x.gate.shutdown();
     x.until("all resolved", |x| x.gate.open_prompts().is_empty());
 }
+
+// =============================================================================================
+// GATE-Q-012 / GATE-UI-011: a detached session (non-interactive config) whose terminal attaches
+// and detaches. `set_terminal` is the session telling the gate; `redraw` follows a repaint.
+
+/// A detached session: configured non-interactive (CLI-INT-003).
+fn det() -> T {
+    t_with(ni())
+}
+
+fn writes_after(x: &T, t: Instant) -> String {
+    x.fake
+        .log
+        .lock()
+        .unwrap()
+        .iter()
+        .filter(|(at, _)| *at >= t)
+        .filter_map(|(_, e)| {
+            if let Ev::Write(s) = e {
+                Some(s.clone())
+            } else {
+                None
+            }
+        })
+        .collect()
+}
+
+// @spec GATE-Q-012
+#[test]
+fn q_012_nothing_attached_is_non_interactive() {
+    let x = det();
+    let t0 = Instant::now();
+    assert_eq!(
+        deny_reason(&x.net("n.example.com").join().unwrap()),
+        "denied_noninteractive"
+    );
+    assert!(t0.elapsed() < Duration::from_millis(500) * relax());
+    assert_eq!(x.opens(), 0);
+}
+
+#[test]
+fn q_012_while_attached_prompts_are_drawn_on_the_terminal_and_answered_there() {
+    let x = det();
+    x.gate.set_terminal(true);
+    let h = x.net("t.example.com");
+    x.shown(1);
+    assert!(x.text().contains("t.example.com"), "{}", x.text());
+    x.press(b"o");
+    assert_eq!(h.join().unwrap(), Verdict::Allow(Some(Grant::Once)));
+    assert_eq!(x.decisions()[0]["via"], "terminal");
+}
+
+#[test]
+fn q_012_after_detaching_new_prompts_are_denied_at_once_again() {
+    let x = det();
+    x.gate.set_terminal(true);
+    x.gate.set_terminal(false);
+    let t0 = Instant::now();
+    assert_eq!(
+        deny_reason(&x.net("n.example.com").join().unwrap()),
+        "denied_noninteractive"
+    );
+    assert!(t0.elapsed() < Duration::from_millis(500) * relax());
+    assert_eq!(x.opens(), 0);
+}
+
+#[test]
+fn q_012_a_terminal_attaching_shows_a_prompt_waiting_in_the_dash() {
+    let x = t_with(GateConfig {
+        dash_timeout: Duration::from_millis(1500),
+        ..ni()
+    });
+    x.gate.set_dashes(1);
+    let t0 = Instant::now();
+    let h = x.net("w.example.com");
+    x.queued_n(1);
+    std::thread::sleep(Duration::from_millis(500));
+    assert_eq!(x.opens(), 0, "nothing to draw on yet");
+    x.gate.set_terminal(true);
+    x.until("drawn", |x| x.opens() == 1);
+    assert!(x.text().contains("w.example.com"));
+    // Its deadline is unchanged: it times out 1.5 s after it was opened, not after the attach.
+    assert_eq!(deny_reason(&h.join().unwrap()), "timeout");
+    let took = t0.elapsed();
+    assert!(took >= Duration::from_millis(1500), "{took:?}");
+    assert!(
+        took < Duration::from_millis(1500) + slack(),
+        "deadline kept: {took:?}"
+    );
+}
+
+#[test]
+fn q_012_first_answer_wins_between_the_dash_and_the_attached_terminal() {
+    let x = td(ni());
+    x.gate.set_terminal(true);
+    let h = x.net("f.example.com");
+    let id = x.queued_n(1);
+    x.shown(1);
+    x.gate.answer(id, Choice::Deny).unwrap();
+    assert_eq!(deny_reason(&h.join().unwrap()), "user_cancelled");
+    x.until("overlay closed", |x| x.closes() == 1);
+    // A late key on the terminal answers nothing.
+    x.press(b"o");
+    std::thread::sleep(Duration::from_millis(100));
+    assert_eq!(x.decisions().len(), 1);
+    assert_eq!(x.decisions()[0]["via"], "dash");
+}
+
+#[test]
+fn q_012_detaching_while_shown_with_a_dash_leaves_it_waiting_with_its_deadline() {
+    let x = t_with(GateConfig {
+        dash_timeout: Duration::from_millis(1500),
+        ..ni()
+    });
+    x.gate.set_dashes(1);
+    x.gate.set_terminal(true);
+    let t0 = Instant::now();
+    let h = x.net("d.example.com");
+    let id = x.queued_n(1);
+    x.shown(1);
+    x.gate.set_terminal(false);
+    x.until("overlay closed", |x| x.closes() == 1);
+    std::thread::sleep(Duration::from_millis(100));
+    assert!(!h.is_finished(), "still waiting in the dash");
+    assert_eq!(x.closed(), vec![], "not resolved");
+    // Answerable from the dash.
+    x.gate.answer(id, Choice::ApproveOnce).unwrap();
+    assert_eq!(h.join().unwrap(), Verdict::Allow(Some(Grant::Once)));
+    assert!(t0.elapsed() < Duration::from_millis(1500));
+}
+
+#[test]
+fn q_012_detaching_while_shown_with_a_dash_keeps_the_original_deadline() {
+    let x = t_with(GateConfig {
+        dash_timeout: Duration::from_millis(1500),
+        ..ni()
+    });
+    x.gate.set_dashes(1);
+    x.gate.set_terminal(true);
+    let t0 = Instant::now();
+    let h = x.net("d.example.com");
+    x.shown(1);
+    std::thread::sleep(Duration::from_millis(400));
+    x.gate.set_terminal(false);
+    assert_eq!(deny_reason(&h.join().unwrap()), "timeout");
+    let took = t0.elapsed();
+    assert!(
+        took >= Duration::from_millis(1500) && took < Duration::from_millis(1500) + slack(),
+        "{took:?}"
+    );
+}
+
+#[test]
+fn q_012_detaching_while_shown_without_a_dash_denies_it() {
+    let x = det();
+    x.gate.set_terminal(true);
+    let h = x.net("d.example.com");
+    x.shown(1);
+    let t0 = Instant::now();
+    x.gate.set_terminal(false);
+    assert_eq!(deny_reason(&h.join().unwrap()), "denied_noninteractive");
+    assert!(t0.elapsed() < Duration::from_millis(500) * relax());
+    x.until("overlay closed", |x| x.closes() == 1);
+}
+
+#[test]
+fn q_012_queued_prompts_behind_the_shown_one_follow_the_same_rule() {
+    let x = det();
+    x.gate.set_terminal(true);
+    let a = x.net("a.example.com");
+    x.shown(1);
+    let b = x.net("b.example.com");
+    x.queued_n(2);
+    x.gate.set_terminal(false);
+    assert_eq!(deny_reason(&a.join().unwrap()), "denied_noninteractive");
+    assert_eq!(deny_reason(&b.join().unwrap()), "denied_noninteractive");
+}
+
+// @spec GATE-UI-011
+#[test]
+fn ui_011_redraw_draws_the_shown_prompt_again() {
+    let x = det();
+    x.gate.set_terminal(true);
+    let h = x.net("r.example.com");
+    x.shown(1);
+    let t = Instant::now();
+    x.gate.redraw();
+    x.until("redrawn", |x| writes_after(x, t).contains("r.example.com"));
+    x.press(b"d");
+    x.press(b"d");
+    let _ = h.join();
+}
+
+#[test]
+fn ui_011_redraw_restarts_the_input_guard() {
+    let x = det();
+    x.gate.set_terminal(true);
+    let h = x.net("g.example.com");
+    x.shown(1);
+    x.gate.redraw();
+    // A key inside the restarted guard is ignored (the person hasn't seen the prompt yet).
+    std::thread::sleep(GUARD / 3);
+    x.press(b"o");
+    std::thread::sleep(GUARD + Duration::from_millis(80));
+    assert!(!h.is_finished(), "the key inside the new guard was ignored");
+    assert_eq!(x.decisions().len(), 0);
+    x.press(b"d");
+    assert_eq!(deny_reason(&h.join().unwrap()), "user_cancelled");
+}
+
+#[test]
+fn ui_011_redraw_with_nothing_shown_draws_nothing() {
+    let x = det();
+    x.gate.set_terminal(true);
+    let t = Instant::now();
+    x.gate.redraw();
+    std::thread::sleep(Duration::from_millis(100));
+    assert_eq!(writes_after(&x, t), "");
+    assert_eq!(x.opens(), 0);
+}
+
+#[test]
+fn ui_011_the_attached_terminal_gets_the_same_guard_as_any_terminal() {
+    // GATE-UI-006 on the attached terminal: a key right after the overlay is drawn is ignored.
+    let x = det();
+    x.gate.set_terminal(true);
+    let h = x.net("k.example.com");
+    x.until("drawn", |x| x.opens() == 1);
+    x.press(b"o");
+    std::thread::sleep(GUARD + Duration::from_millis(80));
+    assert!(!h.is_finished());
+    x.press(b"d");
+    assert_eq!(deny_reason(&h.join().unwrap()), "user_cancelled");
+}

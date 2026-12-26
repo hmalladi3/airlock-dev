@@ -1126,7 +1126,20 @@ pub fn sandbox_warnings(slot: Option<&str>, prepare: &[String]) -> SandboxWarnin
     }
 }
 
-pub fn run(args: RunArgs, env: SessionEnv) -> i32 {
+pub fn run(args: RunArgs, mut env: SessionEnv) -> i32 {
+    // A detached session's supervisor: its stderr is kept for the report to the calling
+    // process, which it gets by whatever path the session returns (DASH-DET-002, -003).
+    // @spec DASH-DET-003, PROC-EXIT-006
+    if let Some(fd) = args.supervisor_fd {
+        env.stderr = Box::new(crate::detach::supervise(fd));
+        let code = run_session(args, env);
+        crate::detach::report_end(code);
+        return 0;
+    }
+    run_session(args, env)
+}
+
+fn run_session(args: RunArgs, env: SessionEnv) -> i32 {
     // Start the audit clock at the session's wall-clock start, so every producer's `ev_ns`
     // shares one base.
     let _ = sandbox_core::audit::time::now_ns();
@@ -1146,6 +1159,28 @@ pub fn run(args: RunArgs, env: SessionEnv) -> i32 {
         let _ = e.flush();
     };
 
+    let detached = args.supervisor_fd.is_some();
+    let caller = args.detach && !detached;
+    // @spec CLI-CMD-008
+    if caller
+        && let Some(fd) = args.report_fd
+        && !crate::detach::writable_fd(fd)
+    {
+        eprint(&format!(
+            "muzzle: --report-fd {fd} isn't a file descriptor open for writing\nusage: {}\n",
+            crate::args::usage_line("run")
+        ));
+        return 2;
+    }
+    // A detached session never passes through: it would leave the sandbox (CLI-NEST-005).
+    // @spec CLI-NEST-005
+    if caller && nest::session_id(&snapshot).is_some() {
+        eprint(&crate::run::abort_line(&Abort {
+            reason: "nested_session".into(),
+            message: "muzzle run --detach can't start inside a muzzle session: nested sessions run in their parent's sandbox and can't outlive it".into(),
+        }));
+        return exit::PRESPAWN;
+    }
     // Nested session: pass through when proven inside a sandbox, refuse otherwise (CLI-NEST).
     if let Some(id) = nest::session_id(&snapshot) {
         let state_dir = sandbox_core::policy::Locations::resolve(&home, &snapshot).state_dir;
@@ -1161,7 +1196,9 @@ pub fn run(args: RunArgs, env: SessionEnv) -> i32 {
     }
     // First run: Claude sign-in and certificate trust, asked before any signal is blocked so
     // `claude setup-token` and `security` run normally (CLI-SETUP).
-    first_run(&args, &home, &snapshot, &cwd, terminal.as_ref(), &eprint);
+    if !detached {
+        first_run(&args, &home, &snapshot, &cwd, terminal.as_ref(), &eprint);
+    }
     // Raise the open-file limit before any thread exists; the agent gets the original back
     // (PROC-SPAWN-012, PROC-SPAWN-013).
     sandbox_core::proc::limits::raise_nofile();
@@ -1417,6 +1454,19 @@ pub fn run(args: RunArgs, env: SessionEnv) -> i32 {
             );
         }
     };
+    // `--detach`: every step that may ask or abort has run here; the supervisor does the rest,
+    // pinned to the policy accepted here (DASH-DET-001). This process registers nothing and
+    // starts no audit log.
+    if caller {
+        #[cfg(target_os = "linux")]
+        let _ = std::fs::remove_dir(&tmp_dir);
+        #[cfg(target_os = "macos")]
+        {
+            claim.empty_tmp();
+            drop(claim);
+        }
+        return crate::detach::launch(&args, policy.project_sha256, &snapshot, &cwd, &eprint);
+    }
     let pass: Vec<String> = policy.env_pass.iter().map(|r| r.value.clone()).collect();
     let plan = cred::env::plan(&snapshot, &creds, &key, &pass);
     // SAFETY: no thread exists yet (CLI-RUN-002); nothing else reads the environment.
@@ -1622,8 +1672,43 @@ pub fn run(args: RunArgs, env: SessionEnv) -> i32 {
                 );
             }
         }
+    } else if detached {
+        // A supervisor-owned pty with default attributes (PROC-PTY-009).
+        match pty::open_pty(None) {
+            Ok(p) => Some(p),
+            Err(e) => {
+                return seal_abort(
+                    &mut audit_state,
+                    AbortReason::SinkOpenFailed,
+                    format!("cannot open a pty: {e}"),
+                );
+            }
+        }
     } else {
         None
+    };
+    // An interactive session's pty, on the developer's terminal.
+    let terminal_pty = pty_pair.is_some() && !detached;
+    // @spec PROC-PTY-009, PROC-PTY-010
+    let detached_pty = match (&pty_pair, detached) {
+        (Some(p), true) => match crate::detach::dup(p.master.as_raw_fd()) {
+            Ok(m) => Some(crate::detach::DetachedPty::start(
+                m,
+                sandbox_core::dash::screen::clamp_size(
+                    args.pty_size.unwrap_or(crate::detach::DEFAULT_SIZE).0,
+                    args.pty_size.unwrap_or(crate::detach::DEFAULT_SIZE).1,
+                ),
+                audit.dash.clone(),
+            )),
+            Err(e) => {
+                return seal_abort(
+                    &mut audit_state,
+                    AbortReason::SinkOpenFailed,
+                    format!("cannot open a pty: {e}"),
+                );
+            }
+        },
+        _ => None,
     };
     // The control socket for `muzzle dash`, bound before spawn (DASH-REG-001); without one the
     // session runs and says why once (DASH-REG-003).
@@ -1650,7 +1735,8 @@ pub fn run(args: RunArgs, env: SessionEnv) -> i32 {
             argc: args.command.len().saturating_sub(1),
             pid: std::process::id() as i32,
             start_ns,
-            interactive: pty_pair.is_some(),
+            interactive: terminal_pty,
+            detached,
         };
         crate::dashlink::register(
             &loc.state_dir,
@@ -1915,7 +2001,7 @@ pub fn run(args: RunArgs, env: SessionEnv) -> i32 {
                 fix: None,
             });
         }
-        if pty_pair.is_some() {
+        if terminal_pty {
             for name in &prompting {
                 let _ = resolver.resolve_now(name);
             }
@@ -1925,16 +2011,19 @@ pub fn run(args: RunArgs, env: SessionEnv) -> i32 {
     *hub.broker.lock().unwrap_or_else(|e| e.into_inner()) = Some(broker.clone());
     let unknown_deny = policy.network.unknown == Unknown::Deny;
     let overlay_rx: Option<Receiver<OverlayCall>>;
-    let overlay: Arc<dyn Overlay> = if pty_pair.is_some() {
+    let overlay: Arc<dyn Overlay> = if terminal_pty {
         let (tx, rx) = channel();
         overlay_rx = Some(rx);
         Arc::new(OverlayBridge { tx: Mutex::new(tx) })
+    } else if let Some(dp) = &detached_pty {
+        overlay_rx = None;
+        Arc::new(crate::detach::DetachedOverlay(dp.clone()))
     } else {
         overlay_rx = None;
         Arc::new(NoOverlay)
     };
     let gate_cfg = GateConfig {
-        interactive: pty_pair.is_some(),
+        interactive: terminal_pty,
         unknown_deny,
         prompt_timeout: Duration::from_secs(policy.prompt_timeout.unwrap_or(60) as u64),
         sigil: sigil.clone(),
@@ -1946,6 +2035,12 @@ pub fn run(args: RunArgs, env: SessionEnv) -> i32 {
         ..GateConfig::default()
     };
     let gate_engine = Arc::new(Gate::new(rules, gate_cfg, overlay, hub.clone()));
+    if let Some(dp) = &detached_pty {
+        dp.set_gate(gate_engine.clone());
+    }
+    // `stop` from a client (DASH-STOP-001), seen by the supervise loop.
+    let stop_requested = Arc::new(AtomicBool::new(false));
+    let mut session_name = args.name.clone().unwrap_or_default();
     *hub.gate.lock().unwrap_or_else(|e| e.into_inner()) = Some(gate_engine.clone());
     // The control socket serves from here; the agent's pid is known after spawn.
     let agent_pid = Arc::new(std::sync::atomic::AtomicI32::new(0));
@@ -1985,7 +2080,17 @@ pub fn run(args: RunArgs, env: SessionEnv) -> i32 {
             pids,
             last: Mutex::new(vec![]),
             agent: agent_pid.clone(),
+            stop: {
+                let s = stop_requested.clone();
+                Box::new(move |_pid| s.store(true, Ordering::SeqCst))
+            },
+            // @spec GATE-Q-012, CLI-INT-003
+            attach_changed: {
+                let g = gate_engine.clone();
+                Box::new(move |on| g.set_terminal(on))
+            },
         });
+        session_name = f.name.clone();
         audit.handle.set_name(&f.name, &f.desc);
         // SAFETY: getuid has no failure mode.
         let ctl = crate::control::Control::start(
@@ -1997,6 +2102,9 @@ pub fn run(args: RunArgs, env: SessionEnv) -> i32 {
             hooks,
         );
         audit.dash.set(ctl);
+        if let Some(dp) = &detached_pty {
+            audit.dash.set_attach_port(dp.clone());
+        }
     }
     let cfg = ProxyConfig {
         listen: Listen::Adopt(listener),
@@ -2086,7 +2194,8 @@ pub fn run(args: RunArgs, env: SessionEnv) -> i32 {
                 )
             })
             .collect(),
-        interactive,
+        // A detached session asks whenever a terminal is attached (CLI-INT-003).
+        interactive: interactive || detached,
         suggest_init: !has_file && preset_hint.is_none(),
     };
     eprint(&format!("{}\n", output::startup_line(&info, args.quiet)));
@@ -2219,7 +2328,7 @@ pub fn run(args: RunArgs, env: SessionEnv) -> i32 {
     // @spec CLI-RUN-009
     #[cfg(target_os = "macos")]
     let _awake = sandbox_macos::power::Awake::hold(&format!("muzzle session {session_id}"));
-    let terminal_guard = if pty_pair.is_some() {
+    let terminal_guard = if terminal_pty {
         TerminalGuard::enter_raw(0).ok()
     } else {
         None
@@ -2276,6 +2385,10 @@ pub fn run(args: RunArgs, env: SessionEnv) -> i32 {
         }
     };
     notices.spawned();
+    // @spec DASH-DET-002
+    if detached {
+        crate::detach::report_spawned(&session_id, &session_name);
+    }
 
     // Deferred work: background trust rebuild, git-config conflict scan, ancestor-env scan.
     if trust_state == egress::trust::Startup::RebuildInBackground {
@@ -2352,7 +2465,9 @@ pub fn run(args: RunArgs, env: SessionEnv) -> i32 {
             );
         }
     };
-    let mut relay = master.map(|m| Relay::new(0, 1, m));
+    // A detached session's master is read by its own threads (PROC-PTY-010).
+    let mut relay = master.filter(|_| terminal_pty).map(|m| Relay::new(0, 1, m));
+    let mut stopped = false;
     let mut waiter = SignalWaiter::new().ok();
     let mut paused = false;
     loop {
@@ -2408,6 +2523,15 @@ pub fn run(args: RunArgs, env: SessionEnv) -> i32 {
                 .flatten()
         });
         let mut stop = false;
+        // @spec DASH-STOP-001
+        if !stopped && stop_requested.load(Ordering::SeqCst) {
+            stopped = true;
+            tracker.signal_group(libc::SIGTERM);
+            stop = true;
+        }
+        // A detached session has no relay: its signals are handled as non-interactive,
+        // attached or not.
+        // @spec PROC-SIG-004
         if let Some(s) = sig {
             match signals::signal_action(s, pty_pair_present(&relay)) {
                 SignalAction::Forward => {
@@ -2489,15 +2613,22 @@ pub fn run(args: RunArgs, env: SessionEnv) -> i32 {
                 .unwrap_or_else(|e| e.into_inner())
                 .values()
                 .sum(),
+            // @spec GATE-GRD-026
+            guard: guard_report.as_ref().and_then(|r| {
+                let (q, v) = (r.quarantined.len() as u64, r.reverted.len() as u64);
+                (q + v > 0).then_some(sandbox_core::dash::proto::GuardCounts {
+                    quarantined: q,
+                    reverted: v,
+                })
+            }),
         },
     );
     let seal = audit_state.writer.take().map(|w| {
-        w.seal(events::session_end(
-            now_ns(t0),
-            plan_code,
-            now_ns(t0),
-            Some(setup_ns),
-        ))
+        let mut end = events::session_end(now_ns(t0), plan_code, now_ns(t0), Some(setup_ns));
+        if stopped {
+            end.data.insert("reason".into(), "stopped".into());
+        }
+        w.seal(end)
     });
     // After the seal, so the index holds the session first (DASH-REG-005).
     reg_guard.remove();
@@ -2599,7 +2730,7 @@ pub fn run(args: RunArgs, env: SessionEnv) -> i32 {
         eprint(&format!("{a}\n"));
     }
     drop(stderr);
-    if let Some(sig) = exit_plan.raise {
+    if let Some(sig) = exit_plan.raise.filter(|_| !detached) {
         // SAFETY: restore the default action, unblock, and re-raise the agent's death signal.
         unsafe {
             libc::signal(sig, libc::SIG_DFL);

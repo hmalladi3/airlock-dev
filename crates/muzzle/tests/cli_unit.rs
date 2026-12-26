@@ -100,9 +100,15 @@ fn cmd_001_commands() {
     assert_eq!(ok(&["completions", "zsh"]), Cmd::Completions(Shell::Zsh));
     assert_eq!(ok(&["version"]), Cmd::Version);
     assert_eq!(ok(&["dash"]), Cmd::Dash);
+    assert_eq!(
+        ok(&["attach", "api"]),
+        Cmd::Attach {
+            target: "api".into()
+        }
+    );
     assert!(matches!(ok(&["run", "--help"]), Cmd::Help(_)));
     assert!(matches!(ok(&["-h"]), Cmd::Help(_)));
-    assert_eq!(args::COMMANDS.len(), 15);
+    assert_eq!(args::COMMANDS.len(), 16);
 }
 
 // @spec CLI-CMD-002

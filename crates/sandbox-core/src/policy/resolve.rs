@@ -68,6 +68,8 @@ pub struct ResolvedPolicy {
     pub prompt_timeout: Option<u32>,
     /// `[dash] prompt_timeout` (DASH-PR-006).
     pub dash_prompt_timeout: Option<u32>,
+    /// `[dash] detach_key` (DASH-ATT-013).
+    pub dash_detach_key: Option<String>,
     pub git_hosts: Vec<Rule<DomainPattern>>,
     pub protected_refs: Vec<Rule<String>>,
     pub push_repos: Vec<Rule<String>>,
@@ -85,6 +87,8 @@ pub struct ResolvedPolicy {
     pub presets: Vec<String>,
     pub provider_ids: Vec<String>,
     pub policy_hash: [u8; 32],
+    /// The SHA-256 of the project file that was reviewed and parsed; `None` without one.
+    pub project_sha256: Option<[u8; 32]>,
 }
 
 /// Resolves policy from an ordered provider list (POL-PROV-001).
@@ -303,6 +307,7 @@ pub fn merge_layers(
     let mut posix_shm = false;
     let mut new_ptys = false;
     let mut dash_prompt_timeout = None;
+    let mut dash_detach_key = None;
     let mut provider_ids: Vec<String> = vec![];
 
     fn union<T: Clone, K: PartialEq>(
@@ -393,6 +398,9 @@ pub fn merge_layers(
             new_ptys |= l.terminal_new_ptys == Some(true);
             if let Some(t) = &l.dash_prompt_timeout {
                 dash_prompt_timeout = Some(t.value);
+            }
+            if let Some(k) = &l.dash_detach_key {
+                dash_detach_key = Some(k.clone());
             }
         }
     }
@@ -539,6 +547,7 @@ pub fn merge_layers(
         gates: gates.into_iter().map(|(_, r)| r).collect(),
         prompt_timeout,
         dash_prompt_timeout,
+        dash_detach_key,
         git_hosts,
         protected_refs,
         push_repos,
@@ -553,6 +562,10 @@ pub fn merge_layers(
         presets,
         provider_ids,
         policy_hash: [0; 32],
+        project_sha256: all
+            .iter()
+            .find(|l| kind(l) == LayerKind::Project)
+            .and_then(|l| l.sha256),
     };
     r.policy_hash = policy_hash(&r);
     Ok(r)

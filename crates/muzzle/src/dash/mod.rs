@@ -1,5 +1,7 @@
 //! `muzzle dash` (DASH-UI): the terminal client over every live session's control socket.
 
+pub mod attach;
+pub mod client;
 pub mod discover;
 pub mod model;
 pub mod render;
@@ -27,17 +29,18 @@ pub const INSIDE: &str =
 const TICK: Duration = Duration::from_secs(1);
 
 enum Ev {
-    Key(Input),
+    Bytes(Option<Vec<u8>>),
+    /// A message on the attach connection of attach number `.0`; `None` when it closed.
+    Att(u64, Option<Box<ServerMsg>>),
     Msg(String, u64, Box<ServerMsg>),
     Closed(String, u64),
     Signal,
     Resize,
-    StdinClosed,
 }
 
 /// Run the dash in this terminal; the exit code.
 // @spec DASH-UI-001, DASH-UI-008
-pub fn main(state_dir: &Path, inside_session: bool) -> i32 {
+pub fn main(state_dir: &Path, config_dir: &Path, inside_session: bool) -> i32 {
     if inside_session {
         eprintln!("{INSIDE}");
         return 2;
@@ -62,13 +65,97 @@ pub fn main(state_dir: &Path, inside_session: bool) -> i32 {
         }
     };
     signals(tx.clone());
-    stdin_reader(tx.clone());
+    let pause = std::sync::Arc::new(client::Pause::default());
+    let t = tx.clone();
+    client::stdin_bytes(pause.clone(), move |b| t.send(Ev::Bytes(b)).is_ok());
     let code = {
         let guard = TerminalGuard::enter(std::io::stdout());
-        run(state_dir, &token, tx, rx, guard)
+        let ctx = Ctx {
+            state_dir,
+            token: &token,
+            key: client::detach_key(config_dir),
+            pause,
+            raw: &raw,
+        };
+        run(&ctx, tx, rx, guard)
     };
     drop(raw);
     code
+}
+
+/// What the loop needs besides its state.
+struct Ctx<'a> {
+    state_dir: &'a Path,
+    token: &'a [u8],
+    key: (attach::DetachKey, Option<String>),
+    pause: std::sync::Arc<client::Pause>,
+    raw: &'a RawMode,
+}
+
+/// Leave the alternate screen for another program or an attach.
+const LEAVE: &[u8] = b"\x1b[0m\x1b[?25h\x1b[?1049l";
+const ENTER: &[u8] = b"\x1b[?1049h\x1b[?25l\x1b[2J";
+
+/// Run `muzzle run --detach --report-fd 3 …` on this terminal (DASH-DET-005): the session ID
+/// it reported, or its exit code.
+// @spec DASH-DET-005
+fn start_session(ctx: &Ctx, req: &model::StartReq) -> Result<String, i32> {
+    use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
+    use std::os::unix::process::CommandExt;
+    let mut p = [0i32; 2];
+    // SAFETY: pipe fills two descriptors.
+    if unsafe { libc::pipe(p.as_mut_ptr()) } != 0 {
+        return Err(crate::exit::PRESPAWN);
+    }
+    // SAFETY: both just created; close-on-exec so only fd 3 reaches the child.
+    let (r, w) = unsafe { (OwnedFd::from_raw_fd(p[0]), OwnedFd::from_raw_fd(p[1])) };
+    unsafe {
+        libc::fcntl(r.as_raw_fd(), libc::F_SETFD, libc::FD_CLOEXEC);
+        libc::fcntl(w.as_raw_fd(), libc::F_SETFD, libc::FD_CLOEXEC);
+    }
+    let exe = std::env::current_exe().unwrap_or_else(|_| "muzzle".into());
+    let mut cmd = std::process::Command::new(exe);
+    cmd.args(["run", "--detach", "--report-fd", "3"]);
+    if let Some(n) = &req.name {
+        cmd.args(["--name", n]);
+    }
+    if let Some(d) = &req.desc {
+        cmd.args(["--desc", d]);
+    }
+    cmd.arg("--").args(&req.words).current_dir(&req.dir);
+    let wfd = w.as_raw_fd();
+    // SAFETY: dup2 only, between fork and exec.
+    unsafe {
+        cmd.pre_exec(move || {
+            if libc::dup2(wfd, 3) < 0 {
+                return Err(std::io::Error::last_os_error());
+            }
+            Ok(())
+        });
+    }
+    let _ = std::io::stdout().write_all(LEAVE);
+    let _ = std::io::stdout().flush();
+    ctx.pause.hold();
+    ctx.raw.suspend();
+    let status = cmd.status();
+    drop(w);
+    ctx.raw.resume();
+    ctx.pause.release();
+    let _ = std::io::stdout().write_all(ENTER);
+    let _ = std::io::stdout().flush();
+    let code = match status {
+        Ok(s) => s
+            .code()
+            .unwrap_or(128 + std::os::unix::process::ExitStatusExt::signal(&s).unwrap_or(0)),
+        Err(_) => return Err(crate::exit::PRESPAWN),
+    };
+    if code != 0 {
+        return Err(code);
+    }
+    let mut id = String::new();
+    let _ = std::fs::File::from(r).read_to_string(&mut id);
+    let id = id.trim().to_string();
+    if id.is_empty() { Err(code) } else { Ok(id) }
 }
 
 /// One open connection.
@@ -78,13 +165,18 @@ struct Conn {
 }
 
 fn run(
-    state_dir: &Path,
-    token: &[u8],
+    ctx: &Ctx,
     tx: Sender<Ev>,
     rx: Receiver<Ev>,
     mut guard: TerminalGuard<std::io::Stdout>,
 ) -> i32 {
+    let (state_dir, token) = (ctx.state_dir, ctx.token);
     let mut m = Model::new();
+    m.notice = ctx.key.1.clone();
+    m.cwd = std::env::current_dir().unwrap_or_default();
+    // The attach in progress (DASH-ATT-016), its number, and its raw mode.
+    let mut att: Option<(client::Attachment, u64, client::Raw)> = None;
+    let mut att_n = 0u64;
     let mut conns: HashMap<String, Conn> = HashMap::new();
     let mut dirs: HashMap<String, std::path::PathBuf> = HashMap::new();
     let mut retry = Retry::default();
@@ -131,19 +223,33 @@ fn run(
         while let Ok(e) = rx.try_recv() {
             evs.push(e);
         }
+        let mut outs: std::collections::VecDeque<Out> = Default::default();
+        let mut att_done: Option<client::Finish> = None;
+        let mut started_now = false;
         for e in evs {
             dirty = true;
             match e {
-                Ev::Key(k) => {
-                    for o in m.input(k, now) {
-                        match o {
-                            Out::Quit => quit = true,
-                            Out::Send { session, msg } => {
-                                if let Some(c) = conns.get_mut(&session) {
-                                    let _ = c.stream.write_all(&proto::encode_client(&msg));
-                                }
-                            }
-                        }
+                // @spec DASH-ATT-016
+                Ev::Bytes(Some(b)) if att.is_some() && att_done.is_none() => {
+                    if let Some((a, _, _)) = att.as_mut()
+                        && a.keys(&b)
+                        && att_done.is_none()
+                    {
+                        att_done = Some(client::Finish::Detached("client".into(), None));
+                    }
+                }
+                Ev::Bytes(Some(b)) => {
+                    for k in keys(&b) {
+                        outs.extend(m.input(k, now));
+                    }
+                }
+                Ev::Bytes(None) => quit = true,
+                Ev::Att(n, msg) => {
+                    if let Some((a, an, _)) = att.as_mut()
+                        && *an == n
+                        && att_done.is_none()
+                    {
+                        att_done = a.message(msg.map(|m| *m));
                     }
                 }
                 Ev::Msg(id, g, msg) => {
@@ -164,15 +270,128 @@ fn run(
                         }
                     }
                 }
-                Ev::Signal | Ev::StdinClosed => quit = true,
-                Ev::Resize => last_frame.clear(),
+                // While a started `muzzle run` had the terminal, its Ctrl-C reached the dash
+                // too: not a request to quit.
+                Ev::Signal if started_now => {}
+                Ev::Signal => quit = true,
+                Ev::Resize => {
+                    last_frame.clear();
+                    if let Some((a, _, _)) = att.as_mut() {
+                        let (c, r) = term_size();
+                        a.resize(c, r);
+                    }
+                }
+            }
+            while let Some(o) = outs.pop_front() {
+                match o {
+                    Out::Quit => quit = true,
+                    Out::Send { session, msg } => {
+                        if let Some(c) = conns.get_mut(&session) {
+                            let _ = c.stream.write_all(&proto::encode_client(&msg));
+                        }
+                    }
+                    Out::Start(req) => {
+                        let r = start_session(ctx, &req);
+                        started_now = true;
+                        last_frame.clear();
+                        next_scan = Instant::now();
+                        outs.extend(m.start_finished(r));
+                    }
+                    // @spec DASH-ATT-016
+                    Out::Attach(id) => {
+                        if att.is_some() {
+                            continue;
+                        }
+                        let dir = dirs.get(&id).cloned().or_else(|| {
+                            discover::scan(state_dir)
+                                .into_iter()
+                                .find(|f| f.id == id)
+                                .map(|f| f.dir)
+                        });
+                        let Some(dir) = dir else {
+                            m.notice = Some("the session is gone".into());
+                            continue;
+                        };
+                        let Some(f) = registry::read_facts(&dir, &id) else {
+                            m.notice = Some("the session is gone".into());
+                            continue;
+                        };
+                        att_n += 1;
+                        let (t, n) = (tx.clone(), att_n);
+                        let stream = match client::open(
+                            &dir.join(format!("{id}.sock")),
+                            token,
+                            proto::Role::Dash,
+                            move |msg| t.send(Ev::Att(n, msg.map(Box::new))).is_ok(),
+                        ) {
+                            Ok(s) => s,
+                            Err(e) => {
+                                m.notice = Some(format!("can't attach to {}: {e}", f.name));
+                                continue;
+                            }
+                        };
+                        let _ = guard.out.write_all(LEAVE);
+                        let raw = match client::Raw::enter() {
+                            Ok(r) => r,
+                            Err(_) => continue,
+                        };
+                        let a = client::Attachment::start(
+                            stream,
+                            &id,
+                            &f.name,
+                            &f.sigil,
+                            ctx.key.0,
+                            term_size(),
+                        );
+                        att = Some((a, att_n, raw));
+                    }
+                }
             }
         }
+        // The attach is over: back to the list with its session selected (DASH-ATT-016).
+        if let Some(fin) = att_done
+            && let Some((a, _, raw)) = att.take()
+        {
+            let _ = guard.out.write_all(client::RESET);
+            a.close();
+            drop(raw);
+            let _ = guard.out.write_all(ENTER);
+            let _ = guard.out.flush();
+            m.attach_ended(&a.id);
+            match fin {
+                client::Finish::Refused(msg) => {
+                    m.notice = Some(format!("{} refused the attach: {msg}", a.name));
+                }
+                client::Finish::Gone => m.notice = Some(format!("{} is gone", a.name)),
+                _ => {}
+            }
+            last_frame.clear();
+        }
         if quit {
+            if let Some((a, _, raw)) = att.take() {
+                let _ = guard.out.write_all(client::RESET);
+                a.close();
+                drop(raw);
+            }
             for c in conns.values() {
                 let _ = c.stream.shutdown(std::net::Shutdown::Both);
             }
             return 0;
+        }
+        if let Some((a, _, _)) = att.as_mut() {
+            let (w, _) = term_size();
+            let status = attach::status_line(
+                &a.name,
+                &a.sigil,
+                &m.waiting_elsewhere(&a.id),
+                a.key,
+                w as usize,
+            );
+            let _ = guard.out.write_all(&a.frame(&status));
+            let _ = guard.out.flush();
+            last_draw = now;
+            dirty = false;
+            continue;
         }
         if dirty || now >= last_draw + TICK {
             let (w, h) = term_size();
@@ -212,6 +431,7 @@ fn connect(
     s.write_all(&proto::encode_client(&ClientMsg::Hello {
         version: proto::VERSION,
         token: token.to_vec(),
+        role: proto::Role::Dash,
     }))?;
     let r = s.try_clone()?;
     let id = id.to_string();
@@ -259,6 +479,24 @@ struct RawMode {
 }
 
 impl RawMode {
+    /// Cooked mode for another program on this terminal.
+    fn suspend(&self) {
+        // SAFETY: restores what enter saved.
+        unsafe { libc::tcsetattr(libc::STDIN_FILENO, libc::TCSAFLUSH, &self.saved) };
+    }
+    /// The dash's mode again.
+    fn resume(&self) {
+        let mut t = self.saved;
+        Self::make_raw(&mut t);
+        // SAFETY: as above.
+        unsafe { libc::tcsetattr(libc::STDIN_FILENO, libc::TCSAFLUSH, &t) };
+    }
+    fn make_raw(t: &mut libc::termios) {
+        t.c_lflag &= !(libc::ICANON | libc::ECHO | libc::IEXTEN);
+        t.c_iflag &= !(libc::ICRNL | libc::IXON);
+        t.c_cc[libc::VMIN] = 1;
+        t.c_cc[libc::VTIME] = 0;
+    }
     fn enter() -> std::io::Result<Self> {
         let mut t: libc::termios = unsafe { std::mem::zeroed() };
         // SAFETY: tcgetattr fills a termios for fd 0.
@@ -300,6 +538,18 @@ extern "C" fn on_signal(sig: libc::c_int) {
 /// SIGINT, SIGTERM and SIGHUP end the dash through its normal exit path, so the terminal is
 /// restored (DASH-UI-008); SIGWINCH redraws.
 fn signals(tx: Sender<Ev>) {
+    on_signals(move |sig| {
+        let ev = if sig == libc::SIGWINCH {
+            Ev::Resize
+        } else {
+            Ev::Signal
+        };
+        tx.send(ev).is_ok()
+    });
+}
+
+/// Deliver SIGINT, SIGTERM, SIGHUP and SIGWINCH to `f` on a thread, through a self-pipe.
+pub fn on_signals(f: impl Fn(i32) -> bool + Send + 'static) {
     let mut fds = [0i32; 2];
     // SAFETY: pipe fills two fds.
     if unsafe { libc::pipe(fds.as_mut_ptr()) } != 0 {
@@ -327,13 +577,7 @@ fn signals(tx: Sender<Ev>) {
             // SAFETY: reads one byte into b.
             let n = unsafe { libc::read(rfd, b.as_mut_ptr() as *mut libc::c_void, 1) };
             if n == 1 {
-                let sig = b[0] as i32;
-                let ev = if sig == libc::SIGWINCH {
-                    Ev::Resize
-                } else {
-                    Ev::Signal
-                };
-                if tx.send(ev).is_err() {
+                if !f(b[0] as i32) {
                     return;
                 }
             } else if n < 0
@@ -342,33 +586,6 @@ fn signals(tx: Sender<Ev>) {
                 continue;
             } else {
                 return;
-            }
-        }
-    });
-}
-
-/// Keys from stdin (DASH-UI-007).
-fn stdin_reader(tx: Sender<Ev>) {
-    std::thread::spawn(move || {
-        let mut buf = [0u8; 256];
-        let mut stdin = std::io::stdin().lock();
-        loop {
-            let n = match stdin.read(&mut buf) {
-                Ok(0) => {
-                    let _ = tx.send(Ev::StdinClosed);
-                    return;
-                }
-                Ok(n) => n,
-                Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
-                Err(_) => {
-                    let _ = tx.send(Ev::StdinClosed);
-                    return;
-                }
-            };
-            for k in keys(&buf[..n]) {
-                if tx.send(Ev::Key(k)).is_err() {
-                    return;
-                }
             }
         }
     });

@@ -25,8 +25,48 @@ pub enum Input {
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Out {
-    Send { session: String, msg: ClientMsg },
+    Send {
+        session: String,
+        msg: ClientMsg,
+    },
     Quit,
+    /// Attach the dash's terminal to this session (DASH-ATT-016).
+    Attach(String),
+    /// Run `muzzle run --detach` for the form (DASH-DET-005).
+    Start(StartReq),
+}
+
+/// A submitted new-session form (DASH-DET-004, -005).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct StartReq {
+    pub dir: std::path::PathBuf,
+    pub words: Vec<String>,
+    pub name: Option<String>,
+    pub desc: Option<String>,
+}
+
+/// The new-session form (DASH-DET-004). `field`: 0 directory, 1 command, 2 name,
+/// 3 description.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Form {
+    pub dir: String,
+    pub command: String,
+    pub name: String,
+    pub desc: String,
+    pub field: usize,
+    /// Why the last submit was refused.
+    pub error: Option<String>,
+}
+
+impl Form {
+    fn current(&mut self) -> &mut String {
+        match self.field {
+            0 => &mut self.dir,
+            1 => &mut self.command,
+            2 => &mut self.name,
+            _ => &mut self.desc,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -49,6 +89,8 @@ pub struct Row {
     pub age: Duration,
     /// Ended sessions: exit status and summary.
     pub ended: Option<(i32, String)>,
+    /// Started with `--detach`: can be attached (DASH-UI-005).
+    pub detached: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -61,6 +103,10 @@ pub enum Mode {
     /// `q` with prompts open (DASH-UI-007).
     ConfirmQuit,
     Help,
+    /// `n` (DASH-DET-004).
+    NewSession(Form),
+    /// `X` on this session (DASH-STOP-002).
+    ConfirmStop(String),
 }
 
 /// A prompt as the dash holds it: its facts and when they were received.
@@ -148,6 +194,10 @@ pub struct Model {
     visible_since: Option<Instant>,
     /// A line for the whole dash, e.g. why every session refuses it (DASH-SEC-003).
     pub notice: Option<String>,
+    /// The new-session form's defaults (DASH-DET-004, -006): the dash's working directory and
+    /// the last command started from this dash, in memory only.
+    pub cwd: std::path::PathBuf,
+    pub last_command: Option<String>,
 }
 
 impl Model {
@@ -338,6 +388,8 @@ impl Model {
                 }
                 self.fix_prompt(id, now);
             }
+            // Attach messages arrive on attach connections only (not built yet).
+            ServerMsg::Attached { .. } | ServerMsg::Out(_) | ServerMsg::Detached { .. } => {}
             // @spec DASH-SEC-003
             ServerMsg::Error { code, .. } => {
                 if code == "sandboxed" {
@@ -416,6 +468,19 @@ impl Model {
     pub fn input(&mut self, i: Input, now: Instant) -> Vec<Out> {
         let mode = self.mode.clone().unwrap_or(Mode::Normal);
         match mode {
+            Mode::NewSession(f) => return self.form_input(f, i, now),
+            // @spec DASH-STOP-002
+            Mode::ConfirmStop(id) => {
+                self.mode = None;
+                self.visible_since = Some(now);
+                if i == Input::Char('y') {
+                    return vec![Out::Send {
+                        session: id,
+                        msg: ClientMsg::Stop,
+                    }];
+                }
+                return vec![];
+            }
             Mode::Help => {
                 if matches!(
                     i,
@@ -574,6 +639,36 @@ impl Model {
                 }
             }
             Input::Char('?') => self.mode = Some(Mode::Help),
+            // @spec DASH-DET-004
+            Input::Char('n') => {
+                self.mode = Some(Mode::NewSession(Form {
+                    dir: self.cwd.display().to_string(),
+                    command: self.last_command.clone().unwrap_or_else(|| "claude".into()),
+                    name: String::new(),
+                    desc: String::new(),
+                    field: 0,
+                    error: None,
+                }));
+            }
+            // @spec DASH-STOP-002
+            Input::Char('X') => {
+                if let Some(s) = self.selected_session()
+                    && s.ended.is_none()
+                {
+                    self.mode = Some(Mode::ConfirmStop(s.id.clone()));
+                }
+            }
+            // @spec DASH-ATT-016
+            Input::Enter => {
+                if let Some(s) = self.selected_session()
+                    && s.ended.is_none()
+                {
+                    if s.facts.detached {
+                        return vec![Out::Attach(s.id.clone())];
+                    }
+                    self.notice = Some("started in a terminal: attach from there".into());
+                }
+            }
             Input::Char('q') => {
                 if self.any_prompts() {
                     self.mode = Some(Mode::ConfirmQuit);
@@ -584,6 +679,65 @@ impl Model {
             _ => {}
         }
         vec![]
+    }
+
+    /// A key in the new-session form (DASH-DET-004): text for the current field, Tab to the
+    /// next, Esc to cancel, Enter to start.
+    // @spec DASH-DET-004, DASH-DET-006
+    fn form_input(&mut self, mut f: Form, i: Input, now: Instant) -> Vec<Out> {
+        match i {
+            Input::Char(c) => f.current().push(c),
+            Input::Backspace => {
+                f.current().pop();
+            }
+            Input::Tab => f.field = (f.field + 1) % 4,
+            Input::Esc => {
+                self.mode = None;
+                self.visible_since = Some(now);
+                return vec![];
+            }
+            Input::Enter => match self.submit(&f) {
+                Ok(req) => {
+                    self.last_command = Some(f.command.clone());
+                    self.mode = None;
+                    self.visible_since = Some(now);
+                    return vec![Out::Start(req)];
+                }
+                Err(e) => f.error = Some(e),
+            },
+            Input::Up | Input::Down => {}
+        }
+        self.mode = Some(Mode::NewSession(f));
+        vec![]
+    }
+
+    fn submit(&self, f: &Form) -> Result<StartReq, String> {
+        let words = super::attach::split_words(&f.command).map_err(|e| match e {
+            super::attach::WordsError::Empty => "give a command to run".to_string(),
+            super::attach::WordsError::UnbalancedQuote => {
+                "the command has an unbalanced quote".to_string()
+            }
+        })?;
+        let raw = f.dir.trim();
+        if raw.is_empty() {
+            return Err("give a directory to start the session in".into());
+        }
+        let dir = std::path::Path::new(raw);
+        let dir = if dir.is_absolute() {
+            dir.to_path_buf()
+        } else {
+            self.cwd.join(dir)
+        };
+        if !dir.is_dir() {
+            return Err(format!("no such directory: {}", dir.display()));
+        }
+        let opt = |s: &str| (!s.is_empty()).then(|| s.to_string());
+        Ok(StartReq {
+            dir,
+            words,
+            name: opt(&f.name),
+            desc: opt(&f.desc),
+        })
     }
 
     /// `x`: dismiss an ended session, acknowledge a burst, or hide a guard item (DASH-UI-007).
@@ -644,8 +798,44 @@ impl Model {
                         .saturating_sub(s.facts.start_ns),
                 ),
                 ended: s.ended.as_ref().map(|(e, sum)| (*e, summary_text(*e, sum))),
+                detached: s.facts.detached,
             })
             .collect()
+    }
+
+    /// The form's `muzzle run --detach` finished (DASH-DET-005): the session ID it reported,
+    /// or its exit code.
+    // @spec DASH-DET-005
+    pub fn start_finished(&mut self, r: Result<String, i32>) -> Vec<Out> {
+        match r {
+            Ok(id) => vec![Out::Attach(id)],
+            Err(code) => {
+                self.notice = Some(format!(
+                    "the new session didn't start: muzzle run --detach exited {code}"
+                ));
+                vec![]
+            }
+        }
+    }
+
+    /// Other live sessions with prompts queued or shown, for the status line (DASH-ATT-011):
+    /// name and count, in display order.
+    pub fn waiting_elsewhere(&self, id: &str) -> Vec<(String, usize)> {
+        self.order()
+            .into_iter()
+            .filter(|s| s.id != id && s.ended.is_none() && !s.prompts.is_empty())
+            .map(|s| (s.facts.name.clone(), s.prompts.len()))
+            .collect()
+    }
+
+    /// The attach to `id` ended (DASH-ATT-016): back to the list with `id` selected.
+    // @spec DASH-ATT-016
+    pub fn attach_ended(&mut self, id: &str) {
+        self.mode = None;
+        if self.session(id).is_some() {
+            self.selected = Some(id.to_string());
+        }
+        self.visible_since = Some(Instant::now());
     }
     pub fn selected(&self) -> Option<String> {
         self.selected.clone()

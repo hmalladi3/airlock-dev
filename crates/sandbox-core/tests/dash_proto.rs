@@ -43,7 +43,8 @@ fn proto_001_parses_hello() {
         m,
         ClientMsg::Hello {
             version: (1, 0),
-            token: token_bytes()
+            token: token_bytes(),
+            role: Role::Dash
         }
     );
 }
@@ -56,7 +57,8 @@ fn proto_001_hello_accepts_uppercase_token_hex() {
         m,
         ClientMsg::Hello {
             version: (1, 0),
-            token: token_bytes()
+            token: token_bytes(),
+            role: Role::Dash
         }
     );
 }
@@ -68,7 +70,8 @@ fn proto_001_hello_keeps_other_versions_for_the_session_to_refuse() {
         m,
         ClientMsg::Hello {
             version: (2, 7),
-            token: token_bytes()
+            token: token_bytes(),
+            role: Role::Dash
         }
     );
 }
@@ -80,7 +83,8 @@ fn proto_001_hello_keeps_a_short_token_for_the_token_check() {
         m,
         ClientMsg::Hello {
             version: (1, 0),
-            token: vec![0xab, 0xcd]
+            token: vec![0xab, 0xcd],
+            role: Role::Dash
         }
     );
 }
@@ -351,6 +355,7 @@ fn proto_001_client_messages_round_trip_as_single_lines() {
         ClientMsg::Hello {
             version: VERSION,
             token: token_bytes(),
+            role: Role::Dash,
         },
         ClientMsg::Answer {
             prompt: 42,
@@ -382,10 +387,11 @@ fn proto_001_encodes_hello_on_the_wire_as_specified() {
     let bytes = encode_client(&ClientMsg::Hello {
         version: (1, 0),
         token: token_bytes(),
+        role: Role::Dash,
     });
     assert_eq!(
         line_json(&bytes),
-        json!({"type": "hello", "version": "1.0", "token": token_hex()})
+        json!({"type": "hello", "version": "1.0", "token": token_hex(), "role": "dash"})
     );
 }
 
@@ -438,6 +444,7 @@ fn facts() -> Facts {
         pid: 4121,
         start_ns: 1_766_000_000_000_000_000,
         interactive: false,
+        detached: false,
     }
 }
 
@@ -540,6 +547,7 @@ fn all_server() -> Vec<ServerMsg> {
                 allowed: 240,
                 denied: 11,
                 prompts: 6,
+                guard: None,
             },
         },
         ServerMsg::Error {
@@ -575,7 +583,8 @@ fn proto_005_welcome_on_the_wire() {
             "facts": {
                 "session": "01MAKJ2BQRVWVTTW2DKAQWRT6G", "sigil": "K7QF", "name": "rustcli",
                 "desc": "builds tmstat", "project": "/Users/dev/repo", "agent": "claude",
-                "argc": 2, "pid": 4121, "start_ns": 1_766_000_000_000_000_000u64, "interactive": false
+                "argc": 2, "pid": 4121, "start_ns": 1_766_000_000_000_000_000u64, "interactive": false,
+                "detached": false
             },
             "section": "attention",
             "detail": "thinking",
@@ -683,4 +692,403 @@ fn proto_005_strings_with_newlines_stay_on_one_line() {
     let bytes = encode_server(&m);
     assert_eq!(bytes.iter().filter(|b| **b == b'\n').count(), 1);
     assert_eq!(parse_server(&bytes[..bytes.len() - 1]).unwrap(), m);
+}
+
+// ---------------------------------------------------------------------------------------------
+// DASH-PROTO-001 / -007, DASH-ATT, DASH-STOP: the attach and stop messages and hello's role.
+// Terminal bytes travel as standard base64 with padding (RFC 4648 §4): "hi" is "aGk=".
+
+// @spec DASH-PROTO-007
+#[test]
+fn proto_007_hello_without_a_role_is_a_dash() {
+    let m = parse(json!({"type": "hello", "version": "1.0", "token": token_hex()})).unwrap();
+    assert_eq!(
+        m,
+        ClientMsg::Hello {
+            version: (1, 0),
+            token: token_bytes(),
+            role: Role::Dash
+        }
+    );
+}
+
+#[test]
+fn proto_007_hello_with_role_dash_or_watch() {
+    for (r, want) in [("dash", Role::Dash), ("watch", Role::Watch)] {
+        let m = parse(json!({"type": "hello", "version": "1.0", "token": token_hex(), "role": r}))
+            .unwrap();
+        assert_eq!(
+            m,
+            ClientMsg::Hello {
+                version: (1, 0),
+                token: token_bytes(),
+                role: want
+            },
+            "role {r}"
+        );
+    }
+}
+
+#[test]
+fn proto_007_hello_with_an_unknown_or_non_string_role_is_refused() {
+    for r in [
+        json!("observer"),
+        json!("Watch"),
+        json!(""),
+        json!(1),
+        json!(null),
+        json!(["watch"]),
+    ] {
+        assert_eq!(
+            parse(json!({"type": "hello", "version": "1.0", "token": token_hex(), "role": r})),
+            Err(ProtoError::BadField("role")),
+            "role {r}"
+        );
+    }
+}
+
+#[test]
+fn proto_007_hello_encodes_its_role() {
+    for (role, r) in [(Role::Dash, "dash"), (Role::Watch, "watch")] {
+        let v = line_json(&encode_client(&ClientMsg::Hello {
+            version: (1, 0),
+            token: token_bytes(),
+            role,
+        }));
+        assert_eq!(
+            v,
+            json!({"type": "hello", "version": "1.0", "token": token_hex(), "role": r})
+        );
+    }
+}
+
+// @spec DASH-PROTO-001, DASH-STOP-001
+#[test]
+fn proto_001_parses_stop_and_detach() {
+    assert_eq!(parse(json!({"type": "stop"})).unwrap(), ClientMsg::Stop);
+    assert_eq!(parse(json!({"type": "detach"})).unwrap(), ClientMsg::Detach);
+}
+
+// @spec DASH-PROTO-001, DASH-ATT-001
+#[test]
+fn proto_001_parses_attach_and_resize_sizes() {
+    assert_eq!(
+        parse(json!({"type": "attach", "cols": 120, "rows": 39})).unwrap(),
+        ClientMsg::Attach {
+            cols: 120,
+            rows: 39
+        }
+    );
+    assert_eq!(
+        parse(json!({"type": "resize", "cols": 80, "rows": 23})).unwrap(),
+        ClientMsg::Resize { cols: 80, rows: 23 }
+    );
+    // The wire takes any size a u16 holds; clamping is the session's (DASH-ATT-001).
+    assert_eq!(
+        parse(json!({"type": "attach", "cols": 0, "rows": 65535})).unwrap(),
+        ClientMsg::Attach {
+            cols: 0,
+            rows: 65535
+        }
+    );
+}
+
+#[test]
+fn proto_001_refuses_attach_and_resize_with_bad_sizes() {
+    for (t, k, v) in [
+        ("attach", "cols", json!(-1)),
+        ("attach", "rows", json!(65536)),
+        ("attach", "cols", json!(1.5)),
+        ("attach", "rows", json!("24")),
+        ("resize", "cols", json!(null)),
+        ("resize", "rows", json!(true)),
+    ] {
+        let mut o = json!({"type": t, "cols": 80, "rows": 24});
+        o[k] = v.clone();
+        assert_eq!(
+            parse(o),
+            Err(ProtoError::BadField(if k == "cols" {
+                "cols"
+            } else {
+                "rows"
+            })),
+            "{t} {k}={v}"
+        );
+    }
+    assert_eq!(
+        parse(json!({"type": "attach", "rows": 24})),
+        Err(ProtoError::BadField("cols"))
+    );
+    assert_eq!(
+        parse(json!({"type": "resize", "cols": 80})),
+        Err(ProtoError::BadField("rows"))
+    );
+}
+
+// @spec DASH-PROTO-001, DASH-ATT-003
+#[test]
+fn proto_001_in_decodes_base64_exactly() {
+    assert_eq!(
+        parse(json!({"type": "in", "data": "aGk="})).unwrap(),
+        ClientMsg::In(b"hi".to_vec())
+    );
+    // Every byte value survives, NUL, ESC and 0xff included.
+    let all: Vec<u8> = (0u8..=255).collect();
+    let b64 = "AAECAwQFBgcICQoLDA0ODxAREhMUFRYXGBkaGxwdHh8gISIjJCUmJygpKissLS4vMDEyMzQ1Njc4OTo7PD0+P0BBQkNERUZHSElKS0xNTk9QUVJTVFVWV1hZWltcXV5fYGFiY2RlZmdoaWprbG1ub3BxcnN0dXZ3eHl6e3x9fn+AgYKDhIWGh4iJiouMjY6PkJGSk5SVlpeYmZqbnJ2en6ChoqOkpaanqKmqq6ytrq+wsbKztLW2t7i5uru8vb6/wMHCw8TFxsfIycrLzM3Oz9DR0tPU1dbX2Nna29zd3t/g4eLj5OXm5+jp6uvs7e7v8PHy8/T19vf4+fr7/P3+/w==";
+    assert_eq!(
+        parse(json!({"type": "in", "data": b64})).unwrap(),
+        ClientMsg::In(all)
+    );
+    // Empty input is a valid (if useless) message.
+    assert_eq!(
+        parse(json!({"type": "in", "data": ""})).unwrap(),
+        ClientMsg::In(vec![])
+    );
+}
+
+#[test]
+fn proto_001_in_refuses_data_that_is_not_standard_base64() {
+    for d in [
+        json!("aGk"),   // missing padding
+        json!("aG k="), // a space
+        json!("aGk=="), // too much padding
+        json!("a-_k"),  // URL-safe alphabet
+        json!("@@@@"),
+        json!(5),
+        json!(null),
+    ] {
+        assert_eq!(
+            parse(json!({"type": "in", "data": d})),
+            Err(ProtoError::BadField("data")),
+            "data {d}"
+        );
+    }
+    assert_eq!(
+        parse(json!({"type": "in"})),
+        Err(ProtoError::BadField("data"))
+    );
+}
+
+#[test]
+fn proto_001_new_client_messages_round_trip_as_single_lines() {
+    let all = vec![
+        ClientMsg::Stop,
+        ClientMsg::Attach {
+            cols: 500,
+            rows: 200,
+        },
+        ClientMsg::In(b"\x1b[A\r\n\x00\xff".to_vec()),
+        ClientMsg::In(vec![]),
+        ClientMsg::Resize { cols: 2, rows: 1 },
+        ClientMsg::Detach,
+        ClientMsg::Hello {
+            version: (1, 0),
+            token: token_bytes(),
+            role: Role::Watch,
+        },
+    ];
+    assert_eq!(all.len(), 7);
+    for m in &all {
+        let line = encode_client(m);
+        let _ = line_json(&line);
+        assert_eq!(&parse_client(&line[..line.len() - 1]).unwrap(), m);
+    }
+}
+
+#[test]
+fn proto_001_new_client_messages_on_the_wire() {
+    assert_eq!(
+        line_json(&encode_client(&ClientMsg::Stop)),
+        json!({"type": "stop"})
+    );
+    assert_eq!(
+        line_json(&encode_client(&ClientMsg::Detach)),
+        json!({"type": "detach"})
+    );
+    assert_eq!(
+        line_json(&encode_client(&ClientMsg::Attach {
+            cols: 120,
+            rows: 39
+        })),
+        json!({"type": "attach", "cols": 120, "rows": 39})
+    );
+    assert_eq!(
+        line_json(&encode_client(&ClientMsg::Resize { cols: 80, rows: 23 })),
+        json!({"type": "resize", "cols": 80, "rows": 23})
+    );
+    assert_eq!(
+        line_json(&encode_client(&ClientMsg::In(b"hi".to_vec()))),
+        json!({"type": "in", "data": "aGk="})
+    );
+}
+
+// @spec DASH-ATT-001, DASH-ATT-003, DASH-ATT-008
+#[test]
+fn att_server_messages_on_the_wire() {
+    assert_eq!(
+        line_json(&encode_server(&ServerMsg::Attached {
+            cols: 120,
+            rows: 39
+        })),
+        json!({"type": "attached", "cols": 120, "rows": 39})
+    );
+    assert_eq!(
+        line_json(&encode_server(&ServerMsg::Out(b"hi".to_vec()))),
+        json!({"type": "out", "data": "aGk="})
+    );
+    for (reason, exit, want) in [
+        (
+            "client",
+            None,
+            json!({"type": "detached", "reason": "client"}),
+        ),
+        (
+            "taken_over",
+            None,
+            json!({"type": "detached", "reason": "taken_over"}),
+        ),
+        (
+            "ended",
+            Some(3),
+            json!({"type": "detached", "reason": "ended", "exit": 3}),
+        ),
+        (
+            "ended",
+            Some(143),
+            json!({"type": "detached", "reason": "ended", "exit": 143}),
+        ),
+    ] {
+        assert_eq!(
+            line_json(&encode_server(&ServerMsg::Detached {
+                reason: reason.into(),
+                exit
+            })),
+            want
+        );
+    }
+}
+
+#[test]
+fn att_server_messages_round_trip() {
+    let all = vec![
+        ServerMsg::Attached { cols: 2, rows: 1 },
+        ServerMsg::Out((0u8..=255).collect()),
+        ServerMsg::Out(vec![]),
+        ServerMsg::Detached {
+            reason: "client".into(),
+            exit: None,
+        },
+        ServerMsg::Detached {
+            reason: "ended".into(),
+            exit: Some(0),
+        },
+    ];
+    assert_eq!(all.len(), 5);
+    for m in &all {
+        let line = encode_server(m);
+        assert_eq!(&parse_server(&line[..line.len() - 1]).unwrap(), m);
+    }
+}
+
+#[test]
+fn att_out_of_16_kib_is_one_line_under_the_64_kib_limit() {
+    // DASH-ATT-003 caps `out` at 16 KiB of terminal bytes: base64 makes that 21 848 bytes, well
+    // inside MAX_LINE whatever the bytes are.
+    let line = encode_server(&ServerMsg::Out(vec![0xff; 16 * 1024]));
+    assert!(line.len() < MAX_LINE, "{}", line.len());
+    assert_eq!(line_json(&line)["data"].as_str().unwrap().len(), 21_848);
+}
+
+// @spec DASH-REG-004
+#[test]
+fn reg_004_facts_carry_detached() {
+    let ServerMsg::Welcome { facts, .. } = &all_server()[0] else {
+        unreachable!()
+    };
+    let mut f = facts.clone();
+    f.detached = true;
+    assert_eq!(facts_value(&f)["detached"], json!(true));
+    let o = facts_value(&f);
+    assert_eq!(facts_from(o.as_object().unwrap()).unwrap(), f);
+}
+
+#[test]
+fn reg_004_facts_from_an_older_session_without_detached_read_as_not_detached() {
+    let ServerMsg::Welcome { facts, .. } = &all_server()[0] else {
+        unreachable!()
+    };
+    let mut o = facts_value(facts);
+    o.as_object_mut().unwrap().remove("detached");
+    let f = facts_from(o.as_object().unwrap()).unwrap();
+    assert!(!f.detached);
+    assert_eq!(f, *facts);
+}
+
+#[test]
+fn reg_004_facts_with_a_non_bool_detached_are_refused() {
+    let ServerMsg::Welcome { facts, .. } = &all_server()[0] else {
+        unreachable!()
+    };
+    let mut o = facts_value(facts);
+    o["detached"] = json!("yes");
+    assert_eq!(
+        facts_from(o.as_object().unwrap()),
+        Err(ProtoError::BadField("detached"))
+    );
+}
+
+// @spec DASH-PROTO-005, GATE-GRD-026
+#[test]
+fn proto_005_ended_carries_guard_counts_only_when_the_guard_acted() {
+    let with = ServerMsg::Ended {
+        exit: 0,
+        summary: Summary {
+            allowed: 1,
+            denied: 2,
+            prompts: 3,
+            guard: Some(GuardCounts {
+                quarantined: 4,
+                reverted: 1,
+            }),
+        },
+    };
+    assert_eq!(
+        line_json(&encode_server(&with)),
+        json!({"type": "ended", "exit": 0, "summary": {"allowed": 1, "denied": 2, "prompts": 3,
+               "guard": {"quarantined": 4, "reverted": 1}}})
+    );
+    let line = encode_server(&with);
+    assert_eq!(parse_server(&line[..line.len() - 1]).unwrap(), with);
+    let without = ServerMsg::Ended {
+        exit: 0,
+        summary: Summary {
+            allowed: 1,
+            denied: 2,
+            prompts: 3,
+            guard: None,
+        },
+    };
+    let v = line_json(&encode_server(&without));
+    assert!(v["summary"].get("guard").is_none(), "no guard key: {v}");
+    let line = encode_server(&without);
+    assert_eq!(parse_server(&line[..line.len() - 1]).unwrap(), without);
+}
+
+#[test]
+fn proto_005_a_bad_guard_object_is_refused() {
+    for g in [
+        json!(1),
+        json!({"quarantined": -1, "reverted": 0}),
+        json!({"quarantined": 1}),
+        json!(null),
+    ] {
+        let line = json!({"type": "ended", "exit": 0,
+                          "summary": {"allowed": 0, "denied": 0, "prompts": 0, "guard": g}})
+        .to_string();
+        assert_eq!(
+            parse_server(line.as_bytes()),
+            Err(ProtoError::BadField("guard")),
+            "guard {g}"
+        );
+    }
 }

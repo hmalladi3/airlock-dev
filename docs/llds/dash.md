@@ -53,7 +53,7 @@ A Unix stream socket carrying newline-delimited JSON, one message per line, at m
 - `prompt.close {id, outcome, via}`: `via` is `terminal`, `dash` or `system` (timeout, shutdown, degraded, cancelled).
 - `feed {time, kind, ...}`: a denial (host, rule, reason code and plain reason) or a guard event (kind, path, `shared_gitdir`).
 - `status {state, detail}` (*Status*).
-- `renamed {name, desc}`, `ended {exit, summary}`.
+- `renamed {name, desc}`, `ended {exit, summary}`; the summary has `allowed`, `denied`, `prompts` and, when the guard acted, `guard {quarantined, reverted}` (a client prints `muzzle guard review <session>` from it).
 - On an attach connection: `attached {cols, rows}`, `out {data}` (base64, at most 16 KiB of terminal bytes each), `detached {reason, exit?}` (`reason`: `client`, `taken_over`, `ended`).
 - `error {code, message}`, followed by close for protocol errors.
 

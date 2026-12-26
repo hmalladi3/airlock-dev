@@ -33,6 +33,7 @@ fn facts(id: &str, name: &str) -> Facts {
         pid: 100,
         start_ns: now_ns(),
         interactive: false,
+        detached: false,
     }
 }
 
@@ -154,6 +155,7 @@ fn ui_004_sections_in_order_attention_working_idle_ended() {
                 allowed: 3,
                 denied: 2,
                 prompts: 1,
+                guard: None,
             },
         },
         ms(b, 3),
@@ -309,6 +311,7 @@ fn ui_004_ended_rows_carry_exit_and_counts_until_dismissed() {
                 allowed: 240,
                 denied: 11,
                 prompts: 6,
+                guard: None,
             },
         },
         b,
@@ -345,6 +348,7 @@ fn ui_004_ended_rows_are_drawn_dimmed() {
                 allowed: 1,
                 denied: 0,
                 prompts: 0,
+                guard: None,
             },
         },
         b,
@@ -1511,7 +1515,7 @@ fn a(v: &[&str]) -> Vec<OsString> {
 fn cmd_001_dash_is_a_command() {
     assert_eq!(args::parse(&a(&["dash"])).unwrap(), Cmd::Dash);
     assert!(args::COMMANDS.contains(&"dash"));
-    assert_eq!(args::COMMANDS.len(), 15);
+    assert_eq!(args::COMMANDS.len(), 16);
     let e = args::parse(&a(&["dash", "extra"])).expect_err("no arguments");
     assert!(e.message.to_lowercase().contains("usage"), "{}", e.message);
     assert!(args::parse(&a(&["das"])).is_err(), "no abbreviations");
@@ -1767,6 +1771,7 @@ fn ui_010_an_ended_selected_session_gives_way() {
                 allowed: 0,
                 denied: 0,
                 prompts: 0,
+                guard: None,
             },
         },
         b,
@@ -1865,6 +1870,7 @@ fn ui_004_summary_counts_are_singular_for_one() {
         allowed: 5,
         denied: 0,
         prompts,
+        guard: None,
     };
     assert_eq!(
         summary_text(0, &s(1)),
@@ -1910,4 +1916,1417 @@ fn stat_001_cpu_counts_children_that_ran_and_were_reaped() {
         "the reaped child's CPU is counted: {:?}",
         p[0].cpu
     );
+}
+
+// =============================================================================================
+// Detached sessions, attach and stop, on the dash's side (DASH-DET-004..006, DASH-ATT-010..016,
+// DASH-STOP-002, DASH-UI-005, DASH-UI-007), and `run --detach` / `attach` parsing (CLI-CMD-001,
+// CLI-CMD-008).
+
+use muzzle_cli::dash::attach::{
+    DetachKey, KeyFilter, Target, View, WordsError, resolve, split_words, status_line,
+};
+
+fn detached(id: &str, name: &str) -> Facts {
+    let mut f = facts(id, name);
+    f.detached = true;
+    f
+}
+
+fn ended(m: &mut Model, id: &str, at: Instant) {
+    m.message(
+        id,
+        ServerMsg::Ended {
+            exit: 0,
+            summary: Summary {
+                allowed: 0,
+                denied: 0,
+                prompts: 0,
+                guard: None,
+            },
+        },
+        at,
+    );
+}
+
+fn select(m: &mut Model, id: &str, b: Instant) {
+    for _ in 0..20 {
+        if m.selected().as_deref() == Some(id) {
+            return;
+        }
+        m.input(Input::Down, b);
+    }
+    panic!("never selected {id}");
+}
+
+fn type_str(m: &mut Model, s: &str, b: Instant) -> Vec<Out> {
+    let mut out = vec![];
+    for c in s.chars() {
+        out.extend(m.input(Input::Char(c), b));
+    }
+    out
+}
+
+fn form(m: &Model) -> Form {
+    match m.mode() {
+        Mode::NewSession(f) => f,
+        o => panic!("not in the form: {o:?}"),
+    }
+}
+
+/// Clear the form's current field.
+fn clear_field(m: &mut Model, b: Instant) {
+    for _ in 0..200 {
+        m.input(Input::Backspace, b);
+    }
+}
+
+fn tmpdir() -> tempfile::TempDir {
+    tempfile::tempdir().unwrap()
+}
+
+// ---------------------------------------------------------------------------------------------
+// DASH-UI-005: the detached marker
+
+// @spec DASH-UI-005
+#[test]
+fn ui_005_rows_say_whether_a_session_is_detached() {
+    let b = Instant::now();
+    let mut m = Model::new();
+    m.message(
+        "A",
+        welcome(detached("A", "alpha"), Section::Idle, "", vec![], vec![]),
+        b,
+    );
+    m.message(
+        "B",
+        welcome(facts("B", "beta"), Section::Idle, "", vec![], vec![]),
+        ms(b, 1),
+    );
+    let rows = m.rows(b);
+    let a = rows.iter().find(|r| r.id == "A").unwrap();
+    let bb = rows.iter().find(|r| r.id == "B").unwrap();
+    assert!(a.detached);
+    assert!(!bb.detached);
+}
+
+#[test]
+fn ui_005_the_detached_marker_is_drawn_on_its_row_only() {
+    let b = Instant::now();
+    let draw = |det: bool| {
+        let mut m = Model::new();
+        let f = if det {
+            detached("A", "alpha")
+        } else {
+            facts("A", "alpha")
+        };
+        m.message("A", welcome(f, Section::Idle, "", vec![], vec![]), b);
+        lines(&m, 120, 20, b)
+    };
+    let (d, n) = (draw(true), draw(false));
+    let row = |ls: &Vec<String>| ls.iter().find(|l| l.contains("alpha")).unwrap().clone();
+    assert_ne!(
+        strip_sgr(&row(&d)),
+        strip_sgr(&row(&n)),
+        "a detached row looks different"
+    );
+    // Only the row differs: the title and the rest are unchanged.
+    assert_eq!(d.len(), n.len());
+    let differing = d.iter().zip(&n).filter(|(x, y)| x != y).count();
+    assert_eq!(differing, 1, "{d:#?}\n{n:#?}");
+}
+
+// ---------------------------------------------------------------------------------------------
+// DASH-UI-007 / DASH-DET-004: the `n` form
+
+// @spec DASH-DET-004, DASH-UI-007
+#[test]
+fn det_004_n_opens_the_form_with_its_defaults() {
+    let b = Instant::now();
+    let d = tmpdir();
+    let mut m = Model::new();
+    m.cwd = d.path().to_path_buf();
+    assert_eq!(m.input(Input::Char('n'), b), vec![]);
+    assert_eq!(
+        form(&m),
+        Form {
+            dir: d.path().display().to_string(),
+            command: "claude".into(),
+            name: String::new(),
+            desc: String::new(),
+            field: 0,
+            error: None,
+        }
+    );
+}
+
+#[test]
+fn det_004_n_works_with_no_sessions_and_with_sessions() {
+    let b = Instant::now();
+    let mut m = Model::new();
+    m.cwd = tmpdir().path().to_path_buf();
+    m.input(Input::Char('n'), b);
+    assert!(matches!(m.mode(), Mode::NewSession(_)));
+    let mut m = one_prompt(b);
+    m.input(Input::Char('n'), b);
+    assert!(matches!(m.mode(), Mode::NewSession(_)));
+}
+
+#[test]
+fn det_004_esc_cancels_without_starting_anything() {
+    let b = Instant::now();
+    let mut m = Model::new();
+    m.cwd = tmpdir().path().to_path_buf();
+    m.input(Input::Char('n'), b);
+    type_str(&mut m, "xyz", b);
+    assert_eq!(m.input(Input::Esc, b), vec![]);
+    assert_eq!(m.mode(), Mode::Normal);
+    assert_eq!(m.last_command, None, "nothing was started");
+    // The next form starts from the defaults again, not from the cancelled text.
+    m.input(Input::Char('n'), b);
+    assert_eq!(form(&m).command, "claude");
+}
+
+#[test]
+fn det_004_tab_moves_through_the_fields_and_typing_edits_the_current_one() {
+    let b = Instant::now();
+    let d = tmpdir();
+    let mut m = Model::new();
+    m.cwd = d.path().to_path_buf();
+    m.input(Input::Char('n'), b);
+    m.input(Input::Tab, b);
+    assert_eq!(form(&m).field, 1);
+    clear_field(&mut m, b);
+    type_str(&mut m, "codex --full-auto", b);
+    m.input(Input::Tab, b);
+    type_str(&mut m, "api", b);
+    m.input(Input::Tab, b);
+    type_str(&mut m, "fixes it", b);
+    let f = form(&m);
+    assert_eq!(
+        (
+            f.command.as_str(),
+            f.name.as_str(),
+            f.desc.as_str(),
+            f.field
+        ),
+        ("codex --full-auto", "api", "fixes it", 3)
+    );
+    assert_eq!(
+        f.dir,
+        d.path().display().to_string(),
+        "the directory is untouched"
+    );
+    // Tab past the last field wraps to the first.
+    m.input(Input::Tab, b);
+    assert_eq!(form(&m).field, 0);
+}
+
+#[test]
+fn det_004_keys_in_the_form_are_text_not_commands() {
+    let b = Instant::now();
+    let mut m = one_prompt(ms(b, 0));
+    m.cwd = tmpdir().path().to_path_buf();
+    m.input(Input::Char('n'), b);
+    m.input(Input::Tab, b);
+    clear_field(&mut m, b);
+    // Answer, quit, stop, help and new-session keys, long after the prompt's guard.
+    let late = ms(b, 5_000);
+    let out = type_str(&mut m, "osadqXnrex?F", late);
+    assert_eq!(out, vec![], "no answer, quit, stop or start");
+    assert_eq!(form(&m).command, "osadqXnrex?F");
+    assert!(matches!(m.mode(), Mode::NewSession(_)));
+}
+
+#[test]
+fn det_004_a_prompt_arriving_while_the_form_is_open_moves_nothing() {
+    let b = Instant::now();
+    let mut m = two_quiet(b);
+    m.cwd = tmpdir().path().to_path_buf();
+    let before = m.selected();
+    m.input(Input::Char('n'), b);
+    m.message(
+        "B",
+        ServerMsg::PromptOpen(net_prompt(3, "late.example")),
+        ms(b, 10),
+    );
+    assert_eq!(m.selected(), before, "DASH-UI-010: no move while typing");
+    assert!(matches!(m.mode(), Mode::NewSession(_)));
+}
+
+// @spec DASH-DET-004, DASH-DET-005
+#[test]
+fn det_004_enter_submits_the_split_command() {
+    let b = Instant::now();
+    let d = tmpdir();
+    let mut m = Model::new();
+    m.cwd = d.path().to_path_buf();
+    m.input(Input::Char('n'), b);
+    m.input(Input::Tab, b);
+    clear_field(&mut m, b);
+    type_str(&mut m, r#"codex 'two words' "a \"q\"" x\ y"#, b);
+    m.input(Input::Tab, b);
+    type_str(&mut m, "api", b);
+    m.input(Input::Tab, b);
+    type_str(&mut m, "does things", b);
+    let out = m.input(Input::Enter, b);
+    assert_eq!(
+        out,
+        vec![Out::Start(StartReq {
+            dir: d.path().to_path_buf(),
+            words: vec![
+                "codex".into(),
+                "two words".into(),
+                "a \"q\"".into(),
+                "x y".into()
+            ],
+            name: Some("api".into()),
+            desc: Some("does things".into()),
+        })]
+    );
+    assert_eq!(m.mode(), Mode::Normal);
+}
+
+#[test]
+fn det_004_empty_name_and_description_mean_the_defaults() {
+    let b = Instant::now();
+    let d = tmpdir();
+    let mut m = Model::new();
+    m.cwd = d.path().to_path_buf();
+    m.input(Input::Char('n'), b);
+    let out = m.input(Input::Enter, b);
+    assert_eq!(
+        out,
+        vec![Out::Start(StartReq {
+            dir: d.path().to_path_buf(),
+            words: vec!["claude".into()],
+            name: None,
+            desc: None,
+        })]
+    );
+}
+
+#[test]
+fn det_004_a_relative_directory_is_taken_from_the_dash_s_directory() {
+    let b = Instant::now();
+    let d = tmpdir();
+    std::fs::create_dir(d.path().join("sub")).unwrap();
+    let mut m = Model::new();
+    m.cwd = d.path().to_path_buf();
+    m.input(Input::Char('n'), b);
+    clear_field(&mut m, b);
+    type_str(&mut m, "sub", b);
+    let out = m.input(Input::Enter, b);
+    let Out::Start(r) = &out[0] else {
+        panic!("{out:?}")
+    };
+    assert_eq!(r.dir, d.path().join("sub"));
+}
+
+#[test]
+fn det_004_an_unbalanced_quote_keeps_the_form_open_and_says_so() {
+    let b = Instant::now();
+    for bad in ["claude 'oops", "claude \"oops", "a \"b' c"] {
+        let mut m = Model::new();
+        m.cwd = tmpdir().path().to_path_buf();
+        m.input(Input::Char('n'), b);
+        m.input(Input::Tab, b);
+        clear_field(&mut m, b);
+        type_str(&mut m, bad, b);
+        assert_eq!(m.input(Input::Enter, b), vec![], "{bad}");
+        let f = form(&m);
+        assert_eq!(f.command, bad, "the text is kept for fixing");
+        let e = f.error.expect("names the problem");
+        assert!(e.to_lowercase().contains("quote"), "{e}");
+        let text = lines(&m, 120, 30, b).join("\n");
+        assert!(text.contains(&e), "the problem is drawn:\n{text}");
+    }
+}
+
+#[test]
+fn det_004_an_empty_command_keeps_the_form_open() {
+    let b = Instant::now();
+    for blank in ["", "   ", "\t"] {
+        let mut m = Model::new();
+        m.cwd = tmpdir().path().to_path_buf();
+        m.input(Input::Char('n'), b);
+        m.input(Input::Tab, b);
+        clear_field(&mut m, b);
+        type_str(&mut m, blank, b);
+        assert_eq!(m.input(Input::Enter, b), vec![]);
+        let e = form(&m).error.expect("names the problem");
+        assert!(e.to_lowercase().contains("command"), "{e}");
+    }
+}
+
+#[test]
+fn det_004_a_missing_directory_or_a_file_keeps_the_form_open() {
+    let b = Instant::now();
+    let d = tmpdir();
+    std::fs::write(d.path().join("file"), "x").unwrap();
+    for bad in [
+        d.path().join("nope").display().to_string(),
+        d.path().join("file").display().to_string(),
+        String::new(),
+    ] {
+        let mut m = Model::new();
+        m.cwd = d.path().to_path_buf();
+        m.input(Input::Char('n'), b);
+        clear_field(&mut m, b);
+        type_str(&mut m, &bad, b);
+        assert_eq!(m.input(Input::Enter, b), vec![], "{bad:?}");
+        let e = form(&m).error.expect("names the problem");
+        assert!(e.to_lowercase().contains("director"), "{bad:?}: {e}");
+    }
+}
+
+#[test]
+fn det_004_fixing_the_problem_then_submits() {
+    let b = Instant::now();
+    let d = tmpdir();
+    let mut m = Model::new();
+    m.cwd = d.path().to_path_buf();
+    m.input(Input::Char('n'), b);
+    m.input(Input::Tab, b);
+    clear_field(&mut m, b);
+    type_str(&mut m, "claude 'x", b);
+    m.input(Input::Enter, b);
+    assert!(form(&m).error.is_some());
+    type_str(&mut m, "'", b);
+    let out = m.input(Input::Enter, b);
+    assert!(
+        matches!(&out[..], [Out::Start(r)] if r.words == vec!["claude".to_string(), "x".into()]),
+        "{out:?}"
+    );
+}
+
+// @spec DASH-DET-006
+#[test]
+fn det_006_the_next_form_defaults_to_the_last_command_started() {
+    let b = Instant::now();
+    let d = tmpdir();
+    let mut m = Model::new();
+    m.cwd = d.path().to_path_buf();
+    m.input(Input::Char('n'), b);
+    m.input(Input::Tab, b);
+    clear_field(&mut m, b);
+    type_str(&mut m, "codex  'a b'", b);
+    m.input(Input::Enter, b);
+    assert_eq!(m.last_command.as_deref(), Some("codex  'a b'"), "as typed");
+    m.input(Input::Char('n'), b);
+    let f = form(&m);
+    assert_eq!(f.command, "codex  'a b'");
+    assert_eq!(
+        (f.name.as_str(), f.desc.as_str()),
+        ("", ""),
+        "only the command is kept"
+    );
+    // A fresh dash remembers nothing.
+    assert_eq!(Model::new().last_command, None);
+}
+
+// ---------------------------------------------------------------------------------------------
+// DASH-DET-005: what follows the start
+
+// @spec DASH-DET-005
+#[test]
+fn det_005_a_successful_start_attaches_to_the_reported_session() {
+    let mut m = Model::new();
+    assert_eq!(
+        m.start_finished(Ok("01NEW".into())),
+        vec![Out::Attach("01NEW".into())]
+    );
+}
+
+#[test]
+fn det_005_a_failed_start_shows_its_exit_code_and_stays_on_the_list() {
+    for code in [125, 126, 127, 2, 1] {
+        let mut m = Model::new();
+        assert_eq!(m.start_finished(Err(code)), vec![], "{code}");
+        assert_eq!(m.mode(), Mode::Normal);
+        let n = m.notice.clone().expect("a notice");
+        assert!(n.contains(&code.to_string()), "{code}: {n}");
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
+// DASH-ATT-016: Enter attaches
+
+// @spec DASH-ATT-016, DASH-UI-007
+#[test]
+fn att_016_enter_on_a_detached_row_attaches() {
+    let b = Instant::now();
+    let mut m = Model::new();
+    m.message(
+        "A",
+        welcome(detached("A", "alpha"), Section::Idle, "", vec![], vec![]),
+        b,
+    );
+    m.message(
+        "B",
+        welcome(detached("B", "beta"), Section::Idle, "", vec![], vec![]),
+        ms(b, 1),
+    );
+    select(&mut m, "B", b);
+    assert_eq!(m.input(Input::Enter, b), vec![Out::Attach("B".into())]);
+}
+
+#[test]
+fn att_016_enter_on_a_terminal_session_says_where_to_attach() {
+    let b = Instant::now();
+    let mut m = Model::new();
+    m.message(
+        "A",
+        welcome(facts("A", "alpha"), Section::Idle, "", vec![], vec![]),
+        b,
+    );
+    assert_eq!(m.input(Input::Enter, b), vec![]);
+    assert_eq!(
+        m.notice.as_deref(),
+        Some("started in a terminal: attach from there")
+    );
+    assert_eq!(m.mode(), Mode::Normal);
+}
+
+#[test]
+fn att_016_enter_on_an_ended_row_or_no_row_does_nothing() {
+    let b = Instant::now();
+    let mut m = Model::new();
+    assert_eq!(m.input(Input::Enter, b), vec![]);
+    m.message(
+        "A",
+        welcome(detached("A", "alpha"), Section::Idle, "", vec![], vec![]),
+        b,
+    );
+    ended(&mut m, "A", ms(b, 1));
+    select(&mut m, "A", b);
+    assert_eq!(m.input(Input::Enter, ms(b, 2)), vec![]);
+}
+
+#[test]
+fn att_016_enter_after_a_then_still_allowlists_not_attaches() {
+    // `a` then `Enter` is DASH-UI-006's confirm; the new Enter binding must not steal it.
+    let b = Instant::now();
+    let mut m = Model::new();
+    m.message(
+        "A",
+        welcome(
+            detached("A", "alpha"),
+            Section::Attention,
+            "",
+            vec![net_prompt(7, "x.example")],
+            vec![],
+        ),
+        b,
+    );
+    let late = ms(b, 1_000);
+    m.input(Input::Char('a'), late);
+    let out = m.input(Input::Enter, late);
+    assert_eq!(
+        sends(&out),
+        vec![(
+            "A".to_string(),
+            ClientMsg::Answer {
+                prompt: 7,
+                choice: Choice::Allowlist
+            }
+        )]
+    );
+    assert!(!out.contains(&Out::Attach("A".into())));
+}
+
+#[test]
+fn att_016_after_an_attach_the_list_comes_back_with_that_session_selected() {
+    let b = Instant::now();
+    let mut m = Model::new();
+    for (i, id) in ["A", "B", "C"].iter().enumerate() {
+        m.message(
+            id,
+            welcome(
+                detached(id, &id.to_lowercase()),
+                Section::Idle,
+                "",
+                vec![],
+                vec![],
+            ),
+            ms(b, i as u64),
+        );
+    }
+    select(&mut m, "A", b);
+    m.attach_ended("C");
+    assert_eq!(m.selected().as_deref(), Some("C"));
+    assert_eq!(m.mode(), Mode::Normal);
+    // A session that ended while attached is still selected, on its ended row.
+    ended(&mut m, "B", ms(b, 5));
+    m.attach_ended("B");
+    assert_eq!(m.selected().as_deref(), Some("B"));
+}
+
+#[test]
+fn att_016_help_names_the_new_keys() {
+    let b = Instant::now();
+    let mut m = Model::new();
+    m.input(Input::Char('?'), b);
+    let text = lines(&m, 100, 40, b).join("\n").to_lowercase();
+    for want in ["new session", "attach", "stop"] {
+        assert!(text.contains(want), "help names {want}:\n{text}");
+    }
+    assert!(text.contains("enter"), "{text}");
+}
+
+// ---------------------------------------------------------------------------------------------
+// DASH-STOP-002: X asks, then stops
+
+// @spec DASH-STOP-002, DASH-UI-007
+#[test]
+fn stop_002_x_asks_and_y_sends_stop() {
+    let b = Instant::now();
+    let mut m = Model::new();
+    m.message(
+        "A",
+        welcome(facts("A", "alpha"), Section::Idle, "", vec![], vec![]),
+        b,
+    );
+    assert_eq!(m.input(Input::Char('X'), b), vec![]);
+    assert_eq!(m.mode(), Mode::ConfirmStop("A".into()));
+    let text = strip_sgr(&lines(&m, 120, 30, b).join("\n"));
+    assert!(text.contains("Stop alpha? y/n"), "{text}");
+    assert_eq!(
+        sends(&m.input(Input::Char('y'), b)),
+        vec![("A".to_string(), ClientMsg::Stop)]
+    );
+    assert_eq!(m.mode(), Mode::Normal);
+}
+
+#[test]
+fn stop_002_any_other_key_cancels() {
+    let b = Instant::now();
+    for k in [
+        Input::Char('n'),
+        Input::Char('Y'),
+        Input::Char('X'),
+        Input::Char('q'),
+        Input::Enter,
+        Input::Esc,
+        Input::Tab,
+        Input::Up,
+        Input::Backspace,
+    ] {
+        let mut m = Model::new();
+        m.message(
+            "A",
+            welcome(detached("A", "alpha"), Section::Idle, "", vec![], vec![]),
+            b,
+        );
+        m.input(Input::Char('X'), b);
+        assert_eq!(m.input(k.clone(), b), vec![], "{k:?}");
+        assert_eq!(m.mode(), Mode::Normal, "{k:?}");
+    }
+}
+
+#[test]
+fn stop_002_works_on_detached_and_terminal_sessions_alike() {
+    let b = Instant::now();
+    for f in [facts("A", "alpha"), detached("A", "alpha")] {
+        let mut m = Model::new();
+        m.message("A", welcome(f, Section::Working, "busy", vec![], vec![]), b);
+        m.input(Input::Char('X'), b);
+        assert_eq!(
+            sends(&m.input(Input::Char('y'), b)),
+            vec![("A".to_string(), ClientMsg::Stop)]
+        );
+    }
+}
+
+#[test]
+fn stop_002_x_on_an_ended_row_or_no_row_does_nothing() {
+    let b = Instant::now();
+    let mut m = Model::new();
+    assert_eq!(m.input(Input::Char('X'), b), vec![]);
+    assert_eq!(m.mode(), Mode::Normal);
+    m.message(
+        "A",
+        welcome(facts("A", "alpha"), Section::Idle, "", vec![], vec![]),
+        b,
+    );
+    ended(&mut m, "A", ms(b, 1));
+    select(&mut m, "A", b);
+    assert_eq!(m.input(Input::Char('X'), b), vec![]);
+    assert_eq!(m.mode(), Mode::Normal);
+    assert_eq!(
+        m.input(Input::Char('y'), b),
+        vec![],
+        "no confirmation was pending"
+    );
+}
+
+#[test]
+fn stop_002_the_confirmation_names_and_stops_the_session_it_was_asked_for() {
+    // A prompt elsewhere must not retarget the confirmation (DASH-UI-010).
+    let b = Instant::now();
+    let mut m = two_quiet(b);
+    let first = m.selected().unwrap();
+    m.input(Input::Char('X'), b);
+    let other = if first == "A" { "B" } else { "A" };
+    m.message(
+        other,
+        ServerMsg::PromptOpen(net_prompt(9, "p.example")),
+        ms(b, 5),
+    );
+    assert_eq!(m.mode(), Mode::ConfirmStop(first.clone()));
+    assert_eq!(
+        sends(&m.input(Input::Char('y'), ms(b, 10))),
+        vec![(first, ClientMsg::Stop)]
+    );
+}
+
+#[test]
+fn stop_002_lowercase_x_still_acknowledges_and_never_stops() {
+    let b = Instant::now();
+    let mut m = Model::new();
+    m.message(
+        "A",
+        welcome(
+            facts("A", "alpha"),
+            Section::Idle,
+            "",
+            vec![],
+            vec![item("burst")],
+        ),
+        b,
+    );
+    let out = m.input(Input::Char('x'), b);
+    assert!(!sends(&out).iter().any(|(_, msg)| *msg == ClientMsg::Stop));
+    assert_eq!(m.mode(), Mode::Normal);
+}
+
+// ---------------------------------------------------------------------------------------------
+// DASH-ATT-011: the status line's content
+
+#[test]
+fn att_011_waiting_elsewhere_counts_other_live_sessions_prompts() {
+    let b = Instant::now();
+    let mut m = Model::new();
+    m.message(
+        "A",
+        welcome(
+            detached("A", "shop"),
+            Section::Attention,
+            "",
+            vec![net_prompt(1, "a.example")],
+            vec![],
+        ),
+        b,
+    );
+    m.message(
+        "B",
+        welcome(
+            facts("B", "api"),
+            Section::Attention,
+            "",
+            vec![net_prompt(2, "b.example"), action_prompt(3)],
+            vec![],
+        ),
+        ms(b, 1),
+    );
+    m.message(
+        "C",
+        welcome(facts("C", "quiet"), Section::Idle, "", vec![], vec![]),
+        ms(b, 2),
+    );
+    m.message(
+        "D",
+        welcome(
+            facts("D", "gone"),
+            Section::Attention,
+            "",
+            vec![net_prompt(4, "d.example")],
+            vec![],
+        ),
+        ms(b, 3),
+    );
+    ended(&mut m, "D", ms(b, 4));
+    // The attached session's own prompts are not "elsewhere"; quiet and ended ones don't count.
+    assert_eq!(m.waiting_elsewhere("A"), vec![("api".to_string(), 2)]);
+    assert_eq!(m.waiting_elsewhere("B"), vec![("shop".to_string(), 1)]);
+    // It follows prompts closing.
+    m.message(
+        "B",
+        ServerMsg::PromptClose {
+            id: 2,
+            outcome: "allowed_once".into(),
+            via: Via::Dash,
+        },
+        ms(b, 5),
+    );
+    assert_eq!(m.waiting_elsewhere("A"), vec![("api".to_string(), 1)]);
+}
+
+// @spec DASH-ATT-011
+#[test]
+fn att_011_status_line_text() {
+    let k = DetachKey::default();
+    assert_eq!(
+        status_line("shop", "K7QF", &[], k, 200),
+        "shop·K7QF · Ctrl-] detach"
+    );
+    assert_eq!(
+        status_line("shop", "K7QF", &[("api".into(), 1)], k, 200),
+        "shop·K7QF · 1 prompt waiting in api · Ctrl-] detach"
+    );
+    assert_eq!(
+        status_line("shop", "K7QF", &[("api".into(), 4)], k, 200),
+        "shop·K7QF · 4 prompts waiting in api · Ctrl-] detach"
+    );
+    assert_eq!(
+        status_line(
+            "shop",
+            "K7QF",
+            &[("api".into(), 2), ("web".into(), 1)],
+            k,
+            200
+        ),
+        "shop·K7QF · 3 prompts waiting in 2 sessions · Ctrl-] detach"
+    );
+}
+
+#[test]
+fn att_011_status_line_names_the_configured_key() {
+    let k = DetachKey::parse("ctrl-b").unwrap();
+    assert_eq!(
+        status_line("s", "AB12", &[], k, 200),
+        "s·AB12 · Ctrl-B detach"
+    );
+    let k = DetachKey::parse("ctrl-\\").unwrap();
+    assert!(status_line("s", "AB12", &[], k, 200).ends_with("Ctrl-\\ detach"));
+}
+
+#[test]
+fn att_011_status_line_is_truncated_to_the_width_in_characters() {
+    let k = DetachKey::default();
+    let full = status_line("shop", "K7QF", &[("api".into(), 1)], k, 200);
+    for w in [
+        0usize,
+        1,
+        5,
+        10,
+        20,
+        full.chars().count() - 1,
+        full.chars().count(),
+    ] {
+        let s = status_line("shop", "K7QF", &[("api".into(), 1)], k, w);
+        assert_eq!(s.chars().count(), w.min(full.chars().count()), "width {w}");
+        assert!(full.starts_with(&s), "a prefix of the full line: {s:?}");
+    }
+    // Wide characters count as two columns and are never cut in half.
+    let s = status_line("日本語の名前", "K7QF", &[], k, 7);
+    assert_eq!(s, "日本語");
+}
+
+#[test]
+fn att_011_status_line_escapes_session_strings() {
+    let k = DetachKey::default();
+    let evil = "a\u{1b}[2Jb\u{202e}c\u{200b}d\u{7}";
+    let s = status_line(evil, evil, &[(evil.into(), 1)], k, 1000);
+    for bad in ['\u{1b}', '\u{202e}', '\u{200b}', '\u{7}'] {
+        assert!(!s.contains(bad), "raw {bad:?} in {s:?}");
+    }
+    assert!(s.contains("\\u{1b}") && s.contains("\\u{202e}"), "{s}");
+}
+
+// ---------------------------------------------------------------------------------------------
+// DASH-ATT-013: the detach key
+
+// @spec DASH-ATT-013
+#[test]
+fn att_013_default_is_ctrl_right_bracket() {
+    assert_eq!(DetachKey::default().byte(), 0x1d);
+    assert_eq!(DetachKey::default().label(), "Ctrl-]");
+    assert_eq!(DetachKey::from_config(None), (DetachKey::default(), None));
+}
+
+#[test]
+fn att_013_allowed_keys_and_their_bytes() {
+    for (s, byte, label) in [
+        ("ctrl-]", 0x1d, "Ctrl-]"),
+        ("ctrl-\\", 0x1c, "Ctrl-\\"),
+        ("ctrl-^", 0x1e, "Ctrl-^"),
+        ("ctrl-_", 0x1f, "Ctrl-_"),
+        ("ctrl-a", 0x01, "Ctrl-A"),
+        ("ctrl-b", 0x02, "Ctrl-B"),
+        ("ctrl-e", 0x05, "Ctrl-E"),
+        ("ctrl-g", 0x07, "Ctrl-G"),
+        ("ctrl-k", 0x0b, "Ctrl-K"),
+        ("ctrl-l", 0x0c, "Ctrl-L"),
+        ("ctrl-p", 0x10, "Ctrl-P"),
+        ("ctrl-r", 0x12, "Ctrl-R"),
+        ("ctrl-t", 0x14, "Ctrl-T"),
+        ("ctrl-y", 0x19, "Ctrl-Y"),
+    ] {
+        let k = DetachKey::parse(s).unwrap_or_else(|_| panic!("{s} is allowed"));
+        assert_eq!((k.byte(), k.label().as_str()), (byte, label), "{s}");
+        assert_eq!(DetachKey::from_config(Some(s)), (k, None), "{s}");
+    }
+    // Every letter but the reserved ones.
+    let ok: Vec<char> = ('a'..='z')
+        .filter(|c| DetachKey::parse(&format!("ctrl-{c}")).is_ok())
+        .collect();
+    assert_eq!(ok.iter().collect::<String>(), "abefgklnoprtuvwxy");
+}
+
+#[test]
+fn att_013_refused_keys() {
+    for s in [
+        "ctrl-c", "ctrl-d", "ctrl-h", "ctrl-i", "ctrl-j", "ctrl-m", "ctrl-q", "ctrl-s", "ctrl-z",
+        // ESC would swallow every escape sequence the terminal sends.
+        "ctrl-[", "ctrl-@", "ctrl-?", "ctrl-1", "ctrl-", "ctrl-ab", "ctrl--", "ctrl- ]", "ctrl]",
+        "]", "^]", "alt-a", "meta-]", "shift-a", "", " ", " ctrl-]", "ctrl-] ", "ctrl-é",
+    ] {
+        assert!(DetachKey::parse(s).is_err(), "{s:?} refused");
+    }
+}
+
+#[test]
+fn att_013_a_bad_setting_uses_the_default_with_one_notice_naming_it() {
+    for bad in ["ctrl-c", "nonsense", ""] {
+        let (k, notice) = DetachKey::from_config(Some(bad));
+        assert_eq!(k, DetachKey::default(), "{bad:?}");
+        let n = notice.expect("one notice");
+        assert!(n.contains("detach_key"), "names the setting: {n}");
+        assert!(n.contains("Ctrl-]"), "says what's used instead: {n}");
+        assert!(!n.contains('\n'), "one line: {n:?}");
+    }
+}
+
+#[test]
+fn att_013_filter_never_forwards_the_key_and_drops_what_follows() {
+    let mut f = KeyFilter::new(DetachKey::default());
+    assert_eq!(f.feed(b"abc"), (b"abc".to_vec(), false));
+    assert_eq!(f.feed(b""), (vec![], false));
+    assert_eq!(f.feed(b"ab\x1dcd"), (b"ab".to_vec(), true));
+    assert_eq!(f.feed(b"\x1d"), (vec![], true));
+    assert_eq!(f.feed(b"\x1d\x1d"), (vec![], true));
+    // Other control bytes, Ctrl-C included, go to the agent.
+    let all_but: Vec<u8> = (0u8..=255).filter(|b| *b != 0x1d).collect();
+    assert_eq!(f.feed(&all_but), (all_but.clone(), false));
+    // Escape sequences (arrows, a paste) pass untouched.
+    let seq = b"\x1b[A\x1b[200~pasted\x1b[201~\x1bOP";
+    assert_eq!(f.feed(seq), (seq.to_vec(), false));
+}
+
+#[test]
+fn att_013_filter_uses_the_configured_key_only() {
+    let mut f = KeyFilter::new(DetachKey::parse("ctrl-b").unwrap());
+    assert_eq!(
+        f.feed(b"x\x1dy"),
+        (b"x\x1dy".to_vec(), false),
+        "Ctrl-] is just a key now"
+    );
+    assert_eq!(f.feed(b"x\x02y"), (b"x".to_vec(), true));
+}
+
+// ---------------------------------------------------------------------------------------------
+// DASH-ATT-010 / -011 / -012: the client's view, drawn into a stand-in terminal
+
+#[derive(Default)]
+struct TitleCb {
+    title: Option<Vec<u8>>,
+    bells: usize,
+    clipboard: usize,
+}
+
+impl vt100::Callbacks for TitleCb {
+    fn set_window_title(&mut self, _: &mut vt100::Screen, t: &[u8]) {
+        self.title = Some(t.to_vec());
+    }
+    fn audible_bell(&mut self, _: &mut vt100::Screen) {
+        self.bells += 1;
+    }
+    fn copy_to_clipboard(&mut self, _: &mut vt100::Screen, _: &[u8], _: &[u8]) {
+        self.clipboard += 1;
+    }
+}
+
+/// The developer's terminal.
+fn real(cols: u16, rows: u16) -> vt100::Parser<TitleCb> {
+    vt100::Parser::new_with_callbacks(
+        std::num::NonZeroU16::new(rows).unwrap(),
+        std::num::NonZeroU16::new(cols).unwrap(),
+        0,
+        TitleCb::default(),
+    )
+}
+
+fn real_rows(p: &vt100::Parser<TitleCb>) -> Vec<String> {
+    let (_, cols) = p.screen().size();
+    p.screen()
+        .rows(0, cols.get())
+        .map(|r| r.trim_end().to_string())
+        .collect()
+}
+
+// @spec DASH-ATT-010
+#[test]
+fn att_010_the_pty_is_one_row_shorter_than_the_terminal() {
+    assert_eq!(View::new(80, 24).pty_size(), (80, 23));
+    assert_eq!(View::new(200, 51).pty_size(), (200, 50));
+    // Clamped as the session would (DASH-ATT-001), never 0 rows.
+    assert_eq!(View::new(80, 1).pty_size(), (80, 1));
+    assert_eq!(View::new(80, 2).pty_size(), (80, 1));
+    assert_eq!(View::new(1, 24).pty_size(), (2, 23));
+    assert_eq!(View::new(900, 400).pty_size(), (500, 200));
+}
+
+#[test]
+fn att_010_resize_returns_the_new_pty_size() {
+    let mut v = View::new(80, 24);
+    assert_eq!(v.resize(100, 31), (100, 30));
+    assert_eq!(v.pty_size(), (100, 30));
+    assert_eq!(v.resize(40, 10), (40, 9));
+}
+
+#[test]
+fn att_010_first_frame_draws_the_agent_screen_and_the_status_line() {
+    let mut v = View::new(20, 5);
+    v.out(b"hello\r\nworld");
+    let mut t = real(20, 5);
+    t.process(&v.frame("st"));
+    assert_eq!(real_rows(&t), vec!["hello", "world", "", "", "st"]);
+    assert_eq!(t.screen().cursor_position(), (1, 5), "the agent's cursor");
+}
+
+#[test]
+fn att_010_the_first_frame_clears_what_was_on_the_terminal() {
+    let mut v = View::new(20, 4);
+    v.out(b"agent");
+    let mut t = real(20, 4);
+    t.process(b"old dash screen\r\nmore junk\r\n\r\nbottom junk");
+    t.process(&v.frame("st"));
+    assert_eq!(real_rows(&t), vec!["agent", "", "", "st"]);
+}
+
+// @spec DASH-ATT-011
+#[test]
+fn att_011_agent_output_never_reaches_the_bottom_row() {
+    let mut v = View::new(20, 4);
+    let mut t = real(20, 4);
+    t.process(&v.frame("status"));
+    // Scrolling far past the bottom, clearing, and drawing at the very last row.
+    for i in 0..100 {
+        v.out(format!("line {i}\r\n").as_bytes());
+    }
+    t.process(&v.frame("status"));
+    assert_eq!(real_rows(&t)[3], "status");
+    assert_eq!(real_rows(&t)[..3], ["line 98", "line 99", ""]);
+    v.out(b"\x1b[2J\x1b[99;1Hbottom\x1b[J");
+    t.process(&v.frame("status"));
+    assert_eq!(real_rows(&t)[3], "status");
+    assert_eq!(
+        real_rows(&t)[2],
+        "bottom",
+        "the pty's last row is the terminal's second last"
+    );
+    // Scroll regions and reverse index stay inside the agent's rows too.
+    v.out(b"\x1b[1;99r\x1b[99;1H\n\n\n\x1bM\x1b[r\x1b[S\x1b[3T");
+    t.process(&v.frame("status"));
+    assert_eq!(real_rows(&t)[3], "status");
+}
+
+#[test]
+fn att_011_a_changed_status_redraws_only_the_bottom_row() {
+    let mut v = View::new(30, 4);
+    v.out(b"agent text");
+    let mut t = real(30, 4);
+    t.process(&v.frame("one"));
+    let f = v.frame("two waiting");
+    t.process(&f);
+    assert_eq!(real_rows(&t), vec!["agent text", "", "", "two waiting"]);
+    assert_eq!(
+        t.screen().cursor_position(),
+        (0, 10),
+        "the cursor goes back to the agent's"
+    );
+    // An unchanged status and no output draw nothing.
+    assert_eq!(v.frame("two waiting"), Vec::<u8>::new());
+}
+
+#[test]
+fn att_011_a_status_longer_than_the_width_never_wraps() {
+    let mut v = View::new(10, 3);
+    let mut t = real(10, 3);
+    t.process(&v.frame(&"s".repeat(10)));
+    assert_eq!(real_rows(&t), vec!["", "", "ssssssssss"]);
+    assert_eq!(t.screen().cursor_position(), (0, 0));
+}
+
+// @spec DASH-ATT-010
+#[test]
+fn att_010_redraws_are_differences() {
+    let mut v = View::new(120, 40);
+    for i in 0..39 {
+        v.out(format!("{:>119}\r\n", i).as_bytes());
+    }
+    let first = v.frame("st");
+    assert!(first.len() > 4000, "the first frame is the whole screen");
+    // One echoed character is one small write.
+    v.out(b"x");
+    let f = v.frame("st");
+    assert!(!f.is_empty());
+    assert!(
+        f.len() <= 32,
+        "{} bytes: {:?}",
+        f.len(),
+        String::from_utf8_lossy(&f)
+    );
+}
+
+#[test]
+fn att_010_after_a_resize_the_next_frame_redraws_at_the_new_size() {
+    let mut v = View::new(20, 5);
+    v.out(b"abc");
+    let mut t = real(20, 5);
+    t.process(&v.frame("st"));
+    v.resize(10, 3);
+    let mut t2 = real(10, 3);
+    t2.process(b"junk junk\r\njunk");
+    t2.process(&v.frame("st"));
+    assert_eq!(real_rows(&t2), vec!["abc", "", "st"]);
+}
+
+#[test]
+fn att_010_split_output_across_out_messages_draws_as_one_stream() {
+    let stream = "a\x1b[1;31mé日\x1b[2;3Hz🙂".as_bytes();
+    let mut whole = View::new(12, 4);
+    whole.out(stream);
+    let mut tw = real(12, 4);
+    tw.process(&whole.frame("s"));
+    for cut in 0..=stream.len() {
+        let mut v = View::new(12, 4);
+        v.out(&stream[..cut]);
+        v.out(&stream[cut..]);
+        let mut t = real(12, 4);
+        t.process(&v.frame("s"));
+        assert_eq!(real_rows(&t), real_rows(&tw), "cut {cut}");
+    }
+}
+
+// @spec DASH-ATT-012
+#[test]
+fn att_012_input_modes_and_cursor_visibility_pass_through() {
+    let mut v = View::new(20, 5);
+    let mut t = real(20, 5);
+    v.out(b"\x1b[?2004h\x1b[?1h\x1b[?1000h\x1b[?1006h\x1b[?25l");
+    t.process(&v.frame("st"));
+    let s = t.screen();
+    assert!(s.bracketed_paste());
+    assert!(s.application_cursor());
+    assert_eq!(
+        s.mouse_protocol_mode(),
+        vt100::MouseProtocolMode::PressRelease
+    );
+    assert_eq!(
+        s.mouse_protocol_encoding(),
+        vt100::MouseProtocolEncoding::Sgr
+    );
+    assert!(s.hide_cursor());
+    v.out(b"\x1b[?2004l\x1b[?1l\x1b[?1000l\x1b[?25h");
+    t.process(&v.frame("st"));
+    let s = t.screen();
+    assert!(!s.bracketed_paste());
+    assert!(!s.application_cursor());
+    assert_eq!(s.mouse_protocol_mode(), vt100::MouseProtocolMode::None);
+    assert!(!s.hide_cursor());
+}
+
+#[test]
+fn att_012_bell_passes_through_once_per_bell() {
+    let mut v = View::new(20, 5);
+    let mut t = real(20, 5);
+    t.process(&v.frame("st"));
+    v.out(b"a\x07b\x07");
+    t.process(&v.frame("st"));
+    assert_eq!(t.callbacks().bells, 2);
+    // Not again on the next frame.
+    v.out(b"c");
+    t.process(&v.frame("st"));
+    assert_eq!(t.callbacks().bells, 2);
+}
+
+#[test]
+fn att_012_title_passes_through_sanitized() {
+    let mut v = View::new(20, 5);
+    let mut t = real(20, 5);
+    v.out(b"\x1b]0;my agent\x07");
+    t.process(&v.frame("st"));
+    assert_eq!(t.callbacks().title.as_deref(), Some(&b"my agent"[..]));
+    v.out("\x1b]2;a\u{202e}b\u{200b}c\x1b\\".as_bytes());
+    let f = v.frame("st");
+    t.process(&f);
+    let title = String::from_utf8(t.callbacks().title.clone().unwrap()).unwrap();
+    for bad in ['\u{202e}', '\u{200b}'] {
+        assert!(!title.contains(bad), "{title:?}");
+    }
+    assert!(title.contains("\\u{202e}"), "{title:?}");
+}
+
+#[test]
+fn att_012_no_other_agent_sequence_reaches_the_terminal() {
+    // Clipboard writes, terminal queries (whose answers would be typed into the agent),
+    // hyperlinks, DCS strings, keyboard-protocol switches (which would break the detach key),
+    // window manipulation and resets take effect on the model only.
+    let evil: &[&[u8]] = &[
+        b"\x1b]52;c;c2VjcmV0\x07",
+        b"\x1b[6n",
+        b"\x1b[c",
+        b"\x1b[>c",
+        b"\x1b[5n",
+        b"\x1b]8;;https://e.example\x07link\x1b]8;;\x07",
+        b"\x1bP+q544e\x1b\\",
+        b"\x1b[>1u",
+        b"\x1b[=1u",
+        b"\x1b[>4;2m",
+        b"\x1b[8;100;300t",
+        b"\x1b[21t",
+        b"\x1bc",
+        b"\x1b]10;?\x07",
+        b"\x1b]4;1;rgb:ff/00/00\x07",
+        b"\x1b[?1049h",
+        b"\x1b[?1004h",
+    ];
+    let mut v = View::new(40, 6);
+    let mut t = real(40, 6);
+    t.process(&v.frame("st"));
+    for e in evil {
+        v.out(e);
+        let f = v.frame("st");
+        let needle = &e[..e.len().min(6)];
+        assert!(
+            !f.windows(needle.len()).any(|w| w == needle),
+            "{:?} reached the terminal: {:?}",
+            String::from_utf8_lossy(e),
+            String::from_utf8_lossy(&f)
+        );
+        t.process(&f);
+    }
+    assert_eq!(t.callbacks().clipboard, 0);
+    assert_eq!(real_rows(&t)[5], "st", "the status line survived");
+}
+
+// ---------------------------------------------------------------------------------------------
+// DASH-DET-004: word splitting
+
+// @spec DASH-DET-004
+#[test]
+fn det_004_split_words_like_a_shell_with_quotes_and_backslashes_only() {
+    let ok = |s: &str| split_words(s).unwrap_or_else(|e| panic!("{s:?}: {e:?}"));
+    let w = |v: &[&str]| v.iter().map(|s| s.to_string()).collect::<Vec<_>>();
+    for (line, want) in [
+        ("claude", w(&["claude"])),
+        ("  codex   --full-auto  ", w(&["codex", "--full-auto"])),
+        ("a\tb", w(&["a", "b"])),
+        ("a 'b c' d", w(&["a", "b c", "d"])),
+        ("a \"b c\" d", w(&["a", "b c", "d"])),
+        ("a\\ b", w(&["a b"])),
+        ("\"it's\"", w(&["it's"])),
+        ("'say \"hi\"'", w(&["say \"hi\""])),
+        ("\"a\\\"b\"", w(&["a\"b"])),
+        ("\"a\\\\b\"", w(&["a\\b"])),
+        // Inside double quotes a backslash only escapes $ ` " \ ; otherwise it is kept.
+        ("\"a\\nb\"", w(&["a\\nb"])),
+        ("\"\\$x\"", w(&["$x"])),
+        ("'a\\b'", w(&["a\\b"])),
+        ("\\'", w(&["'"])),
+        ("\\\"", w(&["\""])),
+        ("\\\\", w(&["\\"])),
+        ("''", w(&[""])),
+        ("a '' b", w(&["a", "", "b"])),
+        ("\"\"", w(&[""])),
+        ("ab\"cd\"'ef'gh", w(&["abcdefgh"])),
+        ("claude --name 日本", w(&["claude", "--name", "日本"])),
+    ] {
+        assert_eq!(ok(line), want, "{line:?}");
+    }
+}
+
+#[test]
+fn det_004_split_words_expands_nothing() {
+    let got = split_words("$HOME ~ ~/x *.rs $(rm -rf /) `id` a;b a|b a&&b > f ${X} !! #c").unwrap();
+    assert_eq!(
+        got,
+        vec![
+            "$HOME", "~", "~/x", "*.rs", "$(rm", "-rf", "/)", "`id`", "a;b", "a|b", "a&&b", ">",
+            "f", "${X}", "!!", "#c"
+        ]
+    );
+}
+
+#[test]
+fn det_004_split_words_refuses_unbalanced_quotes_and_empty_lines() {
+    for bad in [
+        "'", "\"", "a 'b", "a \"b", "a \"b' c", "'a\"", "\"a\\\"", "it's",
+    ] {
+        assert_eq!(
+            split_words(bad),
+            Err(WordsError::UnbalancedQuote),
+            "{bad:?}"
+        );
+    }
+    for empty in ["", " ", "\t \t"] {
+        assert_eq!(split_words(empty), Err(WordsError::Empty), "{empty:?}");
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
+// DASH-ATT-014: matching `muzzle attach`'s target
+
+fn live(id: &str, name: &str, sigil: &str) -> Facts {
+    let mut f = detached(id, name);
+    f.sigil = sigil.into();
+    f
+}
+
+// @spec DASH-ATT-014
+#[test]
+fn att_014_name_then_sigil_then_id_prefix() {
+    let a = live("01AAAA", "api", "K7QF");
+    let b = live("01BBBB", "web", "ZZ99");
+    let all = vec![a.clone(), b.clone()];
+    assert_eq!(resolve("api", &all), Target::One(a.clone()));
+    assert_eq!(resolve("K7QF", &all), Target::One(a.clone()));
+    assert_eq!(
+        resolve("k7qf", &all),
+        Target::One(a.clone()),
+        "sigil ignores case"
+    );
+    assert_eq!(resolve("01B", &all), Target::One(b.clone()));
+    assert_eq!(resolve("01BBBB", &all), Target::One(b.clone()));
+    assert_eq!(resolve("nope", &all), Target::None);
+    assert_eq!(resolve("API", &all), Target::None, "names are exact");
+    assert_eq!(resolve("x", &[]), Target::None);
+}
+
+#[test]
+fn att_014_the_first_step_that_matches_decides() {
+    // A session named like another's sigil or ID prefix: the name wins.
+    let a = live("01AAAA", "ZZ99", "K7QF");
+    let b = live("01BBBB", "web", "ZZ99");
+    let c = live("01CCCC", "01", "QQ11");
+    let all = vec![a.clone(), b.clone(), c.clone()];
+    assert_eq!(resolve("ZZ99", &all), Target::One(a));
+    assert_eq!(
+        resolve("zz99", &all),
+        Target::One(b),
+        "lowercase isn't the name; it's b's sigil"
+    );
+    assert_eq!(
+        resolve("01", &all),
+        Target::One(c),
+        "the name, not three ID prefixes"
+    );
+}
+
+#[test]
+fn att_014_several_matches_at_one_step_are_ambiguous() {
+    let a = live("01AAAA", "api", "K7QF");
+    let b = live("01AABB", "api", "ZZ99");
+    let c = live("01CCCC", "web", "QQ11");
+    let all = vec![a.clone(), b.clone(), c.clone()];
+    assert_eq!(
+        resolve("api", &all),
+        Target::Many(vec![a.clone(), b.clone()])
+    );
+    assert_eq!(
+        resolve("01AA", &all),
+        Target::Many(vec![a.clone(), b.clone()])
+    );
+    assert_eq!(resolve("01", &all), Target::Many(vec![a, b, c]));
+}
+
+// ---------------------------------------------------------------------------------------------
+// CLI-CMD-001 / -008: argument parsing
+
+// @spec CLI-CMD-001, DASH-ATT-014
+#[test]
+fn cmd_001_attach_is_a_command_with_one_target() {
+    assert_eq!(
+        args::parse(&a(&["attach", "api"])).unwrap(),
+        Cmd::Attach {
+            target: "api".into()
+        }
+    );
+    assert_eq!(
+        args::parse(&a(&["attach", "-x"])).unwrap(),
+        Cmd::Attach {
+            target: "-x".into()
+        },
+        "a target that starts with a dash is a target"
+    );
+    assert!(args::COMMANDS.contains(&"attach"));
+    for bad in [vec!["attach"], vec!["attach", "a", "b"]] {
+        let e = args::parse(&a(&bad)).expect_err(&format!("{bad:?}"));
+        assert!(e.message.to_lowercase().contains("usage"), "{}", e.message);
+    }
+    assert!(
+        args::usage_line("attach").contains("<name|sigil|id>"),
+        "{}",
+        args::usage_line("attach")
+    );
+}
+
+// @spec CLI-CMD-008
+#[test]
+fn cmd_008_run_takes_detach_and_report_fd() {
+    let run = |v: &[&str]| match args::parse(&a(v)).unwrap() {
+        Cmd::Run(r) => r,
+        o => panic!("{o:?}"),
+    };
+    let r = run(&["run", "claude"]);
+    assert_eq!((r.detach, r.report_fd), (false, None));
+    let r = run(&["run", "--detach", "--", "claude", "-p"]);
+    assert!(r.detach);
+    assert_eq!(r.command, a(&["claude", "-p"]));
+    let r = run(&[
+        "run",
+        "--detach",
+        "--report-fd",
+        "7",
+        "--name",
+        "x",
+        "claude",
+    ]);
+    assert_eq!(
+        (r.detach, r.report_fd, r.name.as_deref()),
+        (true, Some(7), Some("x"))
+    );
+    let r = run(&["run", "--report-fd=9", "--detach", "claude"]);
+    assert_eq!(r.report_fd, Some(9));
+    let r = run(&["run", "claude", "--detach"]);
+    assert!(!r.detach, "after the command it belongs to the command");
+    assert_eq!(r.command, a(&["claude", "--detach"]));
+}
+
+#[test]
+fn cmd_008_bad_report_fd_values_are_usage_errors() {
+    for bad in [
+        vec!["run", "--report-fd"],
+        vec!["run", "--report-fd", "x", "claude"],
+        vec!["run", "--report-fd", "-1", "claude"],
+        vec!["run", "--report-fd", "", "claude"],
+        vec!["run", "--report-fd=", "claude"],
+        vec!["run", "--report-fd", "99999999999", "claude"],
+        vec!["run", "--report-fd", "3.5", "claude"],
+    ] {
+        let e = args::parse(&a(&bad)).expect_err(&format!("{bad:?}"));
+        assert!(
+            e.message.to_lowercase().contains("usage"),
+            "{bad:?}: {}",
+            e.message
+        );
+    }
+}
+
+#[test]
+fn cmd_008_usage_line_names_detach() {
+    let u = args::usage_line("run");
+    assert!(u.contains("--detach"), "{u}");
 }

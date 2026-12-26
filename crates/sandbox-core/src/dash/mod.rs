@@ -6,5 +6,6 @@ pub mod names;
 pub mod peer;
 pub mod proto;
 pub mod registry;
+pub mod screen;
 pub mod status;
 pub mod token;

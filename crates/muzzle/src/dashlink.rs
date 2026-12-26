@@ -135,6 +135,21 @@ impl DashLink {
             f(c);
         }
     }
+    /// The agent's output for the attached terminal, fed to the screen model in the same
+    /// order (DASH-ATT-003, -006).
+    pub fn output_fed(&self, bytes: &[u8], feed: impl FnOnce(&[u8])) {
+        match self.ctl.read().unwrap_or_else(|e| e.into_inner()).as_ref() {
+            Some(c) => c.output_fed(bytes, feed),
+            None => feed(bytes),
+        }
+    }
+    /// Bytes for the attached terminal only (the gate's overlay).
+    pub fn output(&self, bytes: &[u8]) {
+        self.with(|c| c.output(bytes));
+    }
+    pub fn set_attach_port(&self, port: Arc<dyn crate::control::AttachPort>) {
+        self.with(|c| c.set_attach_port(port));
+    }
     pub fn active(&self) -> bool {
         self.ctl.read().unwrap_or_else(|e| e.into_inner()).is_some()
     }
@@ -307,6 +322,10 @@ pub struct Hooks {
     pub last: Mutex<Vec<crate::proctree::Proc>>,
     /// The agent's own pid: not a "running" command.
     pub agent: Arc<std::sync::atomic::AtomicI32>,
+    /// `stop` from a client (DASH-STOP-001): begin shutdown.
+    pub stop: Box<dyn Fn(i32) + Send + Sync>,
+    /// A terminal attached or detached (GATE-Q-012).
+    pub attach_changed: Box<dyn Fn(bool) + Send + Sync>,
 }
 
 impl ControlHooks for Hooks {
@@ -325,6 +344,12 @@ impl ControlHooks for Hooks {
     }
     fn degraded(&self) -> bool {
         (self.degraded)()
+    }
+    fn stop(&self, client_pid: i32) {
+        (self.stop)(client_pid);
+    }
+    fn attach_changed(&self, attached: bool) {
+        (self.attach_changed)(attached);
     }
     // @spec DASH-STAT-004
     fn cpu_time(&self) -> Option<Duration> {

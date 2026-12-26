@@ -79,6 +79,9 @@ fn help_lines() -> Vec<L> {
         l("  e            edit its description"),
         l("  x            acknowledge a burst, hide a guard item, dismiss an ended session"),
         l("  F            end the flood guard's auto-deny"),
+        l("  n            new session (started detached, then attached)"),
+        l("  Enter        attach to the selected detached session"),
+        l("  X            stop the selected session (asks first)"),
         l("  ?            this help (Esc to go back)"),
         l("  q            quit"),
         l(""),
@@ -111,11 +114,42 @@ pub fn lines(m: &Model, width: u16, height: u16, now: Instant) -> Vec<String> {
     let mut sel_line = 0;
     match m.mode() {
         Mode::Help => body.extend(help_lines()),
+        // @spec DASH-DET-004
+        Mode::NewSession(f) => {
+            body.push(l(""));
+            body.push(styled(
+                "new session · Tab next field · Enter start · Esc cancel",
+                BOLD,
+            ));
+            for (i, (label, v)) in [
+                ("directory", &f.dir),
+                ("command", &f.command),
+                ("name", &f.name),
+                ("description", &f.desc),
+            ]
+            .into_iter()
+            .enumerate()
+            {
+                let cur = i == f.field;
+                let text = format!(
+                    "{} {:<12} {}{}",
+                    if cur { ">" } else { " " },
+                    label,
+                    esc(v),
+                    if cur { "_" } else { "" }
+                );
+                body.push(if cur { styled(text, REV) } else { l(text) });
+            }
+            if let Some(e) = &f.error {
+                body.push(l(""));
+                body.push(styled(esc(e), BOLD));
+            }
+        }
         mode => {
             if rows.is_empty() {
                 body.push(l(""));
                 body.push(l(
-                    "no sessions: start one with muzzle run in another terminal",
+                    "no sessions: press n to start one, or run muzzle run in another terminal",
                 ));
             }
             let mut last: Option<RowSection> = None;
@@ -144,6 +178,10 @@ pub fn lines(m: &Model, width: u16, height: u16, now: Instant) -> Vec<String> {
                 );
                 if let Some((_, t)) = &r.ended {
                     text.push_str(&format!("  {}", esc(t)));
+                }
+                // @spec DASH-UI-005
+                if r.detached {
+                    text.push_str("  [detached]");
                 }
                 if sel {
                     sel_line = body.len();
@@ -271,6 +309,15 @@ pub fn lines(m: &Model, width: u16, height: u16, now: Instant) -> Vec<String> {
                     }));
                 }
             }
+            // @spec DASH-STOP-002
+            if let Mode::ConfirmStop(id) = &mode {
+                let name = m
+                    .session(id)
+                    .map(|s| esc(&s.facts.name))
+                    .unwrap_or_default();
+                body.push(l(""));
+                body.push(styled(format!("Stop {name}? y/n"), BOLD));
+            }
             if mode == Mode::ConfirmQuit {
                 body.push(l(""));
                 body.push(styled(
@@ -292,7 +339,7 @@ pub fn lines(m: &Model, width: u16, height: u16, now: Instant) -> Vec<String> {
         }
     }
     let footer = styled(
-        "o once  s session  a always  d deny  Tab prompt  r rename  e describe  x dismiss  F flood  ? help  q quit",
+        "o once  s session  a always  d deny  Tab prompt  n new  Enter attach  X stop  r rename  e describe  x dismiss  F flood  ? help  q quit",
         DIM,
     );
     let mut all: Vec<L> = top;

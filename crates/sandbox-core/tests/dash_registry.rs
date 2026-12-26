@@ -36,6 +36,7 @@ fn facts(id: &str) -> Facts {
         pid: 4121,
         start_ns: 1_766_000_000_000_000_000,
         interactive: true,
+        detached: false,
     }
 }
 
@@ -442,7 +443,7 @@ fn reg_004_the_json_holds_exactly_the_facts() {
         serde_json::json!({
             "session": ID, "sigil": "K7QF", "name": "rustcli", "desc": "builds tmstat",
             "project": "/Users/dev/repo", "agent": "claude", "argc": 3, "pid": 4121,
-            "start_ns": 1_766_000_000_000_000_000u64, "interactive": true
+            "start_ns": 1_766_000_000_000_000_000u64, "interactive": true, "detached": false
         })
     );
 }
@@ -457,7 +458,7 @@ fn reg_004_facts_json_round_trips() {
 
 #[test]
 fn reg_004_never_holds_arguments() {
-    // The facts type has no arguments to leak; the JSON has exactly the ten keys above, so no
+    // The facts type has no arguments to leak; the JSON has exactly the eleven keys above, so no
     // `argv`/`args` field can appear. A secret-looking name still only shows its basename.
     let mut f = facts(ID);
     f.agent = "claude".into();
@@ -471,6 +472,7 @@ fn reg_004_never_holds_arguments() {
             "agent",
             "argc",
             "desc",
+            "detached",
             "interactive",
             "name",
             "pid",

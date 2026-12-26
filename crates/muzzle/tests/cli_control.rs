@@ -65,6 +65,8 @@ struct H {
     degraded: AtomicBool,
     cpu: Mutex<Duration>,
     cpu_calls: AtomicUsize,
+    stops: Mutex<Vec<i32>>,
+    attach_changes: Mutex<Vec<bool>>,
 }
 
 impl GateHooks for H {
@@ -92,6 +94,12 @@ impl ControlHooks for H {
     fn cpu_time(&self) -> Option<Duration> {
         self.cpu_calls.fetch_add(1, Ordering::SeqCst);
         Some(*self.cpu.lock().unwrap())
+    }
+    fn stop(&self, client_pid: i32) {
+        self.stops.lock().unwrap().push(client_pid);
+    }
+    fn attach_changed(&self, attached: bool) {
+        self.attach_changes.lock().unwrap().push(attached);
     }
 }
 
@@ -150,6 +158,7 @@ fn facts() -> Facts {
         pid: 4121,
         start_ns: 1,
         interactive: false,
+        detached: false,
     }
 }
 
@@ -185,6 +194,10 @@ fn gate_cfg(interactive: bool) -> GateConfig {
 }
 
 fn rig_with(interactive: bool, tune: impl FnOnce(&mut ControlConfig)) -> Rig {
+    rig_full(interactive, facts(), tune)
+}
+
+fn rig_full(interactive: bool, facts_: Facts, tune: impl FnOnce(&mut ControlConfig)) -> Rig {
     let d = tempfile::tempdir_in("/tmp").unwrap();
     let base = std::fs::canonicalize(d.path()).unwrap();
     let state = base.join("state");
@@ -210,7 +223,7 @@ fn rig_with(interactive: bool, tune: impl FnOnce(&mut ControlConfig)) -> Rig {
         listener,
         cfg,
         gate.clone(),
-        facts(),
+        facts_,
         peers.clone(),
         hooks.clone(),
     );
@@ -243,6 +256,7 @@ impl Rig {
         c.send(&ClientMsg::Hello {
             version: VERSION,
             token: self.tok.to_vec(),
+            role: Role::Dash,
         });
         let w = c.recv().expect("welcome");
         assert!(
@@ -304,8 +318,10 @@ impl Client {
             w: s,
         }
     }
+    /// The new message types are written by hand, independently of `proto.rs`, so these tests
+    /// pin the wire format the session must accept.
     fn send(&mut self, m: &ClientMsg) {
-        let _ = self.w.write_all(&encode_client(m));
+        let _ = self.w.write_all(&wire(m));
     }
     fn line(&mut self, bytes: &[u8]) {
         let _ = self.w.write_all(bytes);
@@ -316,7 +332,7 @@ impl Client {
         let mut l = Vec::new();
         match self.r.read_until(b'\n', &mut l) {
             Ok(0) => None,
-            Ok(_) => Some(parse_server(l.strip_suffix(b"\n").unwrap_or(&l)).expect("server line")),
+            Ok(_) => Some(unwire(l.strip_suffix(b"\n").unwrap_or(&l))),
             Err(e) if e.kind() == std::io::ErrorKind::ConnectionReset => None,
             Err(e) => panic!("no message within {:?}: {e}", wait()),
         }
@@ -346,10 +362,63 @@ impl Client {
     }
 }
 
+fn b64(b: &[u8]) -> String {
+    use base64::Engine;
+    base64::engine::general_purpose::STANDARD.encode(b)
+}
+
+fn wire(m: &ClientMsg) -> Vec<u8> {
+    use serde_json::json;
+    let v = match m {
+        ClientMsg::Hello {
+            version,
+            token,
+            role,
+        } => json!({
+            "type": "hello",
+            "version": format!("{}.{}", version.0, version.1),
+            "token": token.iter().map(|b| format!("{b:02x}")).collect::<String>(),
+            "role": match role { Role::Dash => "dash", Role::Watch => "watch" },
+        }),
+        ClientMsg::Stop => json!({"type": "stop"}),
+        ClientMsg::Detach => json!({"type": "detach"}),
+        ClientMsg::Attach { cols, rows } => json!({"type": "attach", "cols": cols, "rows": rows}),
+        ClientMsg::Resize { cols, rows } => json!({"type": "resize", "cols": cols, "rows": rows}),
+        ClientMsg::In(b) => json!({"type": "in", "data": b64(b)}),
+        other => return encode_client(other),
+    };
+    let mut l = v.to_string().into_bytes();
+    l.push(b'\n');
+    l
+}
+
+fn unwire(line: &[u8]) -> ServerMsg {
+    use base64::Engine;
+    let v: serde_json::Value = serde_json::from_slice(line).expect("server line is JSON");
+    let n = |k: &str| v[k].as_u64().unwrap_or_else(|| panic!("{k} in {v}")) as u16;
+    match v["type"].as_str().expect("type") {
+        "attached" => ServerMsg::Attached {
+            cols: n("cols"),
+            rows: n("rows"),
+        },
+        "out" => ServerMsg::Out(
+            base64::engine::general_purpose::STANDARD
+                .decode(v["data"].as_str().expect("data"))
+                .expect("standard base64"),
+        ),
+        "detached" => ServerMsg::Detached {
+            reason: v["reason"].as_str().expect("reason").into(),
+            exit: v.get("exit").map(|e| e.as_i64().expect("exit") as i32),
+        },
+        _ => parse_server(line).expect("server line"),
+    }
+}
+
 fn hello(tok: &[u8]) -> ClientMsg {
     ClientMsg::Hello {
         version: VERSION,
         token: tok.to_vec(),
+        role: Role::Dash,
     }
 }
 
@@ -600,6 +669,7 @@ fn proto_003_another_major_version_is_refused_naming_both() {
         c.send(&ClientMsg::Hello {
             version: v,
             token: r.tok.to_vec(),
+            role: Role::Dash,
         });
         let (code, msg) = c.error();
         assert_eq!(code, "version");
@@ -622,6 +692,7 @@ fn proto_003_another_minor_version_is_accepted() {
     c.send(&ClientMsg::Hello {
         version: (1, 7),
         token: r.tok.to_vec(),
+        role: Role::Dash,
     });
     assert!(matches!(c.recv(), Some(ServerMsg::Welcome { .. })));
 }
@@ -633,6 +704,7 @@ fn proto_003_version_is_checked_before_the_token() {
     c.send(&ClientMsg::Hello {
         version: (2, 0),
         token: vec![0; 32],
+        role: Role::Dash,
     });
     assert_eq!(c.error().0, "version");
 }
@@ -969,6 +1041,7 @@ fn proto_005_ended_is_sent_last_and_closes() {
             allowed: 10,
             denied: 2,
             prompts: 1,
+            guard: None,
         },
     );
     for c in [&mut a, &mut b] {
@@ -979,7 +1052,8 @@ fn proto_005_ended_is_sent_last_and_closes() {
                 summary: Summary {
                     allowed: 10,
                     denied: 2,
-                    prompts: 1
+                    prompts: 1,
+                    guard: None,
                 }
             }
         );
@@ -1064,6 +1138,7 @@ fn sec_002_the_real_peer_check_accepts_this_unsandboxed_process() {
             allowed: 0,
             denied: 0,
             prompts: 0,
+            guard: None,
         },
     );
 }
@@ -1109,6 +1184,7 @@ fn sec_002_the_real_peer_check_refuses_another_uid() {
             allowed: 0,
             denied: 0,
             prompts: 0,
+            guard: None,
         },
     );
 }
@@ -2064,4 +2140,871 @@ fn perf_003_a_connected_dash_adds_at_most_5_percent_per_request() {
     let added = one.saturating_sub(none).as_secs_f64() * 1e3;
     println!("added per request {added:.4} ms against {base_ms:.4} ms");
     assert!(added <= 0.05 * base_ms, "{added} ms > 5 % of {base_ms} ms");
+}
+
+// =============================================================================================
+// Detached sessions on the control socket: attach (DASH-ATT-001..009), stop (DASH-STOP-001),
+// roles (DASH-PROTO-007, DASH-SEC-007), checks on every connection (DASH-SEC-008). The pty is a
+// fake port that records what reaches the master and returns a marked repaint.
+
+#[derive(Default)]
+struct Port {
+    input: Mutex<Vec<u8>>,
+    resizes: Mutex<Vec<(u16, u16)>>,
+    repaints: AtomicUsize,
+}
+
+impl AttachPort for Port {
+    fn input(&self, bytes: &[u8]) {
+        self.input.lock().unwrap().extend_from_slice(bytes);
+    }
+    fn resize(&self, cols: u16, rows: u16) {
+        self.resizes.lock().unwrap().push((cols, rows));
+    }
+    fn repaint(&self) -> Vec<u8> {
+        let n = self.repaints.fetch_add(1, Ordering::SeqCst) + 1;
+        format!("<REPAINT {n}>").into_bytes()
+    }
+}
+
+impl Port {
+    fn input(&self) -> Vec<u8> {
+        self.input.lock().unwrap().clone()
+    }
+    fn resizes(&self) -> Vec<(u16, u16)> {
+        self.resizes.lock().unwrap().clone()
+    }
+    fn repaints(&self) -> usize {
+        self.repaints.load(Ordering::SeqCst)
+    }
+}
+
+fn det_facts() -> Facts {
+    Facts {
+        detached: true,
+        ..facts()
+    }
+}
+
+/// A detached session's socket with its port.
+fn rig_det() -> (Rig, Arc<Port>) {
+    let r = rig_full(false, det_facts(), |_| {});
+    let p = Arc::new(Port::default());
+    r.c().set_attach_port(p.clone());
+    (r, p)
+}
+
+impl Rig {
+    fn hello_as(&self, role: Role) -> (Client, ServerMsg) {
+        let mut c = self.raw();
+        c.send(&ClientMsg::Hello {
+            version: VERSION,
+            token: self.tok.to_vec(),
+            role,
+        });
+        let w = c.recv().expect("welcome");
+        assert!(matches!(w, ServerMsg::Welcome { .. }), "{w:?}");
+        (c, w)
+    }
+    /// Attach: hello, welcome, attach; returns the client after `attached` and the repaint.
+    fn attach(&self, role: Role, cols: u16, rows: u16) -> (Client, (u16, u16), Vec<u8>) {
+        let (mut c, _) = self.hello_as(role);
+        c.send(&ClientMsg::Attach { cols, rows });
+        let size = match c.recv().expect("attached") {
+            ServerMsg::Attached { cols, rows } => (cols, rows),
+            o => panic!("expected attached, got {o:?}"),
+        };
+        let paint = match c.recv().expect("repaint") {
+            ServerMsg::Out(b) => b,
+            o => panic!("expected the repaint, got {o:?}"),
+        };
+        (c, size, paint)
+    }
+}
+
+impl Client {
+    /// Every `out` byte until `detached` or the end; the detached message, if any.
+    fn drain_out(&mut self) -> (Vec<u8>, Option<ServerMsg>) {
+        let mut out = vec![];
+        while let Some(m) = self.recv() {
+            match m {
+                ServerMsg::Out(b) => out.extend(b),
+                d @ ServerMsg::Detached { .. } => return (out, Some(d)),
+                o => panic!("an attached connection got {o:?}"),
+            }
+        }
+        (out, None)
+    }
+    /// `out` bytes until `want` has arrived (panics on anything but `out`).
+    fn out_until(&mut self, want: &[u8]) -> Vec<u8> {
+        let mut out = vec![];
+        while !out.windows(want.len().max(1)).any(|w| w == want) {
+            match self.recv().expect("stream ended first") {
+                ServerMsg::Out(b) => out.extend(b),
+                o => panic!("an attached connection got {o:?}"),
+            }
+        }
+        out
+    }
+}
+
+fn events_text(h: &H) -> String {
+    h.events
+        .lock()
+        .unwrap()
+        .iter()
+        .map(|e| {
+            format!(
+                "{} {}",
+                e.ty.as_str(),
+                serde_json::Value::Object(e.data.clone())
+            )
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+// ---------------------------------------------------------------------------------------------
+// DASH-ATT-001: attaching
+
+// @spec DASH-ATT-001
+#[test]
+fn att_001_attach_resizes_replies_and_repaints() {
+    let (r, p) = rig_det();
+    let (_c, size, paint) = r.attach(Role::Dash, 120, 39);
+    assert_eq!(size, (120, 39));
+    assert_eq!(p.resizes(), vec![(120, 39)]);
+    assert_eq!(paint, b"<REPAINT 1>");
+    assert_eq!(p.repaints(), 1);
+    assert!(r.c().attached());
+}
+
+#[test]
+fn att_001_the_size_is_clamped_and_the_reply_says_what_was_applied() {
+    for (req, want) in [
+        ((0, 0), (2, 1)),
+        ((1, 300), (2, 200)),
+        ((600, 0), (500, 1)),
+        ((65535, 65535), (500, 200)),
+        ((2, 1), (2, 1)),
+        ((500, 200), (500, 200)),
+    ] {
+        let (r, p) = rig_det();
+        let (_c, size, _) = r.attach(Role::Dash, req.0, req.1);
+        assert_eq!(size, want, "{req:?}");
+        assert_eq!(p.resizes(), vec![want], "{req:?}");
+    }
+}
+
+#[test]
+fn att_001_a_watch_client_can_attach() {
+    // `muzzle attach` uses role watch on its attach connection (DASH-ATT-014).
+    let (r, _p) = rig_det();
+    let (_c, size, _) = r.attach(Role::Watch, 80, 23);
+    assert_eq!(size, (80, 23));
+}
+
+#[test]
+fn att_001_an_attach_connection_counts_toward_the_8_client_limit() {
+    let (r, _p) = rig_det();
+    let _a = r.attach(Role::Dash, 80, 24);
+    let seven: Vec<_> = (0..7).map(|_| r.client()).collect();
+    assert_eq!(r.c().clients(), 8);
+    let mut ninth = r.raw();
+    ninth.send(&hello(&r.tok));
+    assert_eq!(ninth.error().0, "busy");
+    drop(seven);
+}
+
+// @spec DASH-ATT-002
+#[test]
+fn att_002_a_session_that_isnt_detached_refuses_attach() {
+    let r = rig();
+    let p = Arc::new(Port::default());
+    let (mut c, _) = r.client();
+    c.send(&ClientMsg::Attach { cols: 80, rows: 24 });
+    assert_eq!(c.error().0, "not_attachable");
+    assert!(c.ends_within(wait()));
+    assert!(!r.c().attached());
+    assert_eq!((p.resizes(), p.repaints()), (vec![], 0));
+    assert_eq!(r.hooks.of(EventType::AttachStarted).len(), 0);
+    // The session keeps serving other clients.
+    let (_d, _) = r.client();
+}
+
+// ---------------------------------------------------------------------------------------------
+// DASH-ATT-003: the relay
+
+// @spec DASH-ATT-003
+#[test]
+fn att_003_in_bytes_reach_the_master_in_order_exactly() {
+    let (r, p) = rig_det();
+    let (mut c, _, _) = r.attach(Role::Dash, 80, 24);
+    let mut want: Vec<u8> = vec![];
+    for i in 0..200u32 {
+        let chunk: Vec<u8> = format!("k{i}\x1b[A\x00\x7f\r").into_bytes();
+        want.extend(&chunk);
+        c.send(&ClientMsg::In(chunk));
+    }
+    let all: Vec<u8> = (0u8..=255).collect();
+    want.extend(&all);
+    c.send(&ClientMsg::In(all));
+    c.send(&ClientMsg::In(vec![]));
+    r.until("all input written", |_| p.input().len() == want.len());
+    assert_eq!(p.input(), want);
+}
+
+#[test]
+fn att_003_output_reaches_the_attached_connection_in_order_in_16_kib_pieces() {
+    let (r, _p) = rig_det();
+    let (mut c, _, _) = r.attach(Role::Dash, 80, 24);
+    let mut want: Vec<u8> = vec![];
+    for i in 0..50u32 {
+        let chunk = format!("{i:05}:")
+            .repeat(1 + (i as usize * 997) % 3000)
+            .into_bytes();
+        want.extend(&chunk);
+        r.c().output(&chunk);
+    }
+    want.extend(b"END");
+    r.c().output(b"END");
+    // Under the 1 MiB buffer (DASH-ATT-005), with pieces over 16 KiB to split.
+    assert!(
+        want.len() < 1 << 20 && want.len() > 400_000,
+        "{}",
+        want.len()
+    );
+    let mut got = vec![];
+    while !got.ends_with(b"END") {
+        match c.recv().expect("output") {
+            ServerMsg::Out(b) => {
+                assert!(!b.is_empty() && b.len() <= 16 * 1024, "{} bytes", b.len());
+                got.extend(b);
+            }
+            o => panic!("only out on an attached connection, got {o:?}"),
+        }
+    }
+    assert_eq!(got, want);
+}
+
+#[test]
+fn att_003_resize_applies_the_clamped_size_and_sends_nothing() {
+    let (r, p) = rig_det();
+    let (mut c, _, _) = r.attach(Role::Dash, 80, 24);
+    c.send(&ClientMsg::Resize {
+        cols: 100,
+        rows: 30,
+    });
+    c.send(&ClientMsg::Resize { cols: 0, rows: 999 });
+    r.until("resized twice", |_| p.resizes().len() == 3);
+    assert_eq!(p.resizes(), vec![(80, 24), (100, 30), (2, 200)]);
+    r.c().output(b"after");
+    let got = c.out_until(b"after");
+    assert_eq!(got, b"after", "no attached, no repaint after a resize");
+}
+
+#[test]
+fn att_003_an_attached_connection_gets_no_events() {
+    let (r, _p) = rig_det();
+    let (mut c, _, _) = r.attach(Role::Dash, 80, 24);
+    let (mut dash, _) = r.client();
+    // Events of every kind: a prompt, feed, status, rename.
+    let _q = r.net("x.example");
+    r.feed_denial("y.example", 1);
+    dash.send(&ClientMsg::Rename {
+        name: Some("renamed".into()),
+        desc: None,
+    });
+    // Both arrive, in either order.
+    let (mut renamed, mut opened) = (false, false);
+    while !(renamed && opened) {
+        match dash.recv().expect("events") {
+            ServerMsg::Renamed { .. } => renamed = true,
+            ServerMsg::PromptOpen(_) => opened = true,
+            _ => {}
+        }
+    }
+    r.c().output(b"MARK");
+    let got = c.out_until(b"MARK");
+    assert_eq!(got, b"MARK");
+}
+
+#[test]
+fn att_003_attach_messages_on_a_connection_that_isnt_attached_are_protocol_errors() {
+    for m in [
+        ClientMsg::In(b"x".to_vec()),
+        ClientMsg::Resize { cols: 80, rows: 24 },
+        ClientMsg::Detach,
+    ] {
+        let (r, p) = rig_det();
+        let (mut c, _) = r.client();
+        c.send(&m);
+        assert_eq!(c.error().0, "protocol", "{m:?}");
+        assert!(c.ends_within(wait()));
+        assert_eq!((p.input(), p.resizes()), (vec![], vec![]), "{m:?}");
+    }
+}
+
+#[test]
+fn att_003_a_second_attach_on_the_same_connection_is_a_protocol_error() {
+    let (r, p) = rig_det();
+    let (mut c, _, _) = r.attach(Role::Dash, 80, 24);
+    c.send(&ClientMsg::Attach { cols: 90, rows: 30 });
+    let (out, end) = c.drain_out();
+    assert!(out.is_empty());
+    assert!(
+        end.is_none() || matches!(end, Some(ServerMsg::Detached { .. })),
+        "{end:?}"
+    );
+    assert_eq!(
+        p.resizes(),
+        vec![(80, 24)],
+        "the second size was never applied"
+    );
+    r.until("detached", |r| !r.c().attached());
+}
+
+#[test]
+fn att_003_invalid_base64_input_is_a_protocol_error_and_writes_nothing() {
+    let (r, p) = rig_det();
+    let (mut c, _, _) = r.attach(Role::Dash, 80, 24);
+    c.line(br#"{"type":"in","data":"!!notbase64"}"#);
+    let mut got_error = false;
+    while let Some(m) = c.recv() {
+        if let ServerMsg::Error { code, .. } = m {
+            assert_eq!(code, "protocol");
+            got_error = true;
+        }
+    }
+    assert!(got_error);
+    assert_eq!(p.input(), Vec::<u8>::new());
+    r.until("detached", |r| !r.c().attached());
+}
+
+// ---------------------------------------------------------------------------------------------
+// DASH-ATT-004: one attached connection at a time
+
+// @spec DASH-ATT-004
+#[test]
+fn att_004_a_new_attach_takes_over() {
+    let (r, p) = rig_det();
+    let (mut first, _, _) = r.attach(Role::Dash, 80, 24);
+    let (mut second, size, paint) = r.attach(Role::Watch, 100, 30);
+    assert_eq!(size, (100, 30));
+    assert_eq!(paint, b"<REPAINT 2>");
+    let (out, end) = first.drain_out();
+    assert!(out.is_empty(), "{out:?}");
+    assert_eq!(
+        end,
+        Some(ServerMsg::Detached {
+            reason: "taken_over".into(),
+            exit: None
+        })
+    );
+    assert!(first.ends_within(wait()));
+    // Output goes to the new one only; its input reaches the pty.
+    r.c().output(b"to second");
+    assert_eq!(second.out_until(b"to second"), b"to second");
+    second.send(&ClientMsg::In(b"typed".to_vec()));
+    r.until("typed", |_| p.input() == b"typed");
+    assert_eq!(p.resizes(), vec![(80, 24), (100, 30)]);
+    r.until("ended record", |r| {
+        !r.hooks.of(EventType::AttachEnded).is_empty()
+    });
+    assert_eq!(r.hooks.reasons(EventType::AttachEnded), vec!["taken_over"]);
+    assert_eq!(r.hooks.of(EventType::AttachStarted).len(), 2);
+}
+
+#[test]
+fn att_004_the_old_connection_s_late_input_never_reaches_the_pty() {
+    let (r, p) = rig_det();
+    let (mut first, _, _) = r.attach(Role::Dash, 80, 24);
+    let (_second, _, _) = r.attach(Role::Dash, 80, 24);
+    first.send(&ClientMsg::In(b"stale".to_vec()));
+    std::thread::sleep(Duration::from_millis(200));
+    assert_eq!(p.input(), Vec::<u8>::new());
+}
+
+#[test]
+fn att_004_event_connections_are_unaffected_by_a_take_over() {
+    let (r, _p) = rig_det();
+    let (mut dash, _) = r.client();
+    let _a = r.attach(Role::Dash, 80, 24);
+    let _b = r.attach(Role::Dash, 80, 24);
+    dash.send(&ClientMsg::Rename {
+        name: Some("still".into()),
+        desc: None,
+    });
+    dash.until(|m| matches!(m, ServerMsg::Renamed { .. }));
+}
+
+// ---------------------------------------------------------------------------------------------
+// DASH-ATT-005: a slow attached terminal
+
+// @spec DASH-ATT-005
+#[test]
+fn att_005_a_stalled_terminal_never_blocks_output_and_gets_a_repaint() {
+    let (r, p) = rig_det();
+    let (mut c, _, _) = r.attach(Role::Dash, 80, 24);
+    // 16 MiB while the client reads nothing: every call returns at once.
+    let chunk = vec![b'z'; 64 * 1024];
+    let t0 = Instant::now();
+    let mut slowest = Duration::ZERO;
+    for _ in 0..256 {
+        let t = Instant::now();
+        r.c().output(&chunk);
+        slowest = slowest.max(t.elapsed());
+    }
+    assert!(
+        slowest < Duration::from_millis(50) * relax(),
+        "one call took {slowest:?}"
+    );
+    assert!(
+        t0.elapsed() < Duration::from_secs(2) * relax(),
+        "{:?}",
+        t0.elapsed()
+    );
+    r.c().output(b"END");
+    // The client then catches up: what arrives is far less than was written, it carries a
+    // repaint in place of what was dropped, and it ends with the latest output.
+    let got = c.out_until(b"END");
+    assert!(got.len() < 8 * 1024 * 1024, "{} bytes arrived", got.len());
+    assert!(p.repaints() >= 2, "an overflow repaint was taken");
+    let marker = format!("<REPAINT {}>", p.repaints()).into_bytes();
+    let at = got
+        .windows(marker.len())
+        .rposition(|w| w == marker)
+        .expect("the overflow repaint was sent");
+    assert!(
+        got[at + marker.len()..]
+            .iter()
+            .all(|b| *b == b'z' || b"END".contains(b))
+    );
+    assert!(got.ends_with(b"END"));
+}
+
+#[test]
+fn att_005_the_attached_buffer_is_not_the_event_queue() {
+    // A stalled attach never disconnects as `slow` and never delays an event client.
+    let (r, _p) = rig_det();
+    let (_stalled, _, _) = r.attach(Role::Dash, 80, 24);
+    let (mut dash, _) = r.client();
+    for _ in 0..64 {
+        r.c().output(&vec![b'q'; 64 * 1024]);
+    }
+    dash.send(&ClientMsg::Rename {
+        name: Some("alive".into()),
+        desc: None,
+    });
+    dash.until(|m| matches!(m, ServerMsg::Renamed { .. }));
+    assert!(r.c().attached());
+    assert_eq!(
+        r.hooks.reasons(EventType::DashDisconnected),
+        Vec::<String>::new()
+    );
+}
+
+// ---------------------------------------------------------------------------------------------
+// DASH-ATT-007: detach
+
+// @spec DASH-ATT-007
+#[test]
+fn att_007_detach_replies_closes_and_the_session_keeps_running() {
+    let (r, _p) = rig_det();
+    let (mut c, _, _) = r.attach(Role::Dash, 80, 24);
+    c.send(&ClientMsg::Detach);
+    let (_, end) = c.drain_out();
+    assert_eq!(
+        end,
+        Some(ServerMsg::Detached {
+            reason: "client".into(),
+            exit: None
+        })
+    );
+    assert!(c.ends_within(wait()));
+    r.until("not attached", |r| !r.c().attached());
+    // Attachable again.
+    let (_c2, size, _) = r.attach(Role::Dash, 81, 25);
+    assert_eq!(size, (81, 25));
+    assert_eq!(r.hooks.reasons(EventType::AttachEnded), vec!["client"]);
+}
+
+#[test]
+fn att_007_a_dropped_attach_is_a_detach_with_reason_closed() {
+    let (r, _p) = rig_det();
+    let (c, _, _) = r.attach(Role::Dash, 80, 24);
+    drop(c);
+    r.until("not attached", |r| !r.c().attached());
+    r.until("ended record", |r| {
+        !r.hooks.of(EventType::AttachEnded).is_empty()
+    });
+    assert_eq!(r.hooks.reasons(EventType::AttachEnded), vec!["closed"]);
+    // Output with nothing attached goes nowhere and doesn't block.
+    r.c().output(&vec![b'x'; 4 * 1024 * 1024]);
+    let (_c2, _, _) = r.attach(Role::Dash, 80, 24);
+}
+
+#[test]
+fn att_007_attach_changes_are_reported_to_the_session() {
+    let (r, _p) = rig_det();
+    let (mut a, _, _) = r.attach(Role::Dash, 80, 24);
+    let (_b, _, _) = r.attach(Role::Dash, 80, 24);
+    // A take-over is not a detach: still attached throughout.
+    while a.recv().is_some() {}
+    std::thread::sleep(Duration::from_millis(100));
+    assert!(r.c().attached());
+    assert_eq!(*r.hooks.attach_changes.lock().unwrap(), vec![true]);
+    drop(_b);
+    r.until("detached", |r| {
+        r.hooks.attach_changes.lock().unwrap().len() == 2
+    });
+    assert_eq!(*r.hooks.attach_changes.lock().unwrap(), vec![true, false]);
+}
+
+// ---------------------------------------------------------------------------------------------
+// DASH-ATT-008: the session ends while attached
+
+// @spec DASH-ATT-008
+#[test]
+fn att_008_remaining_output_then_detached_ended_with_the_exit() {
+    for exit in [0, 3, 130, 143] {
+        let (mut r, _p) = rig_det();
+        let (mut c, _, _) = r.attach(Role::Dash, 80, 24);
+        r.c().output(b"last words");
+        let control = r.control.take().unwrap();
+        control.end(
+            exit,
+            Summary {
+                allowed: 1,
+                denied: 2,
+                prompts: 0,
+                guard: None,
+            },
+        );
+        let (out, end) = c.drain_out();
+        assert_eq!(out, b"last words", "{exit}");
+        assert_eq!(
+            end,
+            Some(ServerMsg::Detached {
+                reason: "ended".into(),
+                exit: Some(exit)
+            }),
+            "{exit}"
+        );
+        assert!(c.ends_within(wait()));
+        assert_eq!(r.hooks.reasons(EventType::AttachEnded), vec!["ended"]);
+    }
+}
+
+#[test]
+fn att_008_event_clients_still_get_ended() {
+    let (mut r, _p) = rig_det();
+    let (_c, _, _) = r.attach(Role::Dash, 80, 24);
+    let (mut dash, _) = r.client();
+    r.control.take().unwrap().end(
+        7,
+        Summary {
+            allowed: 0,
+            denied: 0,
+            prompts: 0,
+            guard: None,
+        },
+    );
+    assert!(matches!(
+        dash.until(|m| matches!(m, ServerMsg::Ended { .. })),
+        ServerMsg::Ended { exit: 7, .. }
+    ));
+}
+
+// ---------------------------------------------------------------------------------------------
+// DASH-ATT-009: audit
+
+// @spec DASH-ATT-009
+#[test]
+fn att_009_attach_started_carries_the_client_pid() {
+    let (r, _p) = rig_det();
+    *r.peers.0.lock().unwrap() = Peer {
+        uid: uid(),
+        pid: 31337,
+        sandboxed: Some(false),
+    };
+    let (_c, _, _) = r.attach(Role::Dash, 80, 24);
+    r.until("started", |r| {
+        !r.hooks.of(EventType::AttachStarted).is_empty()
+    });
+    let d = &r.hooks.of(EventType::AttachStarted)[0];
+    assert_eq!(d["pid"], serde_json::json!(31337));
+}
+
+#[test]
+fn att_009_terminal_bytes_never_reach_the_audit_log() {
+    let (r, p) = rig_det();
+    let (mut c, _, _) = r.attach(Role::Dash, 80, 24);
+    c.send(&ClientMsg::In(b"TYPED-SECRET-7781".to_vec()));
+    r.until("typed", |_| !p.input().is_empty());
+    r.c().output(b"SHOWN-SECRET-9924");
+    c.out_until(b"SHOWN-SECRET-9924");
+    c.send(&ClientMsg::Detach);
+    c.drain_out();
+    r.until("ended", |r| !r.hooks.of(EventType::AttachEnded).is_empty());
+    let text = events_text(&r.hooks);
+    for s in [
+        "TYPED-SECRET",
+        "SHOWN-SECRET",
+        "VFlQRU",
+        "U0hPV0",
+        "<REPAINT",
+    ] {
+        assert!(!text.contains(s), "{s} in the audit log:\n{text}");
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
+// DASH-PROTO-007 / DASH-SEC-007: roles
+
+// @spec DASH-PROTO-007
+#[test]
+fn proto_007_a_watch_client_cannot_act() {
+    let r = rig_with(true, |_| {});
+    let _q = r.net("x.example");
+    r.until("queued", |r| r.gate.open_prompts().len() == 1);
+    let id = r.gate.open_prompts()[0].id;
+    let (mut w, _) = r.hello_as(Role::Watch);
+    for m in [
+        ClientMsg::Answer {
+            prompt: id,
+            choice: Choice::ApproveOnce,
+        },
+        ClientMsg::Rename {
+            name: Some("hijack".into()),
+            desc: None,
+        },
+        ClientMsg::Ack {
+            item: "flood".into(),
+        },
+        ClientMsg::FloodOverride,
+        ClientMsg::Stop,
+    ] {
+        w.send(&m);
+        assert_eq!(w.error().0, "invalid", "{m:?}");
+    }
+    // Nothing changed, and the watch connection is still open.
+    assert_eq!(r.gate.open_prompts().len(), 1);
+    assert!(r.hooks.renamed.lock().unwrap().is_empty());
+    assert!(r.hooks.stops.lock().unwrap().is_empty());
+    assert!(r.hooks.of(EventType::SessionStopped).is_empty());
+    let (mut d, _) = r.client();
+    d.send(&ClientMsg::Rename {
+        name: Some("ok".into()),
+        desc: None,
+    });
+    w.until(|m| matches!(m, ServerMsg::Renamed { .. }));
+}
+
+#[test]
+fn proto_007_a_watch_client_gets_events_like_a_dash() {
+    let r = rig_with(true, |_| {});
+    let (mut w, welcome) = r.hello_as(Role::Watch);
+    assert!(matches!(welcome, ServerMsg::Welcome { .. }));
+    let _q = r.net("seen.example");
+    match w.until(|m| matches!(m, ServerMsg::PromptOpen(_))) {
+        ServerMsg::PromptOpen(p) => assert_eq!(p.host, "seen.example"),
+        _ => unreachable!(),
+    }
+}
+
+#[test]
+fn proto_007_a_watch_client_is_not_a_connected_dash() {
+    // Non-interactive: with only a watch client, a prompt is denied at once (DASH-PR-005).
+    let r = rig();
+    let (_w, _) = r.hello_as(Role::Watch);
+    let t0 = Instant::now();
+    let v = r.net("nobody.example").join().unwrap();
+    assert!(
+        t0.elapsed() < Duration::from_secs(2) * relax(),
+        "at once: {:?}",
+        t0.elapsed()
+    );
+    match v {
+        Verdict::Deny { reason, .. } => assert_eq!(reason, "denied_noninteractive"),
+        o => panic!("{o:?}"),
+    }
+    // With a dash, it waits.
+    let (_d, _) = r.client();
+    let _q = r.net("waits.example");
+    r.until("queued", |r| r.gate.open_prompts().len() == 1);
+}
+
+#[test]
+fn proto_007_an_attached_dash_connection_is_not_a_connected_dash() {
+    // The attach connection holds the terminal, not the inbox. Here the gate is not told about
+    // the terminal (the session does that through `attach_changed`, tested end to end), so with
+    // only an attach connection the prompt has no dash to wait in: denied at once.
+    let (r, _p) = rig_det();
+    let (_c, _, _) = r.attach(Role::Dash, 80, 24);
+    assert!(r.c().attached());
+    let t0 = Instant::now();
+    let v = r.net("nobody.example").join().unwrap();
+    assert!(
+        t0.elapsed() < Duration::from_secs(2) * relax(),
+        "at once: {:?}",
+        t0.elapsed()
+    );
+    match v {
+        Verdict::Deny { reason, .. } => assert_eq!(reason, "denied_noninteractive"),
+        o => panic!("{o:?}"),
+    }
+}
+
+// @spec DASH-SEC-007
+#[test]
+fn sec_007_connected_records_the_role() {
+    let r = rig();
+    let _a = r.hello_as(Role::Dash);
+    let _b = r.hello_as(Role::Watch);
+    r.until("two", |r| r.hooks.of(EventType::DashConnected).len() == 2);
+    let roles: Vec<_> = r
+        .hooks
+        .of(EventType::DashConnected)
+        .iter()
+        .map(|d| d["role"].as_str().unwrap_or("").to_string())
+        .collect();
+    assert_eq!(roles, vec!["dash", "watch"]);
+}
+
+// ---------------------------------------------------------------------------------------------
+// DASH-SEC-008: every connection is checked first
+
+// @spec DASH-SEC-008
+#[test]
+fn sec_008_attach_stop_and_input_before_hello_do_nothing() {
+    for m in [
+        ClientMsg::Attach { cols: 80, rows: 24 },
+        ClientMsg::In(b"rm -rf ~\r".to_vec()),
+        ClientMsg::Resize { cols: 9, rows: 9 },
+        ClientMsg::Stop,
+        ClientMsg::Detach,
+    ] {
+        let (r, p) = rig_det();
+        let mut c = r.raw();
+        c.send(&m);
+        while let Some(x) = c.recv() {
+            assert!(
+                matches!(x, ServerMsg::Error { .. }),
+                "{m:?} before hello got {x:?}"
+            );
+        }
+        std::thread::sleep(Duration::from_millis(50));
+        assert_eq!(
+            (p.input(), p.resizes(), p.repaints()),
+            (vec![], vec![], 0),
+            "{m:?}"
+        );
+        assert!(r.hooks.stops.lock().unwrap().is_empty(), "{m:?}");
+        assert!(!r.c().attached());
+    }
+}
+
+#[test]
+fn sec_008_a_refused_peer_cannot_attach_or_stop() {
+    for (peer, code) in [
+        (
+            Peer {
+                uid: uid() + 1,
+                pid: 1,
+                sandboxed: Some(false),
+            },
+            None,
+        ),
+        (
+            Peer {
+                uid: uid(),
+                pid: 1,
+                sandboxed: Some(true),
+            },
+            Some("sandboxed"),
+        ),
+        (
+            Peer {
+                uid: uid(),
+                pid: 1,
+                sandboxed: None,
+            },
+            Some("sandboxed"),
+        ),
+    ] {
+        let (r, p) = rig_det();
+        *r.peers.0.lock().unwrap() = peer.clone();
+        let mut c = r.raw();
+        c.send(&hello(&r.tok));
+        c.send(&ClientMsg::Attach { cols: 80, rows: 24 });
+        c.send(&ClientMsg::In(b"evil\r".to_vec()));
+        c.send(&ClientMsg::Stop);
+        let mut got = vec![];
+        while let Some(m) = c.recv() {
+            got.push(m);
+        }
+        if let Some(code) = code {
+            assert!(
+                matches!(&got[..], [ServerMsg::Error { code: c, .. }] if c == code),
+                "{peer:?}: {got:?}"
+            );
+        } else {
+            assert!(
+                got.is_empty(),
+                "another uid is read nothing and told nothing: {got:?}"
+            );
+        }
+        std::thread::sleep(Duration::from_millis(50));
+        assert_eq!((p.input(), p.resizes(), p.repaints()), (vec![], vec![], 0));
+        assert!(r.hooks.stops.lock().unwrap().is_empty());
+    }
+}
+
+#[test]
+fn sec_008_a_wrong_token_cannot_attach() {
+    let (r, p) = rig_det();
+    let mut bad = r.tok;
+    bad[0] ^= 0xff;
+    let mut c = r.raw();
+    c.send(&hello(&bad));
+    c.send(&ClientMsg::Attach { cols: 80, rows: 24 });
+    c.send(&ClientMsg::In(b"evil\r".to_vec()));
+    while let Some(m) = c.recv() {
+        assert!(matches!(m, ServerMsg::Error { .. }), "{m:?}");
+    }
+    std::thread::sleep(Duration::from_millis(50));
+    assert_eq!((p.input(), p.repaints()), (vec![], 0));
+    assert_eq!(r.hooks.reasons(EventType::DashRefused), vec!["token"]);
+}
+
+// ---------------------------------------------------------------------------------------------
+// DASH-STOP-001
+
+// @spec DASH-STOP-001
+#[test]
+fn stop_001_stop_begins_shutdown_and_records_the_client_pid() {
+    for f in [facts(), det_facts()] {
+        let r = rig_full(false, f, |_| {});
+        *r.peers.0.lock().unwrap() = Peer {
+            uid: uid(),
+            pid: 4242,
+            sandboxed: Some(false),
+        };
+        let (mut c, _) = r.client();
+        c.send(&ClientMsg::Stop);
+        r.until("stopped", |r| !r.hooks.stops.lock().unwrap().is_empty());
+        assert_eq!(*r.hooks.stops.lock().unwrap(), vec![4242]);
+        r.until("recorded", |r| {
+            !r.hooks.of(EventType::SessionStopped).is_empty()
+        });
+        let d = &r.hooks.of(EventType::SessionStopped)[0];
+        assert_eq!(d["pid"], serde_json::json!(4242));
+        // The client stays connected and gets `ended` when the session ends.
+        c.send(&ClientMsg::Rename {
+            name: Some("still-here".into()),
+            desc: None,
+        });
+        c.until(|m| matches!(m, ServerMsg::Renamed { .. }));
+    }
 }

@@ -18,6 +18,7 @@ pub const COMMANDS: &[&str] = &[
     "setup",
     "doctor",
     "dash",
+    "attach",
     "completions",
     "version",
 ];
@@ -33,6 +34,13 @@ pub struct RunArgs {
     /// `--name` and `--desc` (DASH-NAME-002).
     pub name: Option<String>,
     pub desc: Option<String>,
+    /// `--detach` and `--report-fd <n>` (CLI-CMD-008).
+    pub detach: bool,
+    pub report_fd: Option<i32>,
+    /// Internal, set by `--detach` on the supervisor it starts (DASH-DET-001): the pipe to
+    /// report on, and the calling terminal's size. Not in the usage text.
+    pub supervisor_fd: Option<i32>,
+    pub pty_size: Option<(u16, u16)>,
     /// The agent command and its arguments, byte for byte.
     pub command: Vec<OsString>,
 }
@@ -113,6 +121,10 @@ pub enum Cmd {
     Doctor,
     /// `muzzle dash` (DASH-UI).
     Dash,
+    /// `muzzle attach <target>` (DASH-ATT-014).
+    Attach {
+        target: String,
+    },
     Setup,
     Completions(Shell),
     Version,
@@ -137,7 +149,7 @@ pub fn usage_line(cmd: &str) -> String {
     let all = [
         (
             "run",
-            "muzzle run [--non-interactive] [--unsafe-no-kernel-sandbox] [--preset <name>] [--trust-policy <sha256>] [--quiet] [--name <text>] [--desc <text>] [--] <cmd> [args…]",
+            "muzzle run [--non-interactive | --detach [--report-fd <n>]] [--unsafe-no-kernel-sandbox] [--preset <name>] [--trust-policy <sha256>] [--quiet] [--name <text>] [--desc <text>] [--] <cmd> [args…]",
         ),
         ("init", "muzzle init [--preset <name>] [--yes] [--force]"),
         ("sessions", "muzzle sessions [--limit N] [--json]"),
@@ -166,6 +178,7 @@ pub fn usage_line(cmd: &str) -> String {
         ("setup", "muzzle setup"),
         ("doctor", "muzzle doctor"),
         ("dash", "muzzle dash"),
+        ("attach", "muzzle attach <name|sigil|id>"),
         ("completions", "muzzle completions <bash|zsh|fish>"),
         ("version", "muzzle version"),
     ];
@@ -444,6 +457,15 @@ pub fn parse(argv: &[OsString]) -> Result<Cmd, Usage> {
             p.end()?;
             Cmd::Dash
         }
+        // @spec DASH-ATT-014
+        "attach" => {
+            let target = p
+                .next()
+                .ok_or_else(|| usage("missing <name|sigil|id>", "attach"))?
+                .to_string();
+            p.end()?;
+            Cmd::Attach { target }
+        }
         "setup" => {
             p.end()?;
             Cmd::Setup
@@ -476,6 +498,10 @@ fn parse_run(argv: &[OsString]) -> Result<Cmd, Usage> {
         quiet: false,
         name: None,
         desc: None,
+        detach: false,
+        report_fd: None,
+        supervisor_fd: None,
+        pty_size: None,
         command: vec![],
     };
     let mut i = 0;
@@ -488,6 +514,41 @@ fn parse_run(argv: &[OsString]) -> Result<Cmd, Usage> {
         match split_eq(a) {
             ("--", None) => break,
             ("--non-interactive", None) => r.non_interactive = true,
+            // @spec CLI-CMD-008
+            ("--detach", None) => r.detach = true,
+            ("--report-fd" | "--supervisor-fd" | "--pty-size", v) => {
+                let opt = split_eq(a).0;
+                let v = match v {
+                    Some(v) => v.to_string(),
+                    None => {
+                        let v = argv
+                            .get(i)
+                            .and_then(|v| v.to_str())
+                            .ok_or_else(|| usage(format!("{opt} needs a value"), "run"))?;
+                        i += 1;
+                        v.to_string()
+                    }
+                };
+                if opt == "--pty-size" {
+                    let size = v
+                        .split_once('x')
+                        .and_then(|(c, r)| Some((c.parse().ok()?, r.parse().ok()?)))
+                        .ok_or_else(|| usage("--pty-size takes <cols>x<rows>", "run"))?;
+                    r.pty_size = Some(size);
+                } else {
+                    let n = (!v.is_empty() && v.bytes().all(|b| b.is_ascii_digit()))
+                        .then(|| v.parse::<i32>().ok())
+                        .flatten()
+                        .ok_or_else(|| {
+                            usage(format!("{opt} takes a file descriptor number"), "run")
+                        })?;
+                    if opt == "--report-fd" {
+                        r.report_fd = Some(n);
+                    } else {
+                        r.supervisor_fd = Some(n);
+                    }
+                }
+            }
             ("--unsafe-no-kernel-sandbox", None) => r.unsafe_no_kernel_sandbox = true,
             ("--quiet", None) => r.quiet = true,
             ("-h" | "--help", None) => return Ok(Cmd::Help("run".into())),
@@ -567,6 +628,15 @@ fn parse_run(argv: &[OsString]) -> Result<Cmd, Usage> {
     r.command = argv[i..].to_vec();
     if r.command.is_empty() {
         return Err(usage("missing command to run", "run"));
+    }
+    if r.detach && r.non_interactive {
+        return Err(usage(
+            "--detach and --non-interactive don't go together: a detached session is interactive while attached",
+            "run",
+        ));
+    }
+    if r.report_fd.is_some() && !r.detach {
+        return Err(usage("--report-fd needs --detach", "run"));
     }
     Ok(Cmd::Run(r))
 }

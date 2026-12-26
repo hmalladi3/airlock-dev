@@ -1667,3 +1667,15 @@ fn policy_hash_covers_the_dash_timeout() {
     assert_ne!(a, b);
     assert_ne!(b, c);
 }
+
+// @spec DASH-ATT-013
+#[test]
+fn dash_detach_key_resolves_from_the_user_layer_and_is_not_policy() {
+    let w = World::new();
+    assert_eq!(merge_ok(&w, &[]).dash_detach_key, None);
+    let r = merge_ok(&w, &[(User, "[dash]\ndetach_key = \"ctrl-b\"\n")]);
+    assert_eq!(r.dash_detach_key.as_deref(), Some("ctrl-b"));
+    // A client-side key binding changes nothing the sandbox enforces: the policy hash (and so
+    // trust and --trust-policy pins) is unaffected.
+    assert_eq!(r.policy_hash, merge_ok(&w, &[]).policy_hash);
+}

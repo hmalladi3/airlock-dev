@@ -10,6 +10,7 @@ pub mod cmds;
 pub mod control;
 pub mod dash;
 pub mod dashlink;
+pub mod detach;
 mod dispatch;
 pub mod exit;
 mod ghnodes;

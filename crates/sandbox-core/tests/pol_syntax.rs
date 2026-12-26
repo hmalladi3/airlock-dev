@@ -1365,3 +1365,48 @@ fn dash_and_gating_timeouts_are_independent() {
     // The gating cap is still 600.
     rejects(User, "[gating]\nprompt_timeout = 3600\n", "POL-FILE-009");
 }
+
+// ---------------------------------------------------------------------------------------------
+// [dash] detach_key (DASH-ATT-013): kept as written; the attaching client checks it, so a bad
+// value never stops a session from starting.
+
+// @spec DASH-ATT-013, POL-FILE-008
+#[test]
+fn dash_detach_key_is_user_only_and_kept_verbatim() {
+    for v in ["ctrl-]", "ctrl-a", "ctrl-c", "alt-x", "", "Ctrl-]", "日本"] {
+        let body = format!("[dash]\ndetach_key = {}\n", toml_str(v));
+        assert_eq!(
+            accepts(User, &body).dash_detach_key.as_deref(),
+            Some(v),
+            "{v:?}"
+        );
+    }
+    let body = "[dash]\ndetach_key = \"ctrl-]\"\n";
+    rejects(Managed, &bundle(body), "POL-FILE-008");
+    rejects(Preset, body, "POL-FILE-008");
+    let e = parse(Project, body).expect_err("project layer");
+    assert!(e.spec == "POL-PROJ-008" || e.spec == "POL-FILE-008", "{e}");
+}
+
+#[test]
+fn dash_detach_key_and_prompt_timeout_together() {
+    let l = accepts(
+        User,
+        "[dash]\nprompt_timeout = 300\ndetach_key = \"ctrl-b\"\n",
+    );
+    assert_eq!(l.dash_prompt_timeout.map(|r| r.value), Some(300));
+    assert_eq!(l.dash_detach_key.as_deref(), Some("ctrl-b"));
+    let l = accepts(User, "[dash]\ndetach_key = \"ctrl-b\"\n");
+    assert_eq!(l.dash_prompt_timeout, None);
+    assert_eq!(accepts(User, "[dash]\n").dash_detach_key, None);
+    // Unknown keys are still refused alongside it.
+    rejects(
+        User,
+        "[dash]\ndetach_key = \"ctrl-b\"\nextra = 1\n",
+        "POL-FILE-001",
+    );
+}
+
+fn toml_str(s: &str) -> String {
+    toml::Value::String(s.into()).to_string()
+}

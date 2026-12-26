@@ -626,14 +626,23 @@ pub fn parse_layer(
                     layer.terminal_new_ptys = Some(p.boolean(tv, "`new_ptys`")?);
                 }
             }
-            // @spec DASH-PR-006, POL-FILE-008, POL-FILE-009
+            // @spec DASH-PR-006, DASH-ATT-013, POL-FILE-008, POL-FILE-009
             "dash" => {
                 p.allowed_in_layer("dash", k.span())?;
                 let t = p.table(v, "`[dash]`")?;
-                p.keys(t, &["prompt_timeout"], "[dash]")?;
-                if let Some((_, dv)) = t.iter().next() {
-                    let n = p.ranged(dv, "`prompt_timeout`", 10, 3600)?;
-                    layer.dash_prompt_timeout = Some(p.rule(n as u32, dv.span()));
+                p.keys(t, &["prompt_timeout", "detach_key"], "[dash]")?;
+                for (dk, dv) in t.iter() {
+                    match &**dk.get_ref() {
+                        "prompt_timeout" => {
+                            let n = p.ranged(dv, "`prompt_timeout`", 10, 3600)?;
+                            layer.dash_prompt_timeout = Some(p.rule(n as u32, dv.span()));
+                        }
+                        // Kept verbatim; `muzzle attach` validates it (DASH-ATT-013).
+                        _ => {
+                            layer.dash_detach_key =
+                                Some(p.string(dv, dk.get_ref(), "POL-FILE-001")?.to_string());
+                        }
+                    }
                 }
             }
             "managed" => {

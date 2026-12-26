@@ -231,6 +231,10 @@ struct St {
     toasted: HashSet<String>,
     /// Connected dashes (DASH-PR-005).
     dashes: usize,
+    /// A detached session's terminal is attached (GATE-Q-012).
+    terminal: bool,
+    /// The attached terminal was repainted: draw the shown prompt again (GATE-UI-011).
+    redraw: bool,
     /// The flood guard's auto-deny period, as last reported to the sink.
     flood_on: bool,
     events: Vec<SinkEv>,
@@ -295,6 +299,12 @@ struct Subject<'a> {
 impl Inner {
     fn lock(&self) -> MutexGuard<'_, St> {
         self.st.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// Whether there is a terminal to prompt on: an interactive session, or a detached one
+    /// with a terminal attached (GATE-Q-012).
+    fn interactive(&self, st: &St) -> bool {
+        self.cfg.interactive || st.terminal
     }
 
     fn record(
@@ -438,7 +448,7 @@ impl Inner {
             );
         }
         // @spec GATE-Q-011, DASH-PR-005
-        if !self.cfg.interactive && st.dashes == 0 {
+        if !self.interactive(&st) && st.dashes == 0 {
             return Res::pre(
                 deny("denied_noninteractive", ni_body),
                 "denied_noninteractive",
@@ -461,7 +471,7 @@ impl Inner {
             drop(st);
             self.emit();
             st = self.lock();
-            if self.cfg.interactive {
+            if self.interactive(&st) {
                 st.notice = Some(false);
                 self.cv.notify_all();
                 // The request that starts the flood waits (briefly) for the notice to go up.
@@ -632,7 +642,7 @@ impl Inner {
                     break;
                 }
                 // A non-interactive session has no terminal to draw on (DASH-PR-005).
-                if self.cfg.interactive
+                if self.interactive(&st)
                     && !st.suspended
                     && (st.notice == Some(false)
                         || (st.current.is_none()
@@ -710,10 +720,45 @@ impl Inner {
                     }
                     self.cv.notify_all();
                 }
-                Shown::External => {
+                Shown::External | Shown::Redraw => {
                     let mut st = self.lock();
                     st.current = None;
                     self.cv.notify_all();
+                }
+                // With a dash connected it goes back to waiting there, its deadline kept;
+                // without one nobody can answer it.
+                Shown::Detached => {
+                    let mut st = self.lock();
+                    st.current = None;
+                    let dashes = st.dashes;
+                    let open = st
+                        .entries
+                        .get(&id)
+                        .is_some_and(|e| e.res.is_none() && !e.claimed);
+                    if open && dashes > 0 {
+                        let e = st.entries.get_mut(&id).expect("entry");
+                        e.deadline = self.deadline_of(e);
+                        e.shown = false;
+                        e.shown_at = None;
+                        st.queue.push_front(id);
+                    } else if open {
+                        let what = st.entries[&id].what.clone();
+                        let r = Res::by(
+                            deny(
+                                "denied_noninteractive",
+                                format!(
+                                    "muzzle: {what} denied: {}\n",
+                                    super::plain_reason("denied_noninteractive")
+                                ),
+                            ),
+                            "denied_noninteractive",
+                            Via::System,
+                        );
+                        self.resolve(&mut st, id, r);
+                    }
+                    self.cv.notify_all();
+                    drop(st);
+                    self.emit();
                 }
                 Shown::Done(res, grant_key) => {
                     let mut st = self.lock();
@@ -772,6 +817,10 @@ impl Inner {
         if st.suspended {
             return Some(Shown::Suspended);
         }
+        // @spec GATE-Q-012
+        if !self.interactive(&st) {
+            return Some(Shown::Detached);
+        }
         None
     }
 
@@ -807,6 +856,13 @@ impl Inner {
         loop {
             if let Some(s) = self.interrupt(prompt) {
                 return Err(Some(s));
+            }
+            {
+                let mut st = self.lock();
+                if st.redraw {
+                    st.redraw = false;
+                    return Err(Some(Shown::Redraw));
+                }
             }
             // A shown prompt's deadline can change while it is up (DASH-PR-007).
             let deadline = match prompt {
@@ -855,6 +911,18 @@ impl Inner {
                 Err(Some(Shown::External)) => {
                     self.close_box(lines.len(), true);
                     return Shown::External;
+                }
+                Err(Some(Shown::Detached)) => {
+                    self.close_box(lines.len(), false);
+                    return Shown::Detached;
+                }
+                // @spec GATE-UI-011
+                Err(Some(Shown::Redraw)) => {
+                    let mut b = ui::preamble();
+                    b.extend(ui::draw(&lines));
+                    self.overlay.write(&b);
+                    drawn = Instant::now();
+                    continue;
                 }
                 Err(Some(Shown::Done(r, _))) => break 'decide r,
                 Err(None) => break 'decide Self::timeout_res(view),
@@ -948,9 +1016,15 @@ impl Inner {
         body.push("press any key to continue".into());
         let lines = ui::frame(&self.cfg.sigil, &body);
         self.open_box(&lines);
-        let drawn = Instant::now();
+        let mut drawn = Instant::now();
+        let until = drawn + self.cfg.prompt_timeout;
         let mut dec = KeyDecoder::default();
-        let _ = self.keys(drawn, None, drawn + self.cfg.prompt_timeout, &mut dec);
+        while let Err(Some(Shown::Redraw)) = self.keys(drawn, None, until, &mut dec) {
+            let mut b = ui::preamble();
+            b.extend(ui::draw(&lines));
+            self.overlay.write(&b);
+            drawn = Instant::now();
+        }
         self.close_box(lines.len(), true);
     }
 
@@ -1116,6 +1190,10 @@ fn prompt_info(id: u64, v: &PromptView, net: bool) -> PromptInfo {
 
 enum Shown {
     Suspended,
+    /// A detached session's terminal detached while shown (GATE-Q-012).
+    Detached,
+    /// The attached terminal was repainted (internal to `show`).
+    Redraw,
     /// Resolved elsewhere (a dash) while shown.
     External,
     /// The result, and the session key to grant if not the prompt's own.
@@ -1206,14 +1284,13 @@ impl Gate {
             } else {
                 key.clone()
             };
-            if i.cfg.interactive {
-                let mut st = i.lock();
-                if st.toasted.insert(entry.clone()) {
-                    st.toasts
-                        .push_back(format!("denied {entry} (not allowed in this session)"));
-                    i.cv.notify_all();
-                }
+            let mut st = i.lock();
+            if i.interactive(&st) && st.toasted.insert(entry.clone()) {
+                st.toasts
+                    .push_back(format!("denied {entry} (not allowed in this session)"));
+                i.cv.notify_all();
             }
+            drop(st);
             return finish(
                 deny(
                     "not_allowlisted",
@@ -1446,6 +1523,35 @@ impl Gate {
         *self.inner.sink.lock().unwrap_or_else(|e| e.into_inner()) = Some(sink);
     }
 
+    /// A detached session's terminal attached (`true`) or detached (`false`) (GATE-Q-012):
+    /// the session is interactive exactly while one is attached.
+    // @spec GATE-Q-012
+    pub fn set_terminal(&self, attached: bool) {
+        let i = &self.inner;
+        let mut st = i.lock();
+        st.terminal = attached;
+        if !attached {
+            st.redraw = false;
+            if !i.cfg.interactive && st.dashes == 0 {
+                i.resolve_queued(&mut st, "denied_noninteractive");
+            }
+        }
+        i.cv.notify_all();
+        drop(st);
+        i.emit();
+    }
+
+    /// The attached terminal was just repainted (GATE-UI-011): draw a shown prompt again and
+    /// restart its input guard.
+    // @spec GATE-UI-011
+    pub fn redraw(&self) {
+        let mut st = self.inner.lock();
+        if st.current.is_some() {
+            st.redraw = true;
+            self.inner.cv.notify_all();
+        }
+    }
+
     /// The number of connected dashes changed (DASH-PR-005..008).
     // @spec DASH-PR-005, DASH-PR-006, DASH-PR-007, DASH-PR-008
     pub fn set_dashes(&self, n: usize) {
@@ -1461,8 +1567,9 @@ impl Gate {
                 .map(|(id, _)| *id)
                 .collect();
             open.sort();
+            let interactive = i.interactive(&st);
             for id in open {
-                if !i.cfg.interactive {
+                if !interactive {
                     // @spec DASH-PR-007, DASH-PR-010
                     let what = st.entries[&id].what.clone();
                     let r = Res::by(

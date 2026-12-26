@@ -10,6 +10,14 @@ repository = "https://github.com/muzzle-sh/muzzle"
 rust-version = "1.99"
 
 # REL-BLD-003. Panics unwind: the unwind guard restores the terminal (PROC-PTY-006).
+# The screen model parses every byte a detached agent writes; unoptimized it is the bottleneck
+# of debug-build tests (DASH-ATT-005).
+[profile.dev.package.vt100]
+opt-level = 3
+
+[profile.dev.package.vte]
+opt-level = 3
+
 [profile.release]
 opt-level = 3
 lto = "fat"

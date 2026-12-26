@@ -315,6 +315,7 @@ impl Client {
         c.send(&ClientMsg::Hello {
             version: VERSION,
             token: tok.to_vec(),
+            role: Role::Dash,
         });
         c
     }
@@ -398,8 +399,8 @@ fn reg_001_004_entries_and_facts() -> Result<(), Failed> {
         format!("start: {v}"),
     )?;
     check(
-        v.as_object().unwrap().len() == 10,
-        format!("exactly ten facts: {v}"),
+        v.as_object().unwrap().len() == 11 && v["detached"] == false,
+        format!("exactly eleven facts, detached false: {v}"),
     )?;
     check(
         !text.contains("SEKRIT") && !text.contains("--probe") && !text.contains(".hold-"),
@@ -486,6 +487,30 @@ fn reg_002_a_long_state_path_uses_the_fallback() -> Result<(), Failed> {
         env.push(("XDG_RUNTIME_DIR", xdg.path().to_str().unwrap().to_string()));
     }
     let envr: Vec<(&str, &str)> = env.iter().map(|(k, v)| (*k, v.as_str())).collect();
+    // The fallback dir is shared with every other session of this user: only a socket that
+    // wasn't there before is this one's.
+    let before: Vec<String> = if cfg!(target_os = "macos") {
+        let d = std::process::Command::new("getconf")
+            .arg("DARWIN_USER_TEMP_DIR")
+            .output()
+            .map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string())
+            .unwrap_or_default();
+        std::fs::read_dir(Path::new(&d).join("muzzle-run"))
+            .map(|rd| {
+                rd.flatten()
+                    .filter_map(|e| {
+                        e.file_name()
+                            .into_string()
+                            .ok()?
+                            .strip_suffix(".sock")
+                            .map(str::to_string)
+                    })
+                    .collect()
+            })
+            .unwrap_or_default()
+    } else {
+        vec![]
+    };
     let hold = Hold::new(&w, "fb");
     let c = spawn(&w, &envr, &["--non-interactive"], &hold.script());
     let rec = w.state().join("run-dir");
@@ -509,7 +534,7 @@ fn reg_002_a_long_state_path_uses_the_fallback() -> Result<(), Failed> {
             format!("XDG: {}", fb.display()),
         )?;
     }
-    let id = wait_sock(&fb, &[])?;
+    let id = wait_sock(&fb, &before)?;
     check(
         std::fs::metadata(&fb).unwrap().permissions().mode() & 0o777 == 0o700,
         "fallback 0700",
@@ -812,6 +837,7 @@ fn sec_003_a_real_sandboxed_peer_is_refused() -> Result<(), Failed> {
         pid: 1,
         start_ns: 1,
         interactive: false,
+        detached: false,
     };
     let ctl = Control::start(
         l,
@@ -839,6 +865,7 @@ fn sec_003_a_real_sandboxed_peer_is_refused() -> Result<(), Failed> {
             allowed: 0,
             denied: 0,
             prompts: 0,
+            guard: None,
         },
     );
     let ev = h.0.lock().unwrap();

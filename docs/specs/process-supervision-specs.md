@@ -35,9 +35,9 @@ Terms used throughout:
 - [x] **PROC-PTY-005**: After the agent is reaped, the system shall keep relaying pty master output until it reads `EIO` or end-of-file, or for at most 200 ms, whichever comes first.
 - [x] **PROC-PTY-006**: The system shall restore the developer's saved terminal attributes on normal exit, on error exit, on panic, and on receiving `SIGTERM`, `SIGINT`, `SIGHUP` or `SIGQUIT`.
 - [x] **PROC-PTY-007**: When muzzle receives `SIGTSTP` while interactive, the system shall restore the terminal, forward `SIGTSTP` to the agent's process group, and stop itself. On `SIGCONT`, it shall re-enter raw mode, reapply the window size, and forward `SIGCONT`.
-- [ ] **PROC-PTY-009**: When the session is detached, the system shall run the agent on a supervisor-owned pty with the pty's default terminal attributes and the size from DASH-DET-001's calling terminal, else 120 columns × 40 rows, with the supervisor's stdin, stdout and stderr on `/dev/null`.
-- [ ] **PROC-PTY-010**: In a detached session, the pty relay shall copy master output to the screen model (DASH-ATT-006) and to the attached connection, if any, and the attached connection's input to the master; the pause, overlay and resume operations (PROC-PTY-003) shall act on the attached connection.
-- [ ] **PROC-PTY-011**: In a detached session, the system shall not treat an attached connection closing as a hang-up or a shutdown trigger, and shall save and restore no terminal attributes.
+- [x] **PROC-PTY-009**: When the session is detached, the system shall run the agent on a supervisor-owned pty with the pty's default terminal attributes and the size from DASH-DET-001's calling terminal, else 120 columns × 40 rows, with the supervisor's stdin, stdout and stderr on `/dev/null`.
+- [x] **PROC-PTY-010**: In a detached session, the pty relay shall copy master output to the screen model (DASH-ATT-006) and to the attached connection, if any, and the attached connection's input to the master; the pause, overlay and resume operations (PROC-PTY-003) shall act on the attached connection.
+- [x] **PROC-PTY-011**: In a detached session, the system shall not treat an attached connection closing as a hang-up or a shutdown trigger, and shall save and restore no terminal attributes.
 - [x] **PROC-PTY-008**: The pty relay shall track which of these DEC private modes the agent has enabled on the pty: alternate screen, mouse reporting (1000, 1002, 1003, 1006), bracketed paste (2004), application cursor keys (1) and cursor visibility (25). It shall report them to the overlay caller.
 
 ## Signals
@@ -45,7 +45,7 @@ Terms used throughout:
 - [x] **PROC-SIG-001**: When muzzle receives `SIGTERM`, `SIGHUP` or `SIGQUIT`, the system shall forward the signal to the agent's process group and begin session shutdown.
 - [x] **PROC-SIG-002**: While the session is non-interactive, when muzzle receives `SIGINT`, the system shall forward it to the agent's process group.
 - [x] **PROC-SIG-003**: The supervisor shall ignore `SIGPIPE`.
-- [ ] **PROC-SIG-004**: In a detached session, the system shall handle `SIGINT`, `SIGTSTP` and `SIGCONT` as in a non-interactive session, attached or not.
+- [x] **PROC-SIG-004**: In a detached session, the system shall handle `SIGINT`, `SIGTSTP` and `SIGCONT` as in a non-interactive session, attached or not.
 
 ## Tracking
 
@@ -58,8 +58,8 @@ Terms used throughout:
 
 ## Shutdown
 
-- [ ] **PROC-STOP-001**: When the agent exits, muzzle receives `SIGTERM`, `SIGHUP` or `SIGQUIT`, the developer's stdin reaches end-of-file in an interactive session, or a client sends `stop` (DASH-STOP-001), the system shall begin session shutdown.
-- [ ] **PROC-STOP-012**: In a detached session, the system shall keep relaying agent output to an attached connection during shutdown until the agent is reaped.
+- [x] **PROC-STOP-001**: When the agent exits, muzzle receives `SIGTERM`, `SIGHUP` or `SIGQUIT`, the developer's stdin reaches end-of-file in an interactive session, or a client sends `stop` (DASH-STOP-001), the system shall begin session shutdown.
+- [x] **PROC-STOP-012**: In a detached session, the system shall keep relaying agent output to an attached connection during shutdown until the agent is reaped.
 - [x] **PROC-STOP-002**: When shutdown begins, the system shall:
   - stop the egress proxy from accepting new connections;
   - have the connect supervisor deny new connects;
@@ -84,7 +84,7 @@ Terms used throughout:
 - [x] **PROC-EXIT-002**: When the agent of a session that isn't detached is killed by signal *s*, muzzle shall restore the terminal, reset *s* to its default disposition and raise *s* against itself. If it is still running afterwards, it shall exit with code `128 + s`.
 - [x] **PROC-EXIT-003**: If `exec` of the agent fails with `ENOENT`, then muzzle shall exit with code 127 and report that the command was not found.
 - [x] **PROC-EXIT-004**: If `exec` of the agent fails with `EACCES` or `EPERM` and the executable's path is not covered by any read grant, then muzzle shall exit with code 126, report `denied by policy: <path> is not in any read grant`, and record an audit event.
-- [ ] **PROC-EXIT-006**: In a detached session, the system shall record the agent's outcome, mapped as PROC-EXIT-001 to PROC-EXIT-005, in `session.end`, the `ended` message and the session index, report an exec failure to the waiting calling process (DASH-DET-002), and exit 0 after sealing.
+- [x] **PROC-EXIT-006**: In a detached session, the system shall record the agent's outcome, mapped as PROC-EXIT-001 to PROC-EXIT-005, in `session.end`, the `ended` message and the session index, report an exec failure to the waiting calling process (DASH-DET-002), and exit 0 after sealing.
 - [x] **PROC-EXIT-005**: If `exec` of the agent fails for any other reason, then muzzle shall exit with code 126 and report the error.
 
 ## Performance

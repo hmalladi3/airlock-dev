@@ -21,9 +21,10 @@ use sandbox_core::audit::{Event, EventType, time};
 use sandbox_core::dash::names;
 use sandbox_core::dash::peer::{self, Peer, PeerRefusal};
 use sandbox_core::dash::proto::{
-    self, AttentionItem, ClientMsg, Facts, FeedEntry, PromptInfo, ProtoError, Section, ServerMsg,
-    Summary, VERSION, Via,
+    self, AttentionItem, ClientMsg, Facts, FeedEntry, PromptInfo, ProtoError, Role, Section,
+    ServerMsg, Summary, VERSION, Via,
 };
+use sandbox_core::dash::screen;
 use sandbox_core::dash::status::{DenialKey, Tracker};
 use sandbox_core::dash::token::{self, TokenCheck};
 use sandbox_core::gate::engine::{AnswerError, Gate, PromptSink};
@@ -39,6 +40,10 @@ pub const HELLO_TIMEOUT: Duration = Duration::from_secs(2);
 pub const FEED_KEEP: usize = 50;
 /// A client that doesn't take a write for this long is gone.
 const WRITE_TIMEOUT: Duration = Duration::from_secs(10);
+/// Output kept for a slow attached terminal before it is replaced by a repaint (DASH-ATT-005).
+pub const ATTACH_BUFFER: usize = 1 << 20;
+/// The largest `out` message's data (DASH-ATT-003).
+pub const OUT_MAX: usize = 16 * 1024;
 
 /// Reads a connecting process's uid, pid and sandbox state from the socket.
 pub trait PeerSource: Send + Sync {
@@ -78,6 +83,24 @@ pub trait ControlHooks: Send + Sync {
     fn procs(&self) -> Option<ProcList> {
         None
     }
+    /// A client sent `stop` (DASH-STOP-001): begin shutdown with reason `stopped`.
+    fn stop(&self, client_pid: i32) {
+        let _ = client_pid;
+    }
+    /// A terminal attached (`true`) or detached (`false`) (CLI-INT-003, GATE-Q-012).
+    fn attach_changed(&self, attached: bool) {
+        let _ = attached;
+    }
+}
+
+/// A detached session's pty, as an attach sees it (DASH-ATT-001, -003).
+pub trait AttachPort: Send + Sync {
+    /// Bytes typed at the attached terminal, for the pty master.
+    fn input(&self, bytes: &[u8]);
+    /// Resize the pty (already clamped).
+    fn resize(&self, cols: u16, rows: u16);
+    /// The screen model's repaint, plus any prompt overlay drawn again (GATE-UI-011).
+    fn repaint(&self) -> Vec<u8>;
 }
 
 /// The agent's model hosts, from its preset (DASH-STAT-002).
@@ -118,10 +141,77 @@ impl ControlConfig {
 
 type Line = Arc<[u8]>;
 
+/// What a connection's writer is sent: a line, or the switch to the attached terminal's queue.
+enum WMsg {
+    Line(Line),
+    Attach(Arc<AttConn>),
+}
+
+enum Item {
+    Out(Vec<u8>),
+    Line(Line),
+}
+
+#[derive(Default)]
+struct AttQ {
+    items: VecDeque<Item>,
+    /// `Out` bytes queued.
+    bytes: usize,
+    /// No more items: the writer closes the connection once they are written.
+    closed: bool,
+}
+
+/// The attached connection's queue: output and its few lines, in order (DASH-ATT-003).
+struct AttConn {
+    id: u64,
+    pid: i32,
+    q: Mutex<AttQ>,
+    cv: Condvar,
+}
+
+impl AttConn {
+    fn lock(&self) -> MutexGuard<'_, AttQ> {
+        self.q.lock().unwrap_or_else(|e| e.into_inner())
+    }
+    fn push(&self, it: Item) {
+        let mut q = self.lock();
+        if q.closed {
+            return;
+        }
+        if let Item::Out(b) = &it {
+            q.bytes += b.len();
+        }
+        q.items.push_back(it);
+        self.cv.notify_all();
+    }
+    /// The last item: the connection closes after it.
+    fn close(&self, last: Option<&ServerMsg>) {
+        let mut q = self.lock();
+        if q.closed {
+            return;
+        }
+        if let Some(m) = last {
+            q.items
+                .push_back(Item::Line(proto::encode_server(m).into()));
+        }
+        q.closed = true;
+        self.cv.notify_all();
+    }
+}
+
+#[derive(Default)]
+struct Att {
+    port: Option<Arc<dyn AttachPort>>,
+    cur: Option<Arc<AttConn>>,
+}
+
 struct Slot {
     id: u64,
     pid: i32,
-    tx: SyncSender<Line>,
+    role: Role,
+    /// Holds the terminal: gets no events and is not a dash (DASH-ATT-003, DASH-PROTO-007).
+    attached: bool,
+    tx: SyncSender<WMsg>,
     /// For shutting the connection down from another thread (a slow client).
     stream: UnixStream,
     queued: Arc<AtomicUsize>,
@@ -156,6 +246,8 @@ struct Shared {
     /// Serializes telling the gate how many dashes are connected.
     count_lock: Mutex<()>,
     writers: AtomicUsize,
+    /// Lock order: `att` before `st`, and before an `AttConn`'s queue.
+    att: Mutex<Att>,
 }
 
 pub struct Control {
@@ -192,8 +284,8 @@ impl Shared {
     /// whether any was dropped.
     fn send_all(&self, st: &mut St, line: &Line) -> bool {
         let mut slow = vec![];
-        for c in &st.clients {
-            match c.tx.try_send(line.clone()) {
+        for c in st.clients.iter().filter(|c| !c.attached) {
+            match c.tx.try_send(WMsg::Line(line.clone())) {
                 Ok(()) => {
                     c.queued.fetch_add(1, Ordering::SeqCst);
                 }
@@ -250,9 +342,32 @@ impl Shared {
         let n = {
             let mut st = self.lock();
             st.count_dirty = false;
-            st.clients.len()
+            dashes(&st)
         };
         self.gate.set_dashes(n);
+    }
+
+    fn att(&self) -> MutexGuard<'_, Att> {
+        self.att.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// End the attachment of connection `id`, if it holds the terminal.
+    fn detach(&self, id: u64, reason: &str, last: Option<&ServerMsg>) {
+        let gone = {
+            let mut a = self.att();
+            match &a.cur {
+                Some(c) if c.id == id => a.cur.take(),
+                _ => None,
+            }
+        };
+        if let Some(c) = gone {
+            c.close(last);
+            self.record(
+                EventType::AttachEnded,
+                json!({"reason": reason, "pid": c.pid}),
+            );
+            self.hooks.attach_changed(false);
+        }
     }
 
     /// Remove client `id` (if still there) with `reason`, letting its writer flush first.
@@ -276,11 +391,18 @@ impl Shared {
 
     /// Send one message to one client, in order with everything else it is sent.
     fn reply(&self, id: u64, m: &ServerMsg) {
-        let mut st = self.lock();
         let line: Line = proto::encode_server(m).into();
+        {
+            let a = self.att();
+            if let Some(c) = a.cur.as_ref().filter(|c| c.id == id) {
+                c.push(Item::Line(line));
+                return;
+            }
+        }
+        let mut st = self.lock();
         let mut full = false;
-        if let Some(c) = st.clients.iter().find(|c| c.id == id) {
-            match c.tx.try_send(line) {
+        if let Some(c) = st.clients.iter().find(|c| c.id == id && !c.attached) {
+            match c.tx.try_send(WMsg::Line(line)) {
                 Ok(()) => {
                     c.queued.fetch_add(1, Ordering::SeqCst);
                 }
@@ -315,6 +437,14 @@ impl Shared {
             feed: st.feed.iter().cloned().collect(),
         }
     }
+}
+
+/// Connected dashes, for the gate: role dash and not holding a terminal (DASH-PROTO-007).
+fn dashes(st: &St) -> usize {
+    st.clients
+        .iter()
+        .filter(|c| c.role == Role::Dash && !c.attached)
+        .count()
 }
 
 fn error(code: &str, message: impl Into<String>) -> ServerMsg {
@@ -437,14 +567,23 @@ fn write_direct(s: &mut UnixStream, m: &ServerMsg) {
     let _ = s.write_all(&proto::encode_server(m));
 }
 
-fn writer(sh: Arc<Shared>, mut s: UnixStream, rx: Receiver<Line>, queued: Arc<AtomicUsize>) {
+fn writer(sh: Arc<Shared>, mut s: UnixStream, rx: Receiver<WMsg>, queued: Arc<AtomicUsize>) {
     let _ = s.set_write_timeout(Some(WRITE_TIMEOUT));
     let mut failed = false;
-    while let Ok(line) = rx.recv() {
+    while let Ok(m) = rx.recv() {
         queued.fetch_sub(1, Ordering::SeqCst);
-        if s.write_all(&line).is_err() {
-            failed = true;
-            break;
+        match m {
+            WMsg::Line(line) => {
+                if s.write_all(&line).is_err() {
+                    failed = true;
+                    break;
+                }
+            }
+            WMsg::Attach(c) => {
+                failed = !attached_writer(&mut s, &c);
+                // Whatever is left was for the events connection it no longer is.
+                break;
+            }
         }
     }
     // A closed queue ends only the writing side, so the reader can drain what the client still
@@ -457,8 +596,49 @@ fn writer(sh: Arc<Shared>, mut s: UnixStream, rx: Receiver<Line>, queued: Arc<At
     sh.writers.fetch_sub(1, Ordering::SeqCst);
 }
 
+/// Write the attached connection's queue until it is closed and empty. Output goes out as
+/// `out` messages of at most 16 KiB. Returns false if a write failed.
+// @spec DASH-ATT-003
+fn attached_writer(s: &mut UnixStream, c: &AttConn) -> bool {
+    loop {
+        let batch: Vec<Item> = {
+            let mut q = c.lock();
+            while q.items.is_empty() && !q.closed {
+                q = c.cv.wait(q).unwrap_or_else(|e| e.into_inner());
+            }
+            if q.items.is_empty() {
+                return true;
+            }
+            q.bytes = 0;
+            q.items.drain(..).collect()
+        };
+        let mut buf: Vec<u8> = Vec::new();
+        let mut pending: Vec<u8> = Vec::new();
+        let flush = |pending: &mut Vec<u8>, buf: &mut Vec<u8>| {
+            for chunk in pending.chunks(OUT_MAX) {
+                buf.extend(proto::encode_server(&ServerMsg::Out(chunk.to_vec())));
+            }
+            pending.clear();
+        };
+        for it in batch {
+            match it {
+                Item::Out(b) => pending.extend(b),
+                Item::Line(l) => {
+                    flush(&mut pending, &mut buf);
+                    buf.extend_from_slice(&l);
+                }
+            }
+        }
+        flush(&mut pending, &mut buf);
+        if s.write_all(&buf).is_err() {
+            c.close(None);
+            return false;
+        }
+    }
+}
+
 /// One connection: the peer check, hello, then the client's messages.
-// @spec DASH-SEC-002, DASH-SEC-003, DASH-SEC-004, DASH-PROTO-002, DASH-PROTO-003, DASH-EVT-002
+// @spec DASH-SEC-002, DASH-SEC-003, DASH-SEC-004, DASH-SEC-008, DASH-PROTO-002, DASH-PROTO-003, DASH-EVT-002
 fn serve(sh: Arc<Shared>, mut s: UnixStream) {
     let peer = sh.peers.peer(&s);
     let refuse = |reason: &str| {
@@ -503,8 +683,12 @@ fn serve(sh: Arc<Shared>, mut s: UnixStream) {
             return;
         }
     };
-    let (version, tok) = match proto::parse_client(&first) {
-        Ok(ClientMsg::Hello { version, token }) => (version, token),
+    let (version, tok, role) = match proto::parse_client(&first) {
+        Ok(ClientMsg::Hello {
+            version,
+            token,
+            role,
+        }) => (version, token, role),
         _ => {
             refuse("protocol");
             linger(&s);
@@ -533,7 +717,7 @@ fn serve(sh: Arc<Shared>, mut s: UnixStream) {
     }
     let _ = s.set_read_timeout(None);
     // Accept: register, queue the welcome first, and tell the gate before anything is sent.
-    let (tx, rx) = sync_channel::<Line>(sh.cfg.queue.max(1));
+    let (tx, rx) = sync_channel::<WMsg>(sh.cfg.queue.max(1));
     let queued = Arc::new(AtomicUsize::new(0));
     let Ok(wstream) = s.try_clone() else { return };
     let Ok(kill) = s.try_clone() else { return };
@@ -564,16 +748,18 @@ fn serve(sh: Arc<Shared>, mut s: UnixStream) {
             st.next_client += 1;
             let w = sh.welcome(&mut st);
             let line: Line = proto::encode_server(&w).into();
-            let _ = tx.try_send(line);
+            let _ = tx.try_send(WMsg::Line(line));
             queued.fetch_add(1, Ordering::SeqCst);
             st.clients.push(Slot {
                 id,
                 pid: peer.pid,
+                role,
+                attached: false,
                 tx,
                 stream: kill,
                 queued: queued.clone(),
             });
-            n = st.clients.len();
+            n = dashes(&st);
             st.count_dirty = false;
             sh.cv.notify_all();
         }
@@ -581,7 +767,10 @@ fn serve(sh: Arc<Shared>, mut s: UnixStream) {
         id
     };
     // @spec DASH-SEC-007
-    sh.record(EventType::DashConnected, json!({"pid": peer.pid}));
+    sh.record(
+        EventType::DashConnected,
+        json!({"pid": peer.pid, "role": match role { Role::Dash => "dash", Role::Watch => "watch" }}),
+    );
     sh.writers.fetch_add(1, Ordering::SeqCst);
     {
         let sh2 = sh.clone();
@@ -622,8 +811,11 @@ fn serve(sh: Arc<Shared>, mut s: UnixStream) {
                 break;
             }
         };
-        handle(&sh, id, m);
+        if !handle(&sh, id, peer.pid, role, m) {
+            break;
+        }
     }
+    sh.detach(id, "closed", None);
     sh.leave(id, "closed");
     // After a protocol error the client may still be sending: read it, so closing doesn't reset
     // the connection before the client has read the error.
@@ -638,10 +830,154 @@ fn serve(sh: Arc<Shared>, mut s: UnixStream) {
     }
 }
 
-fn handle(sh: &Arc<Shared>, id: u64, m: ClientMsg) {
+/// Whether connection `id` holds the terminal.
+fn holds(sh: &Shared, id: u64) -> bool {
+    sh.att().cur.as_ref().is_some_and(|c| c.id == id)
+}
+
+/// Make connection `id` the attached terminal (DASH-ATT-001, -002, -004). Returns false when the
+/// connection is to close.
+// @spec DASH-ATT-001, DASH-ATT-002, DASH-ATT-004, DASH-ATT-009
+fn attach(sh: &Arc<Shared>, id: u64, pid: i32, cols: u16, rows: u16) -> bool {
+    let detached = sh.lock().facts.detached;
+    let mut a = sh.att();
+    let Some(port) = a.port.clone().filter(|_| detached) else {
+        drop(a);
+        sh.reply(
+            id,
+            &error(
+                "not_attachable",
+                "this session runs in a terminal; only sessions started with muzzle run --detach can be attached",
+            ),
+        );
+        return false;
+    };
+    if a.cur.as_ref().is_some_and(|c| c.id == id) {
+        // A second attach on the same connection.
+        drop(a);
+        sh.detach(id, "closed", None);
+        return false;
+    }
+    let (cols, rows) = screen::clamp_size(cols, rows);
+    port.resize(cols, rows);
+    let conn = Arc::new(AttConn {
+        id,
+        pid,
+        q: Mutex::new(AttQ::default()),
+        cv: Condvar::new(),
+    });
+    conn.push(Item::Line(
+        proto::encode_server(&ServerMsg::Attached { cols, rows }).into(),
+    ));
+    conn.push(Item::Out(port.repaint()));
+    let old = a.cur.replace(conn.clone());
+    // The connection leaves the events and the dash count, then its writer switches.
+    let sent = {
+        let mut st = sh.lock();
+        match st.clients.iter_mut().find(|c| c.id == id) {
+            Some(c) => {
+                c.attached = true;
+                c.queued.fetch_add(1, Ordering::SeqCst);
+                c.tx.try_send(WMsg::Attach(conn.clone())).is_ok()
+            }
+            None => false,
+        }
+    };
+    drop(a);
+    if let Some(o) = &old {
+        o.close(Some(&ServerMsg::Detached {
+            reason: "taken_over".into(),
+            exit: None,
+        }));
+        sh.record(
+            EventType::AttachEnded,
+            json!({"reason": "taken_over", "pid": o.pid}),
+        );
+    }
+    sh.record(EventType::AttachStarted, json!({"pid": pid}));
+    if old.is_none() {
+        sh.hooks.attach_changed(true);
+    }
+    sh.sync_count();
+    if !sent {
+        sh.detach(id, "closed", None);
+        return false;
+    }
+    true
+}
+
+/// One client message. Returns false when the connection is to close.
+fn handle(sh: &Arc<Shared>, id: u64, pid: i32, role: Role, m: ClientMsg) -> bool {
+    // @spec DASH-PROTO-007
+    let acts = matches!(
+        m,
+        ClientMsg::Answer { .. }
+            | ClientMsg::Rename { .. }
+            | ClientMsg::Ack { .. }
+            | ClientMsg::FloodOverride
+            | ClientMsg::Stop
+    );
+    if acts && role == Role::Watch {
+        sh.reply(
+            id,
+            &error("invalid", "a watching connection can't act on the session"),
+        );
+        return true;
+    }
     match m {
         // A second hello changes nothing.
         ClientMsg::Hello { .. } => {}
+        // @spec DASH-STOP-001
+        ClientMsg::Stop => {
+            sh.record(EventType::SessionStopped, json!({"pid": pid}));
+            sh.hooks.stop(pid);
+        }
+        ClientMsg::Attach { cols, rows } => return attach(sh, id, pid, cols, rows),
+        // @spec DASH-ATT-003
+        ClientMsg::In(bytes) => {
+            let port = {
+                let a = sh.att();
+                match &a.cur {
+                    Some(c) if c.id == id => a.port.clone(),
+                    _ => None,
+                }
+            };
+            match port {
+                Some(p) => p.input(&bytes),
+                None => return not_attached(sh, id),
+            }
+        }
+        ClientMsg::Resize { cols, rows } => {
+            let port = {
+                let a = sh.att();
+                match &a.cur {
+                    Some(c) if c.id == id => a.port.clone(),
+                    _ => None,
+                }
+            };
+            match port {
+                Some(p) => {
+                    let (c, r) = screen::clamp_size(cols, rows);
+                    p.resize(c, r);
+                }
+                None => return not_attached(sh, id),
+            }
+        }
+        // @spec DASH-ATT-007
+        ClientMsg::Detach => {
+            if !holds(sh, id) {
+                return not_attached(sh, id);
+            }
+            sh.detach(
+                id,
+                "client",
+                Some(&ServerMsg::Detached {
+                    reason: "client".into(),
+                    exit: None,
+                }),
+            );
+            return false;
+        }
         // @spec DASH-PR-001, DASH-PR-002, DASH-PR-004, DASH-PR-013
         ClientMsg::Answer { prompt, choice } => {
             let r = if sh.hooks.degraded() {
@@ -684,10 +1020,11 @@ fn handle(sh: &Arc<Shared>, id: u64, m: ClientMsg) {
                         ),
                     ),
                 );
-                return;
+                return true;
             };
             let mut st = sh.lock();
             let (old_name, old_desc) = (st.facts.name.clone(), st.facts.desc.clone());
+
             let name = n.unwrap_or_else(|| old_name.clone());
             let desc = d.unwrap_or_else(|| old_desc.clone());
             st.facts.name = name.clone();
@@ -727,6 +1064,21 @@ fn handle(sh: &Arc<Shared>, id: u64, m: ClientMsg) {
             }
         }
     }
+    true
+}
+
+/// Terminal messages on a connection that holds no terminal: a protocol error. A connection
+/// whose terminal was taken over drops them silently (DASH-ATT-004).
+fn not_attached(sh: &Arc<Shared>, id: u64) -> bool {
+    let was = sh.lock().clients.iter().any(|c| c.id == id && c.attached);
+    if !was {
+        sh.reply(
+            id,
+            &error("protocol", "terminal messages need an attached connection"),
+        );
+        return false;
+    }
+    true
 }
 
 fn accept_loop(sh: Arc<Shared>, listener: UnixListener, wake: OwnedFd) {
@@ -862,6 +1214,7 @@ impl Control {
             cv: Condvar::new(),
             count_lock: Mutex::new(()),
             writers: AtomicUsize::new(0),
+            att: Mutex::new(Att::default()),
         });
         {
             let mut st = sh.lock();
@@ -897,6 +1250,48 @@ impl Control {
             accept,
             ticker,
         }
+    }
+
+    /// Make the session attachable through `port` (detached sessions only, DASH-ATT-002).
+    pub fn set_attach_port(&self, port: Arc<dyn AttachPort>) {
+        self.sh.att().port = Some(port);
+    }
+
+    /// Bytes for the attached terminal (an overlay), not the agent's output.
+    pub fn output(&self, bytes: &[u8]) {
+        self.output_fed(bytes, |_| {});
+    }
+
+    /// The agent's output: `feed` (the screen model) and the attached connection's queue see it
+    /// in the same order, so a repaint never misses or repeats output. A queue over 1 MiB is
+    /// replaced by a repaint (DASH-ATT-005). Never blocks on the connection.
+    // @spec DASH-ATT-003, DASH-ATT-005
+    pub fn output_fed(&self, bytes: &[u8], feed: impl FnOnce(&[u8])) {
+        let a = self.sh.att();
+        feed(bytes);
+        let Some(c) = &a.cur else { return };
+        if bytes.is_empty() {
+            return;
+        }
+        let over = c.lock().bytes + bytes.len() > ATTACH_BUFFER;
+        if over {
+            let paint = a.port.as_ref().map(|p| p.repaint()).unwrap_or_default();
+            let mut q = c.lock();
+            if q.closed {
+                return;
+            }
+            q.items.retain(|i| matches!(i, Item::Line(_)));
+            q.bytes = paint.len();
+            q.items.push_back(Item::Out(paint));
+            c.cv.notify_all();
+        } else {
+            c.push(Item::Out(bytes.to_vec()));
+        }
+    }
+
+    /// Whether a terminal is attached.
+    pub fn attached(&self) -> bool {
+        self.sh.att().cur.is_some()
     }
 
     /// Send a message to every client without blocking (DASH-EVT-001, -003).
@@ -999,6 +1394,18 @@ impl Control {
 
     /// Send `ended`, close every client with `shutdown`, stop accepting.
     pub fn end(mut self, exit: i32, summary: Summary) {
+        // @spec DASH-ATT-008
+        let att = self.sh.att().cur.take();
+        if let Some(c) = att {
+            c.close(Some(&ServerMsg::Detached {
+                reason: "ended".into(),
+                exit: Some(exit),
+            }));
+            self.sh.record(
+                EventType::AttachEnded,
+                json!({"reason": "ended", "pid": c.pid}),
+            );
+        }
         let gone = {
             let mut st = self.sh.lock();
             self.sh
@@ -1029,6 +1436,9 @@ impl Drop for Control {
         let gone = std::mem::take(&mut self.sh.lock().clients);
         for c in &gone {
             let _ = c.stream.shutdown(std::net::Shutdown::Both);
+        }
+        if let Some(c) = self.sh.att().cur.take() {
+            c.close(None);
         }
     }
 }
