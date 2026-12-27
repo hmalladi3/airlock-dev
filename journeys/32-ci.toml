@@ -165,3 +165,51 @@ steps = [
   { root = "git -C /var/muzzle-journeys/git/journey/scoped.git rev-parse -q --verify agent/stale" },
   { root = "! git -C /var/muzzle-journeys/git/journey/scoped.git rev-parse -q --verify agent/ci" },
 ]
+
+[[journey]]
+name = "parallel agents: a new branch pushed after another agent moved main is refused at once with a fetch hint, no prompt; after git fetch it goes through"
+env = { ANTHROPIC_API_KEY = "sk-ant-api03-JourneyFakeApiKey0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUV-0123456789AA", GITHUB_TOKEN = "ghp_Journey000000000000000000000000000000" }
+setup = [
+  "git -c http.extraHeader='Authorization: Bearer ghp_Journey000000000000000000000000000000' clone -q https://github.com/journey/scoped.git ~/my-project",
+  # Another agent merges to the host's main from its own clone, outside muzzle.
+  "git -c http.extraHeader='Authorization: Bearer ghp_Journey000000000000000000000000000000' clone -q https://github.com/journey/scoped.git ~/other && cd ~/other && printf 'o\\n' > other.txt && git add other.txt && git -c user.name=Journey -c user.email=journey@example.invalid commit -qm 'Merged elsewhere' && git -c http.extraHeader='Authorization: Bearer ghp_Journey000000000000000000000000000000' push -q origin HEAD:main",
+]
+steps = [
+  { run = "cd ~/my-project && muzzle run -- claude" },
+  { expect = "claude> " },
+  { send = "push-unfetched\r" },
+  { expect = "main changed on the host since your last fetch, so muzzle can't check this push's CI files; run git fetch and push again", timeout = 15 },
+  { expect = "claude: task push-unfetched exited 1", timeout = 15 },
+  # Refused at the proxy: nothing reached the host.
+  { root = "! git -C /var/muzzle-journeys/git/journey/scoped.git rev-parse -q --verify agent/unfetched" },
+  { expect = "claude> " },
+  { send = "fetch-push\r" },
+  { expect = "claude: task fetch-push exited 0", timeout = 15 },
+  { expect = "claude> " },
+  { send = "exit\r" },
+  { exit = 0 },
+  { lacks = "[d] deny" },
+  { lacks = "not inspectable" },
+  { sh = "muzzle replay last --denied", has = ["ci_base_not_fetched", "git-push-ci", "changed on the host since the last fetch"] },
+  { root = "git -C /var/muzzle-journeys/git/journey/scoped.git rev-parse -q --verify agent/unfetched" },
+]
+
+[[journey]]
+name = "unattended: the same stale push gets the fetch hint, not 'nobody at the terminal'; the fetch and the push again go through"
+env = { ANTHROPIC_API_KEY = "sk-ant-api03-JourneyFakeApiKey0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUV-0123456789AA", GITHUB_TOKEN = "ghp_Journey000000000000000000000000000000" }
+setup = [
+  "git -c http.extraHeader='Authorization: Bearer ghp_Journey000000000000000000000000000000' clone -q https://github.com/journey/scoped.git ~/my-project",
+  "git -c http.extraHeader='Authorization: Bearer ghp_Journey000000000000000000000000000000' clone -q https://github.com/journey/scoped.git ~/other && cd ~/other && printf 'o\\n' > other.txt && git add other.txt && git -c user.name=Journey -c user.email=journey@example.invalid commit -qm 'Merged elsewhere' && git -c http.extraHeader='Authorization: Bearer ghp_Journey000000000000000000000000000000' push -q origin HEAD:main",
+]
+steps = [
+  { run = "cd ~/my-project && muzzle run --non-interactive -- claude -p 'push-unfetched fetch-push'", timeout = 120 },
+  { expect = "main changed on the host since your last fetch, so muzzle can't check this push's CI files; run git fetch and push again", timeout = 60 },
+  { expect = "claude: task push-unfetched exited 1", timeout = 60 },
+  # Refused at the proxy: nothing reached the host.
+  { root = "! git -C /var/muzzle-journeys/git/journey/scoped.git rev-parse -q --verify agent/unfetched" },
+  { expect = "claude: task fetch-push exited 0", timeout = 60 },
+  { exit = 0, timeout = 120 },
+  { lacks = "nobody at the terminal to approve" },
+  { sh = "muzzle replay last --denied", has = ["ci_base_not_fetched"] },
+  { root = "git -C /var/muzzle-journeys/git/journey/scoped.git rev-parse -q --verify agent/unfetched" },
+]

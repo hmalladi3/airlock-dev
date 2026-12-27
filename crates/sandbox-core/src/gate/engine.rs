@@ -1392,6 +1392,19 @@ impl Gate {
         let mut ids: Vec<&str> = prompting.iter().map(|r| r.id.as_str()).collect();
         ids.sort();
         ids.dedup();
+        // A new ref whose protected base the agent hasn't fetched: refused at once with the
+        // fetch hint, ahead of the non-interactive, flood and repeat checks, and counted as
+        // neither a shown prompt nor a developer denial (GATE-PUSH-033).
+        // @spec GATE-PUSH-033
+        if ids.contains(&"git-push-ci")
+            && let Some((_, hint)) = facts.ci.as_ref().and_then(|c| c.not_fetched.first())
+        {
+            let body = format!(
+                "muzzle: {what} refused: {hint}, {}\n",
+                super::plain_reason(super::CI_BASE_NOT_FETCHED)
+            );
+            return finish(deny(super::CI_BASE_NOT_FETCHED, body), "deny");
+        }
         let mut key = format!(
             "{}|{}:{}|{}|{}",
             ids.join(","),
@@ -1407,7 +1420,7 @@ impl Gate {
             .then(|| super::push::repo_from_request(&req.host, req.port, req.path()))
             .flatten();
         // A CI change: the key is the repository and what the CI files become, not the refs
-        // (GATE-CH-009); an uninspected change is never covered by a session approval.
+        // (GATE-CH-009); an unreadable push (empty key) is never covered by a session approval.
         let ci = facts.ci.as_ref().filter(|_| {
             ids.iter()
                 .any(|i| *i == "git-push-ci" || *i == "github-contents-ci")

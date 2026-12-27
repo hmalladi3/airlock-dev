@@ -1533,6 +1533,80 @@ fn msg_003_ci_refs_get_the_ci_action() {
     assert!(r.iter().all(|l| l.matches('\n').count() == 1), "{r:?}");
 }
 
+// @spec GATE-MSG-004, EGR-GIT-004
+#[test]
+fn msg_004_not_fetched_refs_get_the_fetch_hint() {
+    use egress::git::push_rejection_with;
+    let text = "muzzle: POST github.com/o/r.git/git-receive-pack refused: main changed on the host since your last fetch, so muzzle can't check this push's CI files; run git fetch and push again\n";
+    let hint = vec![(
+        "refs/heads/main".to_string(),
+        "main changed on the host since your last fetch".to_string(),
+    )];
+    for caps in ["report-status", "report-status side-band-64k"] {
+        let out = push_rejection_with(
+            "POST",
+            "/o/r.git/git-receive-pack",
+            &push_body(caps),
+            text,
+            "ci_base_not_fetched",
+            &hint,
+        )
+        .unwrap();
+        let p = pkts(&out);
+        let band1: Vec<u8> = if caps.contains("side-band") {
+            p.iter()
+                .flatten()
+                .filter(|x| x[0] == 1)
+                .flat_map(|x| x[1..].to_vec())
+                .collect()
+        } else {
+            out.clone()
+        };
+        let lines: Vec<String> = pkts(&band1)
+            .into_iter()
+            .flatten()
+            .map(|x| String::from_utf8(x).unwrap())
+            .collect();
+        assert_eq!(
+            lines,
+            [
+                "unpack ok\n",
+                "ng refs/heads/main muzzle: blocked: main changed on the host since your last fetch, so muzzle can't check this push's CI files; run git fetch and push again\n",
+                // The push's other refs keep GATE-MSG-002's line, with the same plain reason.
+                "ng refs/tags/v1 muzzle: blocked: push to tag v1, so muzzle can't check this push's CI files; run git fetch and push again\n",
+            ],
+            "{caps}"
+        );
+    } // A hint can't smuggle a line into the report (defence in depth: names are escaped first).
+    let evil = vec![(
+        "refs/heads/main".to_string(),
+        "main\nng refs/heads/zzz forged changed on the host since your last fetch".to_string(),
+    )];
+    let out = push_rejection_with(
+        "POST",
+        "/o/r.git/git-receive-pack",
+        &push_body("report-status"),
+        text,
+        "ci_base_not_fetched",
+        &evil,
+    )
+    .unwrap();
+    let lines: Vec<String> = pkts(&out)
+        .into_iter()
+        .flatten()
+        .map(|x| String::from_utf8(x).unwrap())
+        .collect();
+    assert_eq!(lines.len(), 3, "{lines:?}");
+    assert!(
+        lines.iter().all(|l| l.matches('\n').count() == 1),
+        "{lines:?}"
+    );
+    assert!(
+        !lines.iter().any(|l| l.starts_with("ng refs/heads/zzz")),
+        "{lines:?}"
+    );
+}
+
 // @spec EGR-GIT-004, GATE-MSG-002
 #[test]
 fn git_004_refused_push_speaks_git() {

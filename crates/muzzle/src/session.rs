@@ -702,7 +702,7 @@ impl ProxyHooks for Hub {
     /// answer, not when it is forwarded (GATE-PUSH-014).
     // @spec GATE-PUSH-014
     // An advertisement read is recorded the same way (GATE-PUSH-025); a refused CI push names
-    // its CI change in the ref's `ng` line (GATE-MSG-003).
+    // its CI change in the ref's `ng` line (GATE-MSG-003), or the fetch hint (GATE-MSG-004).
     fn request_refs(&self, req: &mut Request, transport: Transport) -> egress::proxy::Decided {
         let (Some(g), Some(b)) = (self.gate(), self.broker()) else {
             return (
@@ -715,7 +715,6 @@ impl ProxyHooks for Hub {
             );
         };
         let (facts, target) = self.facts(req);
-        let ref_actions = facts.ci.as_ref().map(|c| c.ng.clone()).unwrap_or_default();
         let advert = gate::ci::advert_target(req, &self.git_hosts);
         let v = gate::pipeline::evaluate(
             &b,
@@ -753,6 +752,13 @@ impl ProxyHooks for Hub {
                 .map(|o| Box::new(o) as Box<dyn egress::observe::ResponseObserver>),
             _ => None,
         };
+        // The refused refs' `ng` actions: the fetch hint for `ci_base_not_fetched`, else the CI
+        // ones (GATE-MSG-003, GATE-MSG-004).
+        let reason = match &v {
+            Verdict::Deny { reason, .. } => reason.as_str(),
+            _ => "",
+        };
+        let ref_actions = gate::ci::ng_overrides(facts.ci.as_ref(), reason);
         (v, observer, ref_actions)
     }
     fn scrubber(&self, host: &str) -> Option<egress::proxy::Scrubber> {

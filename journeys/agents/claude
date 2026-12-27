@@ -80,6 +80,12 @@ task() {
     push-workflow-symlink) mkdir -p ci-real && printf 'on: push\n' > ci-real/x.yml \
         && git rm -rq .github/workflows && mkdir -p .github && ln -s ../ci-real .github/workflows \
         && git add -A && git commit -qm "Move CI" && git push origin HEAD ;;
+    # A new branch from the agent's origin/main, pushed without fetching (GATE-PUSH-033): the
+    # host's main has moved on since the clone.
+    push-unfetched) git switch -q -c agent/unfetched origin/main && printf 'u\n' > unfetched.txt \
+        && git add unfetched.txt && git commit -qm "Unfetched work" && git push origin HEAD ;;
+    # What the refusal's hint says to do.
+    fetch-push) git fetch -q origin && git push origin HEAD ;;
     # A branch made from before main's workflow: its CI files are main's at the fork point.
     push-stale) git switch -q -c agent/stale origin/main~1 && printf 'x\n' > stale.txt \
         && git add stale.txt && git commit -qm "Stale work" && git push origin HEAD ;;

@@ -347,10 +347,20 @@ fn reg_001_the_lock_is_close_on_exec() {
     let lock = reg.lock_path();
     // A child started while registered (as the agent is) must not inherit the lock: once the
     // session lets go, the lock is free even though the child still runs.
-    let mut child = std::process::Command::new("/bin/sleep")
-        .arg("5")
+    // Wait until the child runs its own code: its exec (which closes close-on-exec fds) is then
+    // done. Sampling right after spawn() raced the kernel's release on slow CI VMs.
+    let mut child = std::process::Command::new("/bin/sh")
+        .args(["-c", "echo up; exec sleep 5"])
+        .stdout(std::process::Stdio::piped())
         .spawn()
         .unwrap();
+    let mut up = String::new();
+    std::io::BufRead::read_line(
+        &mut std::io::BufReader::new(child.stdout.take().unwrap()),
+        &mut up,
+    )
+    .unwrap();
+    assert_eq!(up, "up\n");
     drop(l);
     drop(reg);
     let free = flock_free(&lock);

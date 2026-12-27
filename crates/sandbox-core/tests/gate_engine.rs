@@ -1287,6 +1287,7 @@ fn ci_facts(key: &str, path: &str) -> Facts {
             )],
             audit: serde_json::json!({"commands": [{"ref": "refs/heads/feat", "base": "old",
                 "changes": [{"path": path, "change": "added"}]}]}),
+            not_fetched: vec![],
         }),
         ..Facts::default()
     }
@@ -1552,4 +1553,383 @@ fn ch_009_ci_with_another_push_rule_keeps_the_refs() {
     x.shown(3);
     x.press(b"d");
     h.join().unwrap();
+}
+
+// ---------------------------------------------------------------------------------------------
+// GATE-PUSH-033: a new ref whose protected base isn't fetched is refused without a prompt
+
+const HINT: &str = "main changed on the host since your last fetch";
+
+/// The facts of a new-branch push whose base (main) moved on the host since the last fetch.
+fn nf_facts() -> Facts {
+    let mut f = ci_facts("", "w.yml");
+    let ci = f.ci.as_mut().unwrap();
+    ci.lines = vec![
+        "feat: couldn't inspect the CI files: couldn't check against refs/heads/main (changed on the host since the last fetch)".into(),
+    ];
+    ci.ng = vec![(
+        "refs/heads/feat".into(),
+        "push changing CI definitions (not inspectable)".into(),
+    )];
+    ci.audit = serde_json::json!({"commands": [{"ref": "refs/heads/feat", "base": null, "changes": [],
+        "ci_inspect": "couldn't check against refs/heads/main (changed on the host since the last fetch)"}]});
+    ci.not_fetched = vec![("refs/heads/feat".into(), HINT.into())];
+    f
+}
+
+fn rp() -> Request {
+    push_req("/o/r.git/git-receive-pack", "refs/heads/feat")
+}
+
+fn rule_with(id: &str, kind: sandbox_core::gate::PushKind, action: Action) -> GateRule {
+    GateRule {
+        id: id.into(),
+        matches: vec![Match {
+            hosts: vec![host("github.com")],
+            methods: vec![],
+            path: None,
+            graphql: None,
+            git_push: Some(kind),
+        }],
+        class: Class::Destructive,
+        action,
+        reason: format!("{id} reason"),
+        layer: LayerKind::Builtin,
+    }
+}
+
+// @spec GATE-PUSH-033, GATE-PUSH-030
+#[test]
+fn push_033_refused_at_once_without_a_prompt() {
+    let x = t_with(vec![ci_rule()], cfg());
+    let f = nf_facts();
+    let audit = f.ci.as_ref().unwrap().audit.clone();
+    let t0 = Instant::now();
+    let v = x.eval_req(rp(), f).join().unwrap();
+    assert!(t0.elapsed() < Duration::from_secs(1), "no prompt wait");
+    let Verdict::Deny { reason, body } = v else {
+        panic!("{v:?}")
+    };
+    assert_eq!(reason, "ci_base_not_fetched");
+    assert!(
+        body.starts_with("muzzle: POST github.com/o/r.git/git-receive-pack"),
+        "{body}"
+    );
+    assert!(body.contains(HINT), "{body}");
+    assert!(body.contains("run git fetch and push again"), "{body}");
+    assert!(
+        !body.contains("ci_base_not_fetched"),
+        "no bare code: {body}"
+    );
+    assert!(
+        body.ends_with('\n'),
+        "one line, as other refusals: {body:?}"
+    );
+    no_prompt(&x);
+    assert_eq!(x.text(), "", "nothing drawn on the terminal");
+    let d = x.decisions();
+    assert_eq!(d.len(), 1);
+    let last = d.last().unwrap();
+    assert_eq!(last["decision"], serde_json::json!("deny"));
+    assert_eq!(last["outcome"], serde_json::json!("deny"));
+    assert_eq!(last["reason"], serde_json::json!("ci_base_not_fetched"));
+    assert_eq!(last["ci"], audit);
+}
+
+// @spec GATE-PUSH-033, GATE-NI
+#[test]
+fn push_033_unattended_gets_the_fetch_hint_not_nobody_at_the_terminal() {
+    let x = t_with(
+        vec![ci_rule()],
+        GateConfig {
+            interactive: false,
+            ..cfg()
+        },
+    );
+    let v = x.eval_req(rp(), nf_facts()).join().unwrap();
+    assert_eq!(deny_reason(&v), "ci_base_not_fetched");
+    assert_eq!(
+        x.decisions().last().unwrap()["outcome"],
+        serde_json::json!("deny")
+    );
+}
+
+// @spec GATE-PUSH-033, GATE-NET-001
+#[test]
+fn push_033_a_degraded_audit_log_comes_first() {
+    let x = t_with(vec![ci_rule()], cfg());
+    x.gate.set_degraded();
+    assert_eq!(
+        deny_reason(&x.eval_req(rp(), nf_facts()).join().unwrap()),
+        "audit_degraded"
+    );
+}
+
+// @spec GATE-PUSH-033, GATE-Q-008
+#[test]
+fn push_033_during_a_flood_the_hint_still_wins() {
+    let x = t_with(vec![ci_rule()], cfg());
+    for i in 1..=11 {
+        let h = x.net(&format!("f{i}.example.com"));
+        x.shown(i);
+        x.press(b"o");
+        h.join().unwrap();
+    }
+    assert_eq!(
+        deny_reason(&x.net("f12.example.com").join().unwrap()),
+        "auto_denied_flood",
+        "the flood guard is on"
+    );
+    assert_eq!(
+        deny_reason(&x.eval_req(rp(), nf_facts()).join().unwrap()),
+        "ci_base_not_fetched"
+    );
+}
+
+// @spec GATE-PUSH-033, GATE-Q-008
+#[test]
+fn push_033_refusals_dont_count_toward_the_flood_guard() {
+    let x = t_with(vec![ci_rule()], cfg());
+    for _ in 0..15 {
+        assert_eq!(
+            deny_reason(&x.eval_req(rp(), nf_facts()).join().unwrap()),
+            "ci_base_not_fetched"
+        );
+    }
+    assert_eq!(x.opens(), 0);
+    // A real prompt still opens: no flood.
+    let h = x.net("after.example.com");
+    x.shown(1);
+    x.press(b"o");
+    assert_eq!(h.join().unwrap(), Verdict::Allow(Some(Grant::Once)));
+    assert!(!x.text().contains("too many requests"), "{}", x.text());
+}
+
+// @spec GATE-PUSH-033, GATE-Q-007
+#[test]
+fn push_033_refusals_dont_count_as_developer_denials() {
+    let x = t_with(vec![ci_rule()], cfg());
+    for _ in 0..3 {
+        x.eval_req(rp(), nf_facts()).join().unwrap();
+    }
+    // Fetched now: the same push (an unreadable-key CI change) asks; it isn't auto-denied as a
+    // repeat.
+    let h = x.eval_req(rp(), ci_facts("", "w.yml"));
+    x.shown(1);
+    x.press(b"o");
+    assert_eq!(h.join().unwrap(), Verdict::Allow(Some(Grant::Once)));
+}
+
+// @spec GATE-PUSH-033, GATE-Q-007
+#[test]
+fn push_033_the_hint_wins_over_a_repeated_denial() {
+    let x = t_with(vec![ci_rule()], cfg());
+    for i in 1..=2 {
+        let h = x.eval_req(rp(), ci_facts("K1", "w.yml"));
+        x.shown(i);
+        x.press(b"d");
+        h.join().unwrap();
+    }
+    let mut f = nf_facts();
+    f.ci.as_mut().unwrap().key = "K1".into();
+    assert_eq!(
+        deny_reason(&x.eval_req(rp(), f).join().unwrap()),
+        "ci_base_not_fetched"
+    );
+    assert_eq!(x.opens(), 2);
+}
+
+// @spec GATE-PUSH-033, GATE-RULE-005
+#[test]
+fn push_033_a_deny_rule_keeps_its_own_reason() {
+    use sandbox_core::gate::PushKind;
+    let x = t_with(
+        vec![
+            ci_rule(),
+            rule_with(
+                "git-push-protected-rewrite",
+                PushKind::ProtectedRewrite,
+                Action::Deny,
+            ),
+        ],
+        cfg(),
+    );
+    let mut f = nf_facts();
+    f.push.push(PushKind::ProtectedRewrite);
+    assert_eq!(
+        deny_reason(&x.eval_req(rp(), f).join().unwrap()),
+        "gate_denied:git-push-protected-rewrite"
+    );
+    no_prompt(&x);
+}
+
+// @spec GATE-PUSH-033
+#[test]
+fn push_033_where_policy_allows_ci_changes_the_push_is_allowed() {
+    let mut allow = ci_rule();
+    allow.action = Action::Allow;
+    let x = t_with(vec![allow], cfg());
+    assert_eq!(
+        x.eval_req(rp(), nf_facts()).join().unwrap(),
+        Verdict::Allow(None)
+    );
+    no_prompt(&x);
+}
+
+// @spec GATE-PUSH-033
+#[test]
+fn push_033_without_the_ci_rule_prompting_another_rule_asks_as_before() {
+    use sandbox_core::gate::PushKind;
+    // Only the force-push rule prompts (git-push-ci isn't among the rules): no refusal.
+    let x = t_with(
+        vec![rule_with(
+            "git-push-force",
+            PushKind::NonFastForward,
+            Action::Prompt,
+        )],
+        cfg(),
+    );
+    let mut f = nf_facts();
+    f.push.push(PushKind::NonFastForward);
+    let h = x.eval_req(rp(), f);
+    x.shown(1);
+    x.wait_text("git-push-force");
+    x.press(b"d");
+    assert_eq!(deny_reason(&h.join().unwrap()), "user_cancelled");
+}
+
+// @spec GATE-PUSH-033, GATE-PUSH-012
+#[test]
+fn push_033_with_other_prompting_rules_the_refusal_wins() {
+    use sandbox_core::gate::PushKind;
+    for (id, kind) in [
+        ("git-push-force", PushKind::NonFastForward),
+        ("git-push-foreign-repo", PushKind::ForeignRepo),
+        ("git-push-delete", PushKind::Delete),
+    ] {
+        let x = t_with(vec![ci_rule(), rule_with(id, kind, Action::Prompt)], cfg());
+        let mut f = nf_facts();
+        f.push.push(kind);
+        assert_eq!(
+            deny_reason(&x.eval_req(rp(), f).join().unwrap()),
+            "ci_base_not_fetched",
+            "{id}"
+        );
+        no_prompt(&x);
+    }
+}
+
+// @spec GATE-PUSH-033, GATE-CH-009
+#[test]
+fn push_033_a_session_approval_doesnt_cover_it() {
+    use sandbox_core::gate::PushKind;
+    let x = t_with(
+        vec![
+            ci_rule(),
+            rule_with("git-push-force", PushKind::NonFastForward, Action::Prompt),
+        ],
+        cfg(),
+    );
+    let mut f = ci_facts("K1", "w.yml");
+    f.push.push(PushKind::NonFastForward);
+    let h = x.eval_req(rp(), f.clone());
+    x.shown(1);
+    x.press(b"s");
+    assert_eq!(h.join().unwrap(), Verdict::Allow(Some(Grant::Session)));
+    // The same push, now with an unfetched base: refused, not covered.
+    f.ci.as_mut().unwrap().not_fetched = vec![("refs/heads/feat".into(), HINT.into())];
+    assert_eq!(
+        deny_reason(&x.eval_req(rp(), f).join().unwrap()),
+        "ci_base_not_fetched"
+    );
+    assert_eq!(x.opens(), 1);
+}
+
+// @spec GATE-PUSH-033
+#[test]
+fn push_033_an_empty_not_fetched_list_prompts_as_before() {
+    let x = t_with(vec![ci_rule()], cfg());
+    let mut f = nf_facts();
+    f.ci.as_mut().unwrap().not_fetched = vec![];
+    let h = x.eval_req(rp(), f);
+    x.shown(1);
+    x.press(b"d");
+    assert_eq!(deny_reason(&h.join().unwrap()), "user_cancelled");
+}
+
+// @spec GATE-MSG-001, GATE-MSG-004
+#[test]
+fn msg_004_plain_reason_of_ci_base_not_fetched() {
+    assert_eq!(
+        sandbox_core::gate::plain_reason("ci_base_not_fetched"),
+        "so muzzle can't check this push's CI files; run git fetch and push again"
+    );
+}
+
+// @spec GATE-PUSH-033
+#[test]
+fn push_033_ci_allowed_while_another_rule_prompts_asks_that_rule() {
+    use sandbox_core::gate::PushKind;
+    // git-push-ci isn't among the rules that would prompt: no refusal, the force prompt opens.
+    let mut allow = ci_rule();
+    allow.action = Action::Allow;
+    let x = t_with(
+        vec![
+            allow,
+            rule_with("git-push-force", PushKind::NonFastForward, Action::Prompt),
+        ],
+        cfg(),
+    );
+    let mut f = nf_facts();
+    f.push.push(PushKind::NonFastForward);
+    let h = x.eval_req(rp(), f);
+    x.shown(1);
+    x.wait_text("git-push-force");
+    x.press(b"d");
+    assert_eq!(deny_reason(&h.join().unwrap()), "user_cancelled");
+}
+
+// @spec GATE-PUSH-033, GATE-RULE-005
+#[test]
+fn push_033_policy_denying_ci_changes_keeps_its_reason() {
+    let mut deny = ci_rule();
+    deny.action = Action::Deny;
+    let x = t_with(vec![deny], cfg());
+    assert_eq!(
+        deny_reason(&x.eval_req(rp(), nf_facts()).join().unwrap()),
+        "gate_denied:git-push-ci"
+    );
+}
+
+// @spec GATE-PUSH-033
+#[test]
+fn push_033_isnt_queued_behind_an_open_prompt() {
+    let x = t_with(vec![ci_rule()], cfg());
+    let pending = x.net("a.example.com");
+    x.shown(1);
+    let t0 = Instant::now();
+    assert_eq!(
+        deny_reason(&x.eval_req(rp(), nf_facts()).join().unwrap()),
+        "ci_base_not_fetched"
+    );
+    assert!(t0.elapsed() < Duration::from_secs(1), "{:?}", t0.elapsed());
+    assert_eq!(x.opens(), 1);
+    assert!(!pending.is_finished(), "the other prompt still waits");
+    x.press(b"d");
+    pending.join().unwrap();
+}
+
+// @spec GATE-PUSH-033, GATE-RULE-010
+#[test]
+fn push_033_the_record_names_the_rule_and_no_wait() {
+    let x = t_with(vec![ci_rule()], cfg());
+    x.eval_req(rp(), nf_facts()).join().unwrap();
+    let d = x.decisions();
+    let last = d.last().unwrap();
+    assert_eq!(
+        last["rules"],
+        serde_json::json!([{"action": "prompt", "id": "git-push-ci", "layer": "builtin"}])
+    );
+    assert!(last.get("via").is_none(), "nobody answered: {last:?}");
+    assert!(last["wait_ms"].as_u64().unwrap_or(0) < 1000, "{last:?}");
 }

@@ -14,6 +14,9 @@ pub fn plain_reason(code: &str) -> String {
         "timeout" => "nobody answered the approval prompt in time",
         "auto_denied_repeat" => "the developer said no to this twice in this session",
         "auto_denied_flood" => "too many approval requests, so muzzle refuses them for 5 minutes",
+        CI_BASE_NOT_FETCHED => {
+            "so muzzle can't check this push's CI files; run git fetch and push again"
+        }
         "prompt_queue_full" => "too many approval requests are waiting",
         "shutdown" | "cancelled" => "the session is ending",
         "dash_disconnected" => "the dashboard closed before anyone answered",
@@ -629,7 +632,13 @@ pub struct CiFacts {
     pub ng: Vec<(String, String)>,
     /// The `ci` field of `gate.decision` (GATE-PUSH-030).
     pub audit: serde_json::Value,
+    /// Per new ref whose protected base isn't fetched, the action of its `ng` line when the
+    /// push is refused with `ci_base_not_fetched` (GATE-PUSH-033, GATE-MSG-004).
+    pub not_fetched: Vec<(String, String)>,
 }
+
+/// A new ref refused because its protected base isn't fetched (GATE-PUSH-033).
+pub const CI_BASE_NOT_FETCHED: &str = "ci_base_not_fetched";
 
 /// The built-in rule a routine mutation is exempt from (GATE-GQL-004).
 pub const ROUTINE_EXEMPT_RULE: &str = "github-graphql-mutation";

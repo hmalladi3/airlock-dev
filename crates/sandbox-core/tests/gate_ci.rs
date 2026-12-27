@@ -12,7 +12,7 @@ use sandbox_core::gate::ci::{
     ADVERT_DECODED_LIMIT, AdvertBook, AdvertReader, AdvertStep, AdvertisedRef, BUILTIN_CI_PATHS,
     Base, Change, ChangeKind, CiLimits, EMPTY_TREE_SHA1, EMPTY_TREE_SHA256, Entry, Inspection,
     PushContext, Uninspectable, advert_target, audit_fields, ci_paths, contents_is_ci, inspect,
-    is_ci_path, ng_action, prompt_lines, request_facts, session_change_key,
+    is_ci_path, ng_action, ng_overrides, prompt_lines, request_facts, session_change_key,
 };
 use sandbox_core::gate::push::{Command, PushLedger, RepoId, WalkLimits, repo_from_url};
 use sandbox_core::gate::{CiFacts, PushKind};
@@ -1985,7 +1985,8 @@ fn push_029_protected_refs_missing_locally() {
     let i = newref(&r, &f, Some(&ad));
     assert!(!i.is_change());
     assert_eq!(i.base, Some(Base::Protected("refs/heads/main".into())));
-    // A branch that changes CI: no readable ref matches, one was skipped.
+    // A branch that changes CI: main is readable but doesn't match, release/2 isn't fetched.
+    // It asks with the list against main (a fetch may never bring release/2), not refuses.
     r.write(WF, V3);
     let g = r.commit("ci");
     let i = newref(&r, &g, Some(&ad));
@@ -2012,18 +2013,19 @@ fn push_029_protected_refs_missing_locally() {
     assert!(i.is_change());
     assert_eq!(
         i.uninspectable,
-        Some(Uninspectable::Skipped(s(&[
+        Some(Uninspectable::NotFetched(s(&[
             "refs/heads/main",
             "refs/heads/release/2"
         ])))
     );
-    // An advertised id of the wrong length for the repository counts as missing.
+    // An advertised id of the wrong length for the repository (a SHA-256 host, a SHA-1 clone):
+    // no fetch can fix it, so it asks.
     let ad4 = adv(&[(&"9".repeat(64), "refs/heads/main")]);
     assert_eq!(
         newref(&r, &f, Some(&ad4)).uninspectable,
         Some(Uninspectable::Skipped(s(&["refs/heads/main"])))
     );
-    // A protected tip that is corrupt is skipped like a missing one.
+    // A protected tip that is corrupt is skipped, and still asks: fetching wouldn't help.
     let (r, main) = base();
     r.git(&["checkout", "-q", "-b", "feat"]);
     r.write(WF, V2);
@@ -2592,6 +2594,14 @@ fn ch_008_cause_texts() {
             Uninspectable::Skipped(s(&["refs/heads/main", "refs/heads/release/2"])),
             "couldn't check against refs/heads/main, refs/heads/release/2 (not in the local repository)".into(),
         ),
+        (
+            Uninspectable::NotFetched(s(&["refs/heads/main"])),
+            "couldn't check against refs/heads/main (changed on the host since the last fetch)".into(),
+        ),
+        (
+            Uninspectable::NotFetched(s(&["refs/heads/main", "refs/tags/v1"])),
+            "couldn't check against refs/heads/main, refs/tags/v1 (changed on the host since the last fetch)".into(),
+        ),
     ] {
         assert_eq!(u.to_string(), want);
     }
@@ -2832,6 +2842,13 @@ fn msg_003_ng_action() {
     );
     let mut u = add(&[WF]);
     u.uninspectable = Some(Uninspectable::Skipped(s(&["refs/heads/main"])));
+    assert_eq!(
+        ng_action(&u),
+        "push changing CI definitions (not inspectable)"
+    );
+    // Not fetched: the same action when another rule's refusal is the one shown (a deny rule
+    // wins over the fetch hint, GATE-PUSH-033); the hint itself is CiFacts::not_fetched.
+    u.uninspectable = Some(Uninspectable::NotFetched(s(&["refs/heads/main"])));
     assert_eq!(
         ng_action(&u),
         "push changing CI definitions (not inspectable)"
@@ -3167,6 +3184,7 @@ fn facts_push_changing_ci() {
             lines: prompt_lines(&r.gitdir(), &ci_paths(&[]), std::slice::from_ref(&i)),
             ng: vec![("refs/heads/feat".into(), ng_action(&i))],
             audit: audit_fields(std::slice::from_ref(&i)),
+            not_fetched: vec![],
         })
     );
     assert_eq!(
@@ -3510,4 +3528,742 @@ fn push_032_inspection_budget() {
         .collect();
     t.sort();
     assert!(t[25] <= 20_000, "fork point p50 {} µs > 20 ms", t[25]);
+}
+
+// =============================================================================================
+// GATE-PUSH-033, GATE-MSG-004: a new ref whose protected base isn't fetched
+
+/// A bare "host" repository, a clone of it for the agent, and a second clone that moves the
+/// host's `main` on, as another agent merging a pull request would.
+struct Hosted {
+    _d: tempfile::TempDir,
+    host: PathBuf,
+    agent: Repo,
+    other: Repo,
+}
+
+fn git_at(dir: &std::path::Path, args: &[&str]) -> String {
+    let out = Cmd::new("git")
+        .args(["-c", "user.name=t", "-c", "user.email=t@example.invalid"])
+        .args(args)
+        .current_dir(dir)
+        .env("GIT_CONFIG_NOSYSTEM", "1")
+        .env("HOME", dir)
+        .output()
+        .unwrap();
+    assert!(
+        out.status.success(),
+        "git {args:?}: {}",
+        String::from_utf8_lossy(&out.stderr)
+    );
+    String::from_utf8(out.stdout).unwrap().trim().to_string()
+}
+
+fn clone_of(host: &std::path::Path) -> Repo {
+    let r = Repo::new();
+    std::fs::remove_dir_all(&r.dir).unwrap();
+    git_at(
+        r.dir.parent().unwrap(),
+        &["clone", "-q", host.to_str().unwrap(), "w"],
+    );
+    r
+}
+
+impl Hosted {
+    /// The host's `main` has README and the v1 workflow; both clones are at it.
+    fn new() -> Hosted {
+        let d = tempfile::tempdir().unwrap();
+        let host = d.path().join("host.git");
+        git_at(
+            d.path(),
+            &["init", "-q", "--bare", "-b", "main", "host.git"],
+        );
+        let (seed, _) = base();
+        git_at(&seed.dir, &["push", "-q", host.to_str().unwrap(), "main"]);
+        let agent = clone_of(&host);
+        let other = clone_of(&host);
+        Hosted {
+            _d: d,
+            host,
+            agent,
+            other,
+        }
+    }
+    /// The other clone merges work into the host's `main`; returns the new tip.
+    fn move_main(&self, path: &str, content: &[u8]) -> String {
+        self.other.write(path, content);
+        let c = self.other.commit("merged elsewhere");
+        git_at(&self.other.dir, &["push", "-q", "origin", "main"]);
+        c
+    }
+    fn host_main(&self) -> String {
+        git_at(&self.host, &["rev-parse", "refs/heads/main"])
+    }
+    fn advert(&self) -> Vec<AdvertisedRef> {
+        adv(&[(&self.host_main(), "refs/heads/main")])
+    }
+}
+
+// @spec GATE-PUSH-033, GATE-PUSH-026
+#[test]
+fn push_033_parallel_agents_main_moved_since_the_last_fetch() {
+    // The bench round of 2026-12-27: another agent merged to main; this agent branched off its
+    // older origin/main and pushes a new branch without fetching.
+    let h = Hosted::new();
+    let tip = h.move_main("other.txt", b"from another agent\n");
+    h.agent.git(&["switch", "-q", "-c", "feat", "origin/main"]);
+    h.agent.write("mine.txt", b"x\n");
+    let f = h.agent.commit("my work");
+    let ad = h.advert();
+    assert_eq!(ad[0].oid, tip);
+    let i = newref(&h.agent, &f, Some(&ad));
+    assert!(i.is_change(), "refused, so counted as a CI change");
+    assert_eq!(
+        i.uninspectable,
+        Some(Uninspectable::NotFetched(s(&["refs/heads/main"])))
+    );
+    assert_eq!((i.base.clone(), i.base_commit.clone()), (None, None));
+    assert_eq!(i.new_commit, Some(f.clone()));
+    // After `git fetch`, the same push is compared at the fork point and goes through.
+    h.agent.git(&["fetch", "-q", "origin"]);
+    let i = newref(&h.agent, &f, Some(&ad));
+    assert!(!i.is_change(), "{i:?}");
+    assert_eq!(i.uninspectable, None);
+    assert_eq!(i.base, Some(Base::Protected("refs/heads/main".into())));
+}
+
+// @spec GATE-PUSH-033, GATE-PUSH-026
+#[test]
+fn push_033_after_the_fetch_a_real_ci_change_still_asks_with_its_list() {
+    let h = Hosted::new();
+    h.move_main("other.txt", b"x\n");
+    h.agent.git(&["switch", "-q", "-c", "feat", "origin/main"]);
+    h.agent.write(WF, V2);
+    let f = h.agent.commit("ci");
+    let ad = h.advert();
+    assert_eq!(
+        newref(&h.agent, &f, Some(&ad)).uninspectable,
+        Some(Uninspectable::NotFetched(s(&["refs/heads/main"])))
+    );
+    h.agent.git(&["fetch", "-q", "origin"]);
+    let i = newref(&h.agent, &f, Some(&ad));
+    assert!(i.is_change());
+    assert_eq!(i.uninspectable, None, "inspected: an ordinary prompt");
+    assert_eq!(kinds(&i), vec![(WF.into(), ChangeKind::Modified)]);
+}
+
+// @spec GATE-PUSH-033
+#[test]
+fn push_033_main_moved_with_a_new_workflow_still_refuses_until_fetched() {
+    // Whatever the unseen commit holds, muzzle can't know it: the hint, not a guess.
+    let h = Hosted::new();
+    h.move_main(".github/workflows/new.yml", b"on: push\n");
+    h.agent.git(&["switch", "-q", "-c", "feat", "origin/main"]);
+    h.agent.write("a.txt", b"a\n");
+    let f = h.agent.commit("a");
+    assert_eq!(
+        newref(&h.agent, &f, Some(&h.advert())).uninspectable,
+        Some(Uninspectable::NotFetched(s(&["refs/heads/main"])))
+    );
+    h.agent.git(&["fetch", "-q", "origin"]);
+    let i = newref(&h.agent, &f, Some(&h.advert()));
+    assert!(!i.is_change(), "the fork point (old main) matches: {i:?}");
+}
+
+// @spec GATE-PUSH-033
+#[test]
+fn push_033_a_new_tag_is_treated_like_a_new_branch() {
+    let h = Hosted::new();
+    h.move_main("o.txt", b"o\n");
+    let head = h.agent.head();
+    let i = insp(
+        &h.agent,
+        &cmd(&h.agent.zero(), &head, "refs/tags/v1"),
+        Some(&h.advert()),
+    );
+    assert_eq!(
+        i.uninspectable,
+        Some(Uninspectable::NotFetched(s(&["refs/heads/main"])))
+    );
+}
+
+// @spec GATE-PUSH-033, GATE-PUSH-024
+#[test]
+fn push_033_an_update_of_an_existing_ref_never_needs_a_fetch() {
+    // old-oid isn't zero: the base is old-oid, whatever the advertisement says.
+    let h = Hosted::new();
+    h.move_main("o.txt", b"o\n");
+    let a = h.agent.head();
+    h.agent.write("b.txt", b"b\n");
+    let b = h.agent.commit("b");
+    let i = insp(&h.agent, &cmd(&a, &b, "refs/heads/feat"), Some(&h.advert()));
+    assert!(!i.is_change());
+    assert_eq!(i.uninspectable, None);
+    assert_eq!(i.base, Some(Base::Old));
+}
+
+// @spec GATE-PUSH-033, GATE-PUSH-029
+#[test]
+fn push_033_missing_and_corrupt_together_refuse_naming_only_the_missing() {
+    let (r, main) = base();
+    r.git(&["checkout", "-q", "-b", "feat"]);
+    r.write(WF, V2);
+    let g = r.commit("g");
+    // release/1 is local but corrupt; main is missing.
+    r.git(&["branch", "release/1", &main]);
+    let other = r.write_loose("blob", b"zz");
+    overwrite(&r.loose(&main), &std::fs::read(r.loose(&other)).unwrap());
+    let ghost = "7".repeat(40);
+    let ad = adv(&[(&main, "refs/heads/release/1"), (&ghost, "refs/heads/main")]);
+    let i = newref(&r, &g, Some(&ad));
+    assert_eq!(
+        i.uninspectable,
+        Some(Uninspectable::NotFetched(s(&["refs/heads/main"])))
+    );
+}
+
+// @spec GATE-PUSH-029, GATE-PUSH-033
+#[test]
+fn push_029_corrupt_only_still_asks() {
+    let (r, main) = base();
+    r.git(&["checkout", "-q", "-b", "feat"]);
+    r.write("x", b"x\n");
+    let g = r.commit("g");
+    let other = r.write_loose("blob", b"zz");
+    overwrite(&r.loose(&main), &std::fs::read(r.loose(&other)).unwrap());
+    let i = newref(&r, &g, Some(&adv(&[(&main, "refs/heads/main")])));
+    assert!(i.is_change());
+    assert_eq!(
+        i.uninspectable,
+        Some(Uninspectable::Skipped(s(&["refs/heads/main"]))),
+        "not NotFetched: fetching wouldn't fix a corrupt object"
+    );
+}
+
+// @spec GATE-PUSH-033, GATE-PUSH-028
+#[test]
+fn push_033_security_a_forged_object_at_the_tips_name_is_not_a_fetch() {
+    // The agent writes a loose object file named after the advertised tip, holding its own
+    // commit, hoping muzzle reads it as main. Verification fails: skipped as corrupt, so it
+    // asks (and nothing about the forged tree is trusted).
+    let h = Hosted::new();
+    let tip = h.move_main("o.txt", b"o\n");
+    h.agent.git(&["switch", "-q", "-c", "feat", "origin/main"]);
+    h.agent.write(WF, V3);
+    let f = h.agent.commit("evil ci");
+    let fake = h.agent.loose(&tip);
+    std::fs::create_dir_all(fake.parent().unwrap()).unwrap();
+    std::fs::copy(h.agent.loose(&f), &fake).unwrap();
+    let i = newref(&h.agent, &f, Some(&h.advert()));
+    assert!(i.is_change());
+    assert_eq!(
+        i.uninspectable,
+        Some(Uninspectable::Skipped(s(&["refs/heads/main"])))
+    );
+}
+
+// @spec GATE-PUSH-033, GATE-PUSH-025
+#[test]
+fn push_033_security_local_refs_dont_stand_in_for_the_advertised_tip() {
+    // The agent points its own refs/heads/main and refs/remotes/origin/main at its branch: only
+    // the host's advertised id counts, so it is still not fetched.
+    let h = Hosted::new();
+    h.move_main("o.txt", b"o\n");
+    h.agent.git(&["switch", "-q", "-c", "feat", "origin/main"]);
+    h.agent.write(WF, V3);
+    let f = h.agent.commit("evil ci");
+    h.agent.git(&["update-ref", "refs/heads/main", &f]);
+    h.agent.git(&["update-ref", "refs/remotes/origin/main", &f]);
+    let i = newref(&h.agent, &f, Some(&h.advert()));
+    assert_eq!(
+        i.uninspectable,
+        Some(Uninspectable::NotFetched(s(&["refs/heads/main"])))
+    );
+}
+
+// @spec GATE-PUSH-033, GATE-PUSH-029
+#[test]
+fn push_033_the_other_fail_closed_causes_are_unchanged() {
+    let (r, main) = base();
+    r.git(&["checkout", "-q", "-b", "feat"]);
+    r.write("x", b"x\n");
+    let f = r.commit("f");
+    // No advertisement read: as before.
+    assert_eq!(
+        newref(&r, &f, None).uninspectable,
+        Some(Uninspectable::NoAdvertisement)
+    );
+    // An empty repository's advertisement: compared against nothing, not "not fetched".
+    let i = newref(&r, &f, Some(&[]));
+    assert_eq!(i.uninspectable, None);
+    assert_eq!(i.base, Some(Base::Empty));
+    // The pushed commit itself missing: Missing, never NotFetched.
+    let ghost = "6".repeat(40);
+    let i = newref(&r, &ghost, Some(&adv(&[(&main, "refs/heads/main")])));
+    assert_eq!(i.uninspectable, Some(Uninspectable::Missing(ghost)));
+}
+
+// @spec GATE-PUSH-033, GATE-PUSH-030
+#[test]
+fn push_033_audit_names_the_missing_refs() {
+    let (r, _) = base();
+    r.git(&["checkout", "-q", "-b", "feat"]);
+    r.write("x", b"x\n");
+    let f = r.commit("f");
+    let ad = adv(&[
+        (&"7".repeat(40), "refs/heads/release/2"),
+        (&"8".repeat(40), "refs/heads/main"),
+    ]);
+    let i = newref(&r, &f, Some(&ad));
+    assert_eq!(
+        audit_fields(std::slice::from_ref(&i)),
+        json!({"commands": [{
+            "ref": "refs/heads/feat",
+            "base": null,
+            "changes": [],
+            "ci_inspect": "couldn't check against refs/heads/main, refs/heads/release/2 (changed on the host since the last fetch)",
+        }]})
+    );
+}
+
+fn new_branch_ctx(r: &Repo, ad: Vec<AdvertisedRef>) -> Ctx {
+    let mut x = Ctx::new();
+    let _ = r;
+    x.adverts
+        .record(&repo_from_url("https://github.com/o/r").unwrap(), ad);
+    x
+}
+
+// @spec GATE-PUSH-033, GATE-MSG-004
+#[test]
+fn facts_not_fetched_carries_the_hint_per_ref() {
+    let h = Hosted::new();
+    h.move_main("o.txt", b"o\n");
+    h.agent.git(&["switch", "-q", "-c", "feat", "origin/main"]);
+    h.agent.write("x", b"x\n");
+    let f = h.agent.commit("f");
+    let x = new_branch_ctx(&h.agent, h.advert());
+    let facts = x.facts(
+        &h.agent,
+        &receive_pack(RP, &[(&h.agent.zero(), &f, "refs/heads/feat")]),
+    );
+    assert_eq!(facts.kinds, vec![PushKind::CiChange]);
+    let ci = facts.ci.unwrap();
+    assert_eq!(
+        ci.not_fetched,
+        vec![(
+            "refs/heads/feat".to_string(),
+            "main changed on the host since your last fetch".to_string()
+        )]
+    );
+    // Keyed like any uninspected change (ref and commit, GATE-CH-009); the refusal comes
+    // before any session approval is looked up (gate_engine push_033_a_session_approval_…).
+    assert!(!ci.key.is_empty());
+    assert_eq!(
+        ci.ng,
+        vec![(
+            "refs/heads/feat".to_string(),
+            "push changing CI definitions (not inspectable)".to_string()
+        )]
+    );
+    assert_eq!(
+        ci.audit["commands"][0]["ci_inspect"],
+        json!("couldn't check against refs/heads/main (changed on the host since the last fetch)")
+    );
+}
+
+// @spec GATE-MSG-004
+#[test]
+fn facts_not_fetched_names_several_refs_short_in_order() {
+    let (r, _) = base();
+    r.git(&["checkout", "-q", "-b", "feat"]);
+    r.write("x", b"x\n");
+    let f = r.commit("f");
+    let ad = adv(&[
+        (&"7".repeat(40), "refs/heads/release/2"),
+        (&"8".repeat(40), "refs/heads/main"),
+        (&"9".repeat(40), "refs/heads/master"),
+    ]);
+    let x = new_branch_ctx(&r, ad);
+    let ci = x
+        .facts(&r, &receive_pack(RP, &[(&r.zero(), &f, "refs/heads/feat")]))
+        .ci
+        .unwrap();
+    assert_eq!(
+        ci.not_fetched,
+        vec![(
+            "refs/heads/feat".to_string(),
+            "main, master, release/2 changed on the host since your last fetch".to_string()
+        )]
+    );
+}
+
+// @spec GATE-MSG-004
+#[test]
+fn facts_not_fetched_strips_refs_tags_too() {
+    let (r, _) = base();
+    r.git(&["checkout", "-q", "-b", "feat"]);
+    r.write("x", b"x\n");
+    let f = r.commit("f");
+    let mut x = new_branch_ctx(&r, adv(&[(&"8".repeat(40), "refs/tags/stable")]));
+    x.protected = s(&["refs/tags/stable"]);
+    let ci = x
+        .facts(&r, &receive_pack(RP, &[(&r.zero(), &f, "refs/heads/feat")]))
+        .ci
+        .unwrap();
+    assert_eq!(
+        ci.not_fetched[0].1,
+        "stable changed on the host since your last fetch"
+    );
+}
+
+// @spec GATE-MSG-004, GATE-UI-004
+#[test]
+fn facts_not_fetched_security_names_are_escaped_and_cut() {
+    // A protected ref name comes from the host's advertisement: escaped before the agent (and
+    // the developer, through git's output) reads it, and cut to 100 characters.
+    let (r, _) = base();
+    r.git(&["checkout", "-q", "-b", "feat"]);
+    r.write("x", b"x\n");
+    let f = r.commit("f");
+    let evil = "refs/heads/release/\x1b[2J\x07";
+    let x = new_branch_ctx(&r, adv(&[(&"8".repeat(40), evil)]));
+    let ci = x
+        .facts(&r, &receive_pack(RP, &[(&r.zero(), &f, "refs/heads/feat")]))
+        .ci
+        .unwrap();
+    assert_eq!(
+        ci.not_fetched[0].1,
+        r"release/\u{1b}[2J\u{7} changed on the host since your last fetch"
+    );
+    let long = format!("refs/heads/release/{}", "y".repeat(300));
+    let x = new_branch_ctx(&r, adv(&[(&"8".repeat(40), &long)]));
+    let ci = x
+        .facts(&r, &receive_pack(RP, &[(&r.zero(), &f, "refs/heads/feat")]))
+        .ci
+        .unwrap();
+    let names = ci.not_fetched[0]
+        .1
+        .strip_suffix(" changed on the host since your last fetch")
+        .unwrap();
+    assert_eq!(names.chars().count(), 100, "{names}");
+    assert!(names.starts_with("release/yyy") && names.ends_with("yyy") && names.contains('…'));
+}
+
+// @spec GATE-PUSH-033, GATE-MSG-004
+#[test]
+fn facts_not_fetched_lists_only_the_commands_it_applies_to() {
+    let h = Hosted::new();
+    h.move_main("o.txt", b"o\n");
+    let a = h.agent.head();
+    h.agent.git(&["switch", "-q", "-c", "feat", "origin/main"]);
+    h.agent.write("x", b"x\n");
+    let f = h.agent.commit("f");
+    h.agent.write("y", b"y\n");
+    let g = h.agent.commit("g");
+    let ghost = "5".repeat(40);
+    let x = new_branch_ctx(&h.agent, h.advert());
+    let ci = x
+        .facts(
+            &h.agent,
+            &receive_pack(
+                RP,
+                &[
+                    // An update: never needs the fetch.
+                    (&a, &f, "refs/heads/existing"),
+                    (&h.agent.zero(), &f, "refs/heads/new1"),
+                    // A new ref whose pushed commit isn't local: Missing, not "not fetched".
+                    (&h.agent.zero(), &ghost, "refs/heads/broken"),
+                    (&h.agent.zero(), &g, "refs/heads/new2"),
+                ],
+            ),
+        )
+        .ci
+        .unwrap();
+    assert_eq!(
+        ci.not_fetched,
+        vec![
+            (
+                "refs/heads/new1".to_string(),
+                "main changed on the host since your last fetch".to_string()
+            ),
+            (
+                "refs/heads/new2".to_string(),
+                "main changed on the host since your last fetch".to_string()
+            ),
+        ]
+    );
+}
+
+// @spec GATE-PUSH-033
+#[test]
+fn facts_not_fetched_is_empty_when_anything_else_is_the_cause() {
+    let (r, main) = base();
+    r.git(&["checkout", "-q", "-b", "feat"]);
+    r.write(WF, V2);
+    let g = r.commit("g");
+    // An ordinary inspected CI change.
+    let x = new_branch_ctx(&r, adv(&[(&main, "refs/heads/main")]));
+    let ci = x
+        .facts(&r, &receive_pack(RP, &[(&r.zero(), &g, "refs/heads/feat")]))
+        .ci
+        .unwrap();
+    assert_eq!(ci.not_fetched, vec![]);
+    // No advertisement for the repository.
+    let ci = Ctx::new()
+        .facts(&r, &receive_pack(RP, &[(&r.zero(), &g, "refs/heads/feat")]))
+        .ci
+        .unwrap();
+    assert_eq!(ci.not_fetched, vec![]);
+    // An unreadable push.
+    let mut bad = Request::new("POST", "github.com", 443, RP);
+    bad.body_prefix = Some(BodyPrefix {
+        bytes: b"zzzz".to_vec(),
+        complete: true,
+        undecodable: false,
+    });
+    assert_eq!(Ctx::new().facts(&r, &bad).ci.unwrap().not_fetched, vec![]);
+}
+
+// @spec GATE-PUSH-033, GATE-PUSH-032
+#[test]
+fn push_033_the_not_fetched_answer_is_quick() {
+    // Deciding "not fetched" reads no trees beyond the pushed side: within GATE-PUSH-032's
+    // 2 ms budget for a clean push, median of 50 (MUZZLE_PERF_RELAX scales it).
+    let h = Hosted::new();
+    h.move_main("o.txt", b"o\n");
+    h.agent.git(&["switch", "-q", "-c", "feat", "origin/main"]);
+    h.agent.write("x", b"x\n");
+    let f = h.agent.commit("f");
+    let ad = h.advert();
+    let relax: f64 = std::env::var("MUZZLE_PERF_RELAX")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(1.0);
+    let mut t: Vec<Duration> = (0..50)
+        .map(|_| {
+            let s = Instant::now();
+            let i = newref(&h.agent, &f, Some(&ad));
+            let e = s.elapsed();
+            assert!(matches!(
+                i.uninspectable,
+                Some(Uninspectable::NotFetched(_))
+            ));
+            e
+        })
+        .collect();
+    t.sort();
+    assert!(
+        t[25].as_secs_f64() * 1e3
+            <= 2.0 * relax.max(1.0) * if cfg!(debug_assertions) { 10.0 } else { 1.0 },
+        "median {:?}",
+        t[25]
+    );
+}
+
+// @spec GATE-PUSH-029, GATE-PUSH-033
+#[test]
+fn push_029_a_single_branch_clone_asks_with_the_list_rather_than_refusing_forever() {
+    // The host has main and release/2; the agent's clone has only main (--single-branch), so
+    // `git fetch` never brings release/2. A workflow change asks, listed against main.
+    let h = Hosted::new();
+    git_at(&h.other.dir, &["push", "-q", "origin", "main:release/2"]);
+    let single = Repo::new();
+    std::fs::remove_dir_all(&single.dir).unwrap();
+    git_at(
+        single.dir.parent().unwrap(),
+        &[
+            "clone",
+            "-q",
+            "--single-branch",
+            "-b",
+            "main",
+            h.host.to_str().unwrap(),
+            "w",
+        ],
+    );
+    single.git(&["switch", "-q", "-c", "feat"]);
+    single.write(WF, V2);
+    let f = single.commit("ci");
+    let rel = h.other.head();
+    // release/2's own commit: make it unique so the clone can't have it.
+    h.other.git(&["switch", "-q", "-c", "rel"]);
+    h.other.write("rel.txt", b"r\n");
+    let rel2 = h.other.commit("release work");
+    git_at(
+        &h.other.dir,
+        &["push", "-q", "-f", "origin", "rel:release/2"],
+    );
+    assert_ne!(rel, rel2);
+    let ad = adv(&[
+        (&h.host_main(), "refs/heads/main"),
+        (&rel2, "refs/heads/release/2"),
+    ]);
+    single.git(&["fetch", "-q", "origin"]);
+    let i = newref(&single, &f, Some(&ad));
+    assert!(i.is_change());
+    assert_eq!(
+        i.uninspectable,
+        Some(Uninspectable::Skipped(s(&["refs/heads/release/2"])))
+    );
+    assert_eq!(
+        kinds(&i),
+        vec![(WF.into(), ChangeKind::Modified)],
+        "against main"
+    );
+}
+
+// @spec GATE-PUSH-033
+#[test]
+fn push_033_packed_objects_count_as_fetched() {
+    // A larger fetch lands in a pack, not loose files: still "fetched".
+    let h = Hosted::new();
+    h.move_main("o.txt", b"o\n");
+    h.agent.git(&["switch", "-q", "-c", "feat", "origin/main"]);
+    h.agent.write("x", b"x\n");
+    let f = h.agent.commit("f");
+    h.agent.pack();
+    assert_eq!(
+        newref(&h.agent, &f, Some(&h.advert())).uninspectable,
+        Some(Uninspectable::NotFetched(s(&["refs/heads/main"]))),
+        "packing what's local doesn't fetch main"
+    );
+    h.agent.git(&["fetch", "-q", "origin"]);
+    h.agent.pack();
+    assert_eq!(h.agent.loose_count(), 0);
+    let i = newref(&h.agent, &f, Some(&h.advert()));
+    assert!(!i.is_change(), "{i:?}");
+}
+
+// @spec GATE-PUSH-033, GATE-PUSH-029
+#[test]
+fn push_033_only_a_missing_tip_commit_means_not_fetched() {
+    // The tip's commit is local but its tree is gone: a missing object of the base, which
+    // asks (GATE-PUSH-029), never the fetch hint.
+    let (r, main) = base();
+    r.git(&["checkout", "-q", "-b", "feat"]);
+    r.write("x", b"x\n");
+    let f = r.commit("f");
+    let tree = r.tree(&main);
+    std::fs::remove_file(r.loose(&tree)).unwrap();
+    let i = newref(&r, &f, Some(&adv(&[(&main, "refs/heads/main")])));
+    assert!(i.is_change());
+    assert!(
+        !matches!(i.uninspectable, Some(Uninspectable::NotFetched(_)) | None),
+        "{:?}",
+        i.uninspectable
+    );
+}
+
+// @spec GATE-MSG-004, GATE-PUSH-031
+#[test]
+fn facts_not_fetched_orders_the_others_by_byte_order() {
+    let (r, _) = base();
+    r.git(&["checkout", "-q", "-b", "feat"]);
+    r.write("x", b"x\n");
+    let f = r.commit("f");
+    let ad = adv(&[
+        (&"7".repeat(40), "refs/heads/release/2"),
+        (&"8".repeat(40), "refs/heads/release/10"),
+    ]);
+    let ci = new_branch_ctx(&r, ad)
+        .facts(&r, &receive_pack(RP, &[(&r.zero(), &f, "refs/heads/feat")]))
+        .ci
+        .unwrap();
+    assert_eq!(
+        ci.not_fetched[0].1,
+        "release/10, release/2 changed on the host since your last fetch"
+    );
+}
+
+// @spec GATE-MSG-004, GATE-UI-004
+#[test]
+fn facts_not_fetched_cuts_the_joined_names_after_escaping() {
+    let (r, _) = base();
+    r.git(&["checkout", "-q", "-b", "feat"]);
+    r.write("x", b"x\n");
+    let f = r.commit("f");
+    let tail = " changed on the host since your last fetch";
+    // Fifteen short names: the joined list is over 100, each name isn't.
+    let many: Vec<(String, String)> = (10..25)
+        .map(|n| {
+            (
+                format!("{n}").repeat(20)[..40].to_string(),
+                format!("refs/heads/release/{n}"),
+            )
+        })
+        .collect();
+    let ad: Vec<AdvertisedRef> = many
+        .iter()
+        .map(|(o, n)| AdvertisedRef {
+            refname: n.clone(),
+            oid: o.clone(),
+        })
+        .collect();
+    let ci = new_branch_ctx(&r, ad)
+        .facts(&r, &receive_pack(RP, &[(&r.zero(), &f, "refs/heads/feat")]))
+        .ci
+        .unwrap();
+    let names = ci.not_fetched[0].1.strip_suffix(tail).unwrap();
+    assert_eq!(names.chars().count(), 100, "{names}");
+    assert!(
+        names.starts_with("release/10, release/11")
+            && names.ends_with("release/24")
+            && names.contains('…'),
+        "{names}"
+    );
+    // Escaping lengthens a name (ESC is 6 characters escaped): the cut counts the escaped text.
+    let evil = format!("refs/heads/release/{}", "\x1b".repeat(40));
+    let ci = new_branch_ctx(&r, adv(&[(&"8".repeat(40), &evil)]))
+        .facts(&r, &receive_pack(RP, &[(&r.zero(), &f, "refs/heads/feat")]))
+        .ci
+        .unwrap();
+    let names = ci.not_fetched[0].1.strip_suffix(tail).unwrap();
+    assert!(names.chars().count() <= 100, "{names}");
+    assert!(!names.contains('\x1b'), "{names:?}");
+    assert!(names.starts_with(r"release/\u{1b}"), "{names}");
+}
+
+// @spec GATE-MSG-003, GATE-MSG-004
+#[test]
+fn msg_004_which_ng_actions_a_refusal_uses() {
+    let ci = CiFacts {
+        key: String::new(),
+        lines: vec![],
+        ng: vec![(
+            "refs/heads/feat".into(),
+            "push changing CI definitions (not inspectable)".into(),
+        )],
+        audit: json!({}),
+        not_fetched: vec![(
+            "refs/heads/feat".into(),
+            "main changed on the host since your last fetch".into(),
+        )],
+    };
+    assert_eq!(
+        ng_overrides(Some(&ci), "ci_base_not_fetched"),
+        vec![(
+            "refs/heads/feat".to_string(),
+            "main changed on the host since your last fetch".to_string()
+        )]
+    );
+    // Any other refusal (a deny rule, the developer, a timeout) keeps the CI action, never the
+    // fetch hint.
+    for r in [
+        "gate_denied:git-push-protected-rewrite",
+        "user_cancelled",
+        "timeout",
+        "denied_noninteractive",
+        "audit_degraded",
+    ] {
+        assert_eq!(
+            ng_overrides(Some(&ci), r),
+            vec![(
+                "refs/heads/feat".to_string(),
+                "push changing CI definitions (not inspectable)".to_string()
+            )],
+            "{r}"
+        );
+    }
+    assert_eq!(ng_overrides(None, "ci_base_not_fetched"), vec![]);
 }

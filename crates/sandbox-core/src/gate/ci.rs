@@ -477,8 +477,12 @@ pub enum Uninspectable {
     TooSlow,
     /// A tag that doesn't end at a commit, or a chain longer than 8.
     NotACommit(String),
-    /// No readable protected ref matched, and these were skipped.
+    /// No readable protected ref matched, and these were skipped because their commits fail
+    /// verification or don't parse (GATE-PUSH-029).
     Skipped(Vec<String>),
+    /// No readable protected ref matched, and these protected refs' commits aren't in the local
+    /// repository: refused with a `git fetch` hint (GATE-PUSH-033).
+    NotFetched(Vec<String>),
 }
 
 impl std::fmt::Display for Uninspectable {
@@ -504,6 +508,11 @@ impl std::fmt::Display for Uninspectable {
             Uninspectable::Skipped(refs) => write!(
                 f,
                 "couldn't check against {} (not in the local repository)",
+                refs.join(", ")
+            ),
+            Uninspectable::NotFetched(refs) => write!(
+                f,
+                "couldn't check against {} (changed on the host since the last fetch)",
                 refs.join(", ")
             ),
         }
@@ -1007,13 +1016,19 @@ fn inspect_into(
         return Ok(());
     }
     let mut skipped = Vec::new();
+    // Skipped because the tip commit isn't here (and its id is this repository's length): a
+    // fetch would bring it (GATE-PUSH-033).
+    let mut missing = Vec::new();
     // The first readable ref's comparison, for the listing when nothing matches.
     let mut first: Option<(String, String, Vec<Change>)> = None;
     for r in base_order(ad) {
         let (tc, tt) = match ins.peel(&r.oid) {
             Ok(x) => x,
             Err(Uninspectable::TooSlow) => return Err(Uninspectable::TooSlow),
-            Err(_) => {
+            Err(e) => {
+                if e == Uninspectable::Missing(r.oid.clone()) && r.oid.len() == nc.len() {
+                    missing.push(r.refname.clone());
+                }
                 skipped.push(r.refname.clone());
                 continue;
             }
@@ -1042,11 +1057,17 @@ fn inspect_into(
             first = Some((r.refname.clone(), c, ch));
         }
     }
-    if let Some((name, c, ch)) = first {
-        out.base = Some(Base::Protected(name));
-        out.base_commit = Some(c);
-        out.changes = ch;
-    }
+    let Some((name, c, ch)) = first else {
+        // Nothing readable to compare with: when a fetch would bring a tip, say so rather
+        // than ask about a change nobody can see (GATE-PUSH-033).
+        if !missing.is_empty() {
+            return Err(Uninspectable::NotFetched(missing));
+        }
+        return Err(Uninspectable::Skipped(skipped));
+    };
+    out.base = Some(Base::Protected(name));
+    out.base_commit = Some(c);
+    out.changes = ch;
     if !skipped.is_empty() {
         return Err(Uninspectable::Skipped(skipped));
     }
@@ -1224,6 +1245,33 @@ pub fn prompt_lines(gitdir: &Path, patterns: &[String], inspections: &[Inspectio
     out
 }
 
+/// The per-ref `ng` actions for a refused push: the fetch hint when the refusal is
+/// `ci_base_not_fetched` (GATE-MSG-004), else the CI actions (GATE-MSG-003).
+// @spec GATE-MSG-003, GATE-MSG-004
+pub fn ng_overrides(ci: Option<&super::CiFacts>, reason: &str) -> Vec<(String, String)> {
+    match ci {
+        Some(c) if reason == super::CI_BASE_NOT_FETCHED => c.not_fetched.clone(),
+        Some(c) => c.ng.clone(),
+        None => vec![],
+    }
+}
+
+/// The action of a not-fetched new ref's `ng` line (GATE-MSG-004).
+fn not_fetched_action(refs: &[String]) -> String {
+    let names: Vec<&str> = refs
+        .iter()
+        .map(|r| {
+            r.strip_prefix("refs/heads/")
+                .or_else(|| r.strip_prefix("refs/tags/"))
+                .unwrap_or(r)
+        })
+        .collect();
+    format!(
+        "{} changed on the host since your last fetch",
+        super::ui::sanitize(&names.join(", "), NG_PATH_CAP)
+    )
+}
+
 /// The action in a refused ref's `ng` line (GATE-MSG-003).
 // @spec GATE-MSG-003
 pub fn ng_action(i: &Inspection) -> String {
@@ -1374,6 +1422,7 @@ pub fn request_facts(req: &crate::http::Request, ctx: &PushContext) -> PushFacts
                 )],
                 ng: vec![],
                 audit: serde_json::json!({ "contents": shown }),
+                not_fetched: vec![],
             });
         }
         if let Some(r) = super::push::repo_from_api_path(req.path())
@@ -1412,6 +1461,7 @@ fn receive_pack_facts(req: &crate::http::Request, ctx: &PushContext, f: &mut Pus
                 "commands": [],
                 "ci_inspect": "the push's commands couldn't be read",
             }),
+            not_fetched: vec![],
         });
         if foreign {
             f.kinds.push(PushKind::ForeignRepo);
@@ -1443,6 +1493,15 @@ fn receive_pack_facts(req: &crate::http::Request, ctx: &PushContext, f: &mut Pus
                 .map(|i| (i.refname.clone(), ng_action(i)))
                 .collect(),
             audit: audit_fields(&inspections),
+            not_fetched: inspections
+                .iter()
+                .filter_map(|i| match &i.uninspectable {
+                    Some(Uninspectable::NotFetched(refs)) => {
+                        Some((i.refname.clone(), not_fetched_action(refs)))
+                    }
+                    _ => None,
+                })
+                .collect(),
         });
     }
     if foreign {
