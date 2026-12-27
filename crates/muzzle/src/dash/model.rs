@@ -144,6 +144,10 @@ pub struct Session {
     pub attention: Vec<AttentionItem>,
     /// Guard items hidden in this dash (DASH-UI-007).
     hidden: HashSet<String>,
+    /// The section the session itself reports (DASH-STAT-001).
+    reported: RowSection,
+    /// Its activity without attention items (DASH-STAT-007); `None` from an older muzzle.
+    activity: Option<RowSection>,
     pub feed: VecDeque<FeedEntry>,
     pub ended: Option<(i32, Summary)>,
     /// Wall-clock ns when it ended: its age stops there.
@@ -156,12 +160,78 @@ pub struct Session {
     pub connected: bool,
 }
 
+/// An item's place in the kind order (DASH-UI-012): prompts, a degraded log, the flood guard,
+/// bursts, guard items, then kinds this dash doesn't know.
+fn kind_rank(id: &str) -> u8 {
+    if id.starts_with("prompt:") {
+        0
+    } else if id == "degraded" {
+        1
+    } else if id == "flood" {
+        2
+    } else if id.starts_with("burst:") {
+        3
+    } else if id.starts_with("guard:") {
+        4
+    } else {
+        5
+    }
+}
+
+/// What clears an item, as the detail pane says it (DASH-UI-012).
+pub fn clear_hint(id: &str) -> &'static str {
+    match kind_rank(id) {
+        2 => " — F ends it",
+        3 => " — x clears",
+        4 => " — blocked; muzzle guard review after the session · x hides",
+        _ => "",
+    }
+}
+
 impl Session {
+    /// The visible items in kind order, arrival order within a kind (DASH-UI-012).
     pub fn visible_attention(&self) -> Vec<&AttentionItem> {
-        self.attention
+        let mut v: Vec<&AttentionItem> = self
+            .attention
             .iter()
             .filter(|a| !self.hidden.contains(&a.id))
-            .collect()
+            .collect();
+        v.sort_by_key(|a| kind_rank(&a.id));
+        v
+    }
+
+    /// The row's detail (DASH-UI-005, DASH-UI-011): on an attention row the lead reason,
+    /// `(+N)` for the others, then the activity detail.
+    // @spec DASH-UI-011
+    fn row_detail(&self) -> String {
+        match self.section {
+            RowSection::Idle | RowSection::Ended => String::new(),
+            RowSection::Working => self.detail.clone(),
+            RowSection::Attention => {
+                let vis = self.visible_attention();
+                let Some(first) = vis.first() else {
+                    return self.detail.clone();
+                };
+                let mut t = first.text.clone();
+                if vis.len() > 1 {
+                    t.push_str(&format!(" (+{})", vis.len() - 1));
+                }
+                if !self.detail.is_empty() && self.detail != first.text {
+                    t.push_str(" · ");
+                    t.push_str(&self.detail);
+                }
+                t
+            }
+        }
+    }
+}
+
+/// An activity as the dash places by it: Working or Idle, never Attention (DASH-STAT-007).
+fn activity_of(a: Option<Section>) -> Option<RowSection> {
+    match a {
+        Some(Section::Working) => Some(RowSection::Working),
+        Some(Section::Idle) => Some(RowSection::Idle),
+        _ => None,
     }
 }
 
@@ -217,6 +287,25 @@ impl Model {
 
     pub fn session(&self, id: &str) -> Option<&Session> {
         self.sessions.iter().find(|s| s.id == id)
+    }
+
+    /// Place a live session: its own section, except that one whose every attention item is
+    /// hidden here goes by its activity when it sent one (DASH-UI-013).
+    // @spec DASH-UI-013
+    fn place(s: &mut Session, now: Instant) {
+        if s.ended.is_some() {
+            return;
+        }
+        let sec = match (s.reported, s.activity) {
+            (RowSection::Attention, Some(a))
+                if !s.attention.is_empty()
+                    && s.attention.iter().all(|i| s.hidden.contains(&i.id)) =>
+            {
+                a
+            }
+            (r, _) => r,
+        };
+        Self::set_section(s, sec, now);
     }
 
     fn set_section(s: &mut Session, sec: RowSection, now: Instant) {
@@ -279,11 +368,13 @@ impl Model {
                 facts,
                 section,
                 detail,
+                activity,
                 prompts,
                 attention,
                 feed,
                 ..
             } => {
+                let activity = activity_of(activity);
                 let held: Vec<Held> = prompts
                     .into_iter()
                     .map(|info| Held {
@@ -294,12 +385,14 @@ impl Model {
                 if let Some(s) = self.find(id) {
                     // A reconnect: keep its place when its section is unchanged.
                     s.facts = facts;
-                    Self::set_section(s, section_of(section), now);
+                    s.ended = None;
+                    s.reported = section_of(section);
+                    s.activity = activity;
                     s.detail = detail;
                     s.prompts = held;
                     Self::set_attention(s, attention, now);
+                    Self::place(s, now);
                     s.feed = feed.into_iter().collect();
-                    s.ended = None;
                     s.connected = true;
                 } else {
                     let seq = self.next_seq;
@@ -314,6 +407,8 @@ impl Model {
                         prompts: held,
                         attention: vec![],
                         hidden: HashSet::new(),
+                        reported: section_of(section),
+                        activity,
                         feed: feed.into_iter().collect(),
                         ended: None,
                         ended_ns: 0,
@@ -322,6 +417,7 @@ impl Model {
                         connected: true,
                     };
                     Self::set_attention(&mut s, attention, now);
+                    Self::place(&mut s, now);
                     self.sessions.push(s);
                     if self.selected.is_none() {
                         self.selected = Some(id.to_string());
@@ -367,14 +463,17 @@ impl Model {
             ServerMsg::Status {
                 section,
                 detail,
+                activity,
                 attention,
             } => {
                 if let Some(s) = self.find(id)
                     && s.ended.is_none()
                 {
-                    Self::set_section(s, section_of(section), now);
+                    s.reported = section_of(section);
+                    s.activity = activity_of(activity);
                     s.detail = detail;
                     Self::set_attention(s, attention, now);
+                    Self::place(s, now);
                 }
             }
             ServerMsg::Renamed { name, desc } => {
@@ -780,13 +879,11 @@ impl Model {
             self.select_first(now);
             return vec![];
         }
+        // The first visible burst or guard item in the pane's order (DASH-UI-007).
         let item = s
-            .attention
-            .iter()
-            .find(|a| {
-                !s.hidden.contains(&a.id)
-                    && (a.id.starts_with("burst:") || a.id.starts_with("guard:"))
-            })
+            .visible_attention()
+            .into_iter()
+            .find(|a| a.id.starts_with("burst:") || a.id.starts_with("guard:"))
             .map(|a| a.id.clone());
         match item {
             Some(i) if i.starts_with("burst:") => vec![Out::Send {
@@ -795,6 +892,7 @@ impl Model {
             }],
             Some(i) => {
                 s.hidden.insert(i);
+                Self::place(s, now);
                 vec![]
             }
             None => vec![],
@@ -813,12 +911,8 @@ impl Model {
                 id: s.id.clone(),
                 name: s.facts.name.clone(),
                 agent: s.facts.agent.clone(),
-                // Idle rows read as idle (DASH-UI-005).
-                detail: if s.section == RowSection::Idle {
-                    String::new()
-                } else {
-                    s.detail.clone()
-                },
+                // Idle rows read as idle; attention rows say why (DASH-UI-005, DASH-UI-011).
+                detail: s.row_detail(),
                 sigil: s.facts.sigil.clone(),
                 age: Duration::from_nanos(
                     if s.ended.is_some() { s.ended_ns } else { wall }

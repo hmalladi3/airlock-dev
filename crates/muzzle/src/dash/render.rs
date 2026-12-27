@@ -168,20 +168,30 @@ pub fn lines(m: &Model, width: u16, height: u16, now: Instant) -> Vec<String> {
                 }
                 let sel = m.selected().as_deref() == Some(r.id.as_str());
                 let mut text = format!(
-                    "{} {:<24} {:<12} {:<4} {:>7}  {}",
+                    "{} {:<24} {:<12} {:<4} {:>7}  ",
                     if sel { ">" } else { " " },
                     esc(&r.name),
                     esc(&r.agent),
                     esc(&r.sigil),
                     fmt_age(r.age),
-                    esc(&r.detail),
                 );
-                if let Some((_, t)) = &r.ended {
-                    text.push_str(&format!("  {}", esc(t)));
-                }
-                // @spec DASH-UI-005
-                if r.detached {
-                    text.push_str("  [detached]");
+                let mut detail = esc(&r.detail);
+                // @spec DASH-UI-005, DASH-UI-011
+                // The detail is cut at its end so the `[detached]` marker always fits. An ended
+                // session can't be attached, so it has no marker.
+                if r.detached && r.ended.is_none() {
+                    const MARK: &str = "  [detached]";
+                    let room = w
+                        .saturating_sub(text.chars().count())
+                        .saturating_sub(MARK.chars().count());
+                    detail = fit(&detail, room);
+                    text.push_str(&detail);
+                    text.push_str(MARK);
+                } else {
+                    text.push_str(&detail);
+                    if let Some((_, t)) = &r.ended {
+                        text.push_str(&format!("  {}", esc(t)));
+                    }
                 }
                 if sel {
                     sel_line = body.len();
@@ -206,6 +216,18 @@ pub fn lines(m: &Model, width: u16, height: u16, now: Instant) -> Vec<String> {
                 ));
                 if !s.facts.desc.is_empty() {
                     body.push(l(format!("  {}", esc(&s.facts.desc))));
+                }
+                // What needs attention and what clears it, above the prompts (DASH-UI-012).
+                // @spec DASH-UI-012
+                for a in s.visible_attention() {
+                    if a.id.starts_with("prompt:") {
+                        continue;
+                    }
+                    body.push(l(format!(
+                        "  ! {}{}",
+                        esc(&a.text),
+                        super::model::clear_hint(&a.id)
+                    )));
                 }
                 let selp = m.selected_prompt();
                 for p in &s.prompts {
@@ -274,12 +296,6 @@ pub fn lines(m: &Model, width: u16, height: u16, now: Instant) -> Vec<String> {
                         BOLD,
                     )),
                     _ => {}
-                }
-                for a in s.visible_attention() {
-                    if a.id.starts_with("prompt:") {
-                        continue;
-                    }
-                    body.push(l(format!("  ! {}", esc(&a.text))));
                 }
                 if !s.feed.is_empty() {
                     body.push(styled("recent", BOLD));

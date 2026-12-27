@@ -227,7 +227,7 @@ struct St {
     open: Vec<u64>,
     /// Model requests in flight.
     models: HashSet<u64>,
-    last: (Section, String, Vec<AttentionItem>),
+    last: (Section, String, Section, Vec<AttentionItem>),
     /// A client was dropped where the gate can't be told at once (inside a gate callback).
     count_dirty: bool,
     ended: bool,
@@ -318,19 +318,26 @@ impl Shared {
     }
 
     /// Recompute the status and send it when it changed (DASH-PROTO-005).
+    // @spec DASH-PROTO-005, DASH-STAT-007
     fn status(&self, st: &mut St, now: Instant) {
         st.tracker.set_degraded(self.hooks.degraded());
         let (section, detail) = st.tracker.status(now);
+        let activity = st.tracker.activity(now);
         let attention = st.tracker.attention();
-        if st.last.0 == section && st.last.1 == detail && st.last.2 == attention {
+        if st.last.0 == section
+            && st.last.1 == detail
+            && st.last.2 == activity
+            && st.last.3 == attention
+        {
             return;
         }
-        st.last = (section, detail.clone(), attention.clone());
+        st.last = (section, detail.clone(), activity, attention.clone());
         self.publish(
             st,
             &ServerMsg::Status {
                 section,
                 detail,
+                activity: Some(activity),
                 attention,
             },
         );
@@ -425,13 +432,15 @@ impl Shared {
         let now = Instant::now();
         st.tracker.set_degraded(self.hooks.degraded());
         let (section, detail) = st.tracker.status(now);
+        let activity = st.tracker.activity(now);
         let attention = st.tracker.attention();
-        st.last = (section, detail.clone(), attention.clone());
+        st.last = (section, detail.clone(), activity, attention.clone());
         ServerMsg::Welcome {
             version: VERSION,
             facts: st.facts.clone(),
             section,
             detail,
+            activity: Some(activity),
             prompts: self.gate.open_prompts(),
             attention,
             feed: st.feed.iter().cloned().collect(),
@@ -1205,7 +1214,7 @@ impl Control {
                 next_client: 0,
                 open: vec![],
                 models: HashSet::new(),
-                last: (Section::Idle, String::new(), vec![]),
+                last: (Section::Idle, String::new(), Section::Idle, vec![]),
                 count_dirty: false,
                 ended: false,
                 stop: false,
@@ -1353,10 +1362,15 @@ impl Control {
     }
 
     /// The session's unresolved guard items (DASH-STAT-001).
-    pub fn guard_items(&self, ids: &[u64]) {
+    pub fn guard_items(&self, items: &[sandbox_core::dash::status::GuardItem]) {
         let mut st = self.sh.lock();
-        st.tracker.set_guard(ids);
+        st.tracker.set_guard(items);
         self.sh.status(&mut st, Instant::now());
+    }
+
+    /// The session's project directory, as its facts record it.
+    pub fn project(&self) -> std::path::PathBuf {
+        std::path::PathBuf::from(&self.sh.lock().facts.project)
     }
 
     /// Connected and accepted clients.

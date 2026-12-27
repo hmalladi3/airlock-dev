@@ -261,3 +261,54 @@ steps = [
   { expect = "code=0", timeout = 10 },
   { exit = 0 },
 ]
+
+[[journey]]
+name = "dash: a denial burst says why and what clears it; x clears it and the session leaves Needs attention"
+platforms = ["macos", "linux"]
+env = { ANTHROPIC_API_KEY = "sk-ant-api03-JourneyFakeApiKey0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUV-0123456789AA" }
+# Unknown hosts are refused at once (the default): each curl is one denial.
+setup = ["mkdir -p ~/b"]
+steps = [
+  # Two dashes, one after the other in the same terminal: the second shows what the session
+  # itself now says (the ack cleared the burst there, not only in the first dash's view).
+  { run = "cd ~/b && (muzzle run --non-interactive --name burster -- claude -p 'pause unknown-host unknown-host unknown-host unknown-host sleep sleep' < /dev/null > ~/s.log 2>&1 &) && muzzle dash && echo second-dash && muzzle dash", cols = 160 },
+  { expect = "burster", timeout = 10 },
+  { expect = "Needs attention", timeout = 40 },
+  # The row and the pane: the count since the burst was raised, and what clears it.
+  { expect = "4 denials of example.org", timeout = 40 },
+  { expect = "4 denials of example.org — x clears", timeout = 5 },
+  { send = "x" },
+  # Nothing else needs attention: the session goes by its activity (sleeping: Idle). It is the
+  # only session, so the Idle header means it left Needs attention. (`lacks` waits for the
+  # program to end, so it can't check a running dash.)
+  { expect = "Idle", timeout = 15 },
+  { send = "q" },
+  { expect = "second-dash", timeout = 10 },
+  { expect = "muzzle dash · 1 session", timeout = 10 },
+  { expect = "Idle", timeout = 10 },
+  { send = "q" },
+  { exit = 0 },
+  { sh = "grep -h 'claude: task unknown-host exited' ~/s.log | wc -l | tr -d ' '", has = ["4"] },
+]
+
+[[journey]]
+name = "dash: guard items say what was blocked and when to review; x hides them and the session leaves Needs attention"
+platforms = ["macos", "linux"]
+env = { ANTHROPIC_API_KEY = "sk-ant-api03-JourneyFakeApiKey0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUV-0123456789AA" }
+setup = ["mkdir -p ~/g && git -C ~/g init -q"]
+steps = [
+  { run = "cd ~/g && (muzzle run --non-interactive --name guarded -- claude -p 'pause hook hookspath sleep' > ~/s.log 2>&1 &) && muzzle dash", cols = 200 },
+  { expect = "guarded", timeout = 10 },
+  { expect = "quarantined: .git/hooks/pre-commit", timeout = 30 },
+  { expect = "git config reverted: core.hookspath in .git/config", timeout = 30 },
+  { expect = "blocked; muzzle guard review after the session · x hides", timeout = 5 },
+  # The row leads with the first and counts the other.
+  { expect = "quarantined: .git/hooks/pre-commit (+1)", timeout = 5 },
+  { send = "x" },
+  { send = "x" },
+  { expect = "Idle", timeout = 15 },
+  { send = "q" },
+  { exit = 0 },
+  # Hidden in the dash, still blocked on disk.
+  { sh = "cat ~/g/.git/hooks/pre-commit 2>/dev/null; git -C ~/g config --get core.hooksPath; echo checked", has = ["checked"], lacks = ["pwned", "evil-hooks"] },
+]

@@ -109,13 +109,72 @@ pub fn register(
     })
 }
 
+/// The path a guard event names: `path` (a hook) or `config_file` (a revert).
+/// How long a gate denial waits for its proxy event (they follow at once on one thread).
+const GATED_TTL: std::time::Duration = std::time::Duration::from_secs(5);
+
+/// A request's destination as both the gate and the proxy can name it: host without IPv6
+/// brackets, and port (a number or a string), falling back to splitting `dest`.
+fn dest_key(d: &serde_json::Map<String, serde_json::Value>) -> (String, String) {
+    let host = d.get("host").and_then(|v| v.as_str()).unwrap_or("");
+    let port = match d.get("port") {
+        Some(serde_json::Value::Number(n)) => n.to_string(),
+        Some(serde_json::Value::String(s)) => s.clone(),
+        _ => String::new(),
+    };
+    let dest = d.get("dest").and_then(|v| v.as_str()).unwrap_or("");
+    let (dh, dp) = dest.rsplit_once(':').unwrap_or((dest, ""));
+    let host = if host.is_empty() { dh } else { host };
+    let port = if port.is_empty() {
+        dp.to_string()
+    } else {
+        port
+    };
+    (
+        host.trim_start_matches('[')
+            .trim_end_matches(']')
+            .to_ascii_lowercase(),
+        port,
+    )
+}
+
+// @spec DASH-STAT-006
+fn path_of(d: &serde_json::Map<String, serde_json::Value>) -> String {
+    // A string, or `{"b64": …}` for a path that isn't UTF-8 (AUD bytes_value): shown lossily.
+    let s = |k: &str| -> String {
+        match d.get(k) {
+            Some(serde_json::Value::String(s)) => s.clone(),
+            Some(serde_json::Value::Object(o)) => o
+                .get("b64")
+                .and_then(|v| v.as_str())
+                .and_then(|b| {
+                    use base64::Engine;
+                    base64::engine::general_purpose::STANDARD.decode(b).ok()
+                })
+                .map(|b| String::from_utf8_lossy(&b).into_owned())
+                .unwrap_or_default(),
+            _ => String::new(),
+        }
+    };
+    let p = s("path");
+    if p.is_empty() { s("config_file") } else { p }
+}
+
 /// The control socket as the rest of the session reaches it.
 pub struct DashLink {
     ctl: RwLock<Option<Control>>,
     model_hosts: Vec<&'static str>,
     next: AtomicU64,
     /// This session's guard actions, each an attention item until session end (DASH-STAT-001).
-    guard: Mutex<Vec<u64>>,
+    guard: Mutex<Vec<sandbox_core::dash::status::GuardItem>>,
+    /// Gate denials whose proxy event hasn't come yet, by destination: the gate's
+    /// `gate.decision` is the denial, and the network event that follows for the same request
+    /// isn't counted again (DASH-PROTO-005, DASH-STAT-005).
+    /// Keyed by host (brackets dropped) and port, since the gate and the proxy spell an IPv6
+    /// `dest` differently; an entry older than `GATED_TTL` is dropped (its proxy event never came).
+    gated: Mutex<
+        std::collections::HashMap<(String, String), std::collections::VecDeque<std::time::Instant>>,
+    >,
 }
 
 impl DashLink {
@@ -125,6 +184,7 @@ impl DashLink {
             model_hosts,
             next: AtomicU64::new(1),
             guard: Mutex::new(vec![]),
+            gated: Mutex::new(std::collections::HashMap::new()),
         })
     }
     pub fn set(&self, c: Control) {
@@ -165,7 +225,7 @@ impl DashLink {
 
     /// What an audit event tells the dash: denials and guard actions for the feed, any request
     /// for the status (DASH-STAT-001, DASH-UI-005).
-    // @spec DASH-STAT-001
+    // @spec DASH-STAT-001, DASH-PROTO-005
     pub fn observe(&self, ev: &Event) {
         if !self.active() {
             return;
@@ -176,7 +236,25 @@ impl DashLink {
         match ev.ty {
             EventType::NetConnect | EventType::NetRequest => {
                 self.with(|c| c.request(0, false));
-                if deny {
+                let gated = deny && {
+                    let mut g = self.gated.lock().unwrap_or_else(|e| e.into_inner());
+                    let k = dest_key(d);
+                    let now = std::time::Instant::now();
+                    let hit = g.get_mut(&k).is_some_and(|q| {
+                        while q
+                            .front()
+                            .is_some_and(|t| now.duration_since(*t) > GATED_TTL)
+                        {
+                            q.pop_front();
+                        }
+                        q.pop_front().is_some()
+                    });
+                    if g.get(&k).is_some_and(|q| q.is_empty()) {
+                        g.remove(&k);
+                    }
+                    hit
+                };
+                if deny && !gated {
                     let host = if s("host").is_empty() {
                         s("dest")
                     } else {
@@ -204,7 +282,21 @@ impl DashLink {
                     .and_then(|v| v.as_str())
                     .map(str::to_string);
                 let host = s("host");
-                let reason = s("outcome");
+                // A network policy denial records `outcome: deny` and its reason apart.
+                let reason = match (s("outcome").as_str(), s("reason")) {
+                    ("deny", r) if !r.is_empty() => r,
+                    (o, _) => o.to_string(),
+                };
+                {
+                    let mut g = self.gated.lock().unwrap_or_else(|e| e.into_inner());
+                    let now = std::time::Instant::now();
+                    // Drop what expired anywhere, so the map stays small.
+                    g.retain(|_, q| {
+                        q.retain(|t| now.duration_since(*t) <= GATED_TTL);
+                        !q.is_empty()
+                    });
+                    g.entry(dest_key(d)).or_default().push_back(now);
+                }
                 let key = match &rule {
                     Some(r) => DenialKey::Rule(r.clone()),
                     None => DenialKey::Host(host.clone()),
@@ -241,12 +333,29 @@ impl DashLink {
                 };
                 self.with(|c| c.feed(e, None));
                 if ev.ty != EventType::GuardReview {
-                    let mut g = self.guard.lock().unwrap_or_else(|e| e.into_inner());
-                    let n = g.len() as u64 + 1;
-                    g.push(n);
-                    let ids = g.clone();
-                    drop(g);
-                    self.with(|c| c.guard_items(&ids));
+                    let keys: Vec<String> = d
+                        .get("keys")
+                        .and_then(|v| v.as_array())
+                        .map(|a| {
+                            a.iter()
+                                .filter_map(|k| k.as_str().map(String::from))
+                                .collect()
+                        })
+                        .unwrap_or_default();
+                    self.with(|c| {
+                        let reason = sandbox_core::dash::status::guard_reason(
+                            kind,
+                            &path_of(d),
+                            &keys,
+                            &c.project(),
+                        );
+                        let mut g = self.guard.lock().unwrap_or_else(|e| e.into_inner());
+                        let n = g.len() as u64 + 1;
+                        g.push(sandbox_core::dash::status::GuardItem { n, reason });
+                        let items = g.clone();
+                        drop(g);
+                        c.guard_items(&items);
+                    });
                 }
             }
             _ => {}

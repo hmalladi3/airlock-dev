@@ -81,6 +81,7 @@ fn welcome(
         facts: f,
         section,
         detail: detail.into(),
+        activity: None,
         prompts,
         attention,
         feed: vec![],
@@ -206,6 +207,7 @@ fn ui_004_within_a_section_oldest_entry_first() {
         ServerMsg::Status {
             section: Section::Working,
             detail: "".into(),
+            activity: None,
             attention: vec![],
         },
         ms(b, 10),
@@ -215,6 +217,7 @@ fn ui_004_within_a_section_oldest_entry_first() {
         ServerMsg::Status {
             section: Section::Idle,
             detail: "".into(),
+            activity: None,
             attention: vec![],
         },
         ms(b, 20),
@@ -249,6 +252,7 @@ fn ui_004_entry_time_is_when_it_entered_not_when_it_started() {
         ServerMsg::Status {
             section: Section::Working,
             detail: "".into(),
+            activity: None,
             attention: vec![],
         },
         ms(b, 5),
@@ -281,6 +285,7 @@ fn ui_004_a_status_with_the_same_section_keeps_the_entry_time() {
         ServerMsg::Status {
             section: Section::Working,
             detail: "thinking".into(),
+            activity: None,
             attention: vec![],
         },
         ms(b, 9),
@@ -566,6 +571,7 @@ fn ui_005_the_last_50_feed_entries_of_the_selected_session() {
             facts: facts("A", "a"),
             section: Section::Idle,
             detail: "".into(),
+            activity: None,
             prompts: vec![],
             attention: vec![],
             feed: feed[..40].to_vec(),
@@ -652,6 +658,7 @@ fn ui_005_renamed_and_status_messages_update_the_row() {
         ServerMsg::Status {
             section: Section::Working,
             detail: "thinking".into(),
+            activity: None,
             attention: vec![],
         },
         b,
@@ -702,6 +709,7 @@ fn ui_009_every_session_string_is_escaped() {
             facts: f,
             section: Section::Attention,
             detail: evil.into(),
+            activity: None,
             prompts: vec![p],
             attention: vec![AttentionItem {
                 id: "flood".into(),
@@ -757,6 +765,7 @@ fn ui_009_renamed_and_status_strings_are_escaped_too() {
         ServerMsg::Status {
             section: Section::Working,
             detail: "\u{9b}31m".into(),
+            activity: None,
             attention: vec![],
         },
         b,
@@ -1133,6 +1142,7 @@ fn ui_007_the_selection_follows_its_session_when_rows_reorder() {
         ServerMsg::Status {
             section: Section::Attention,
             detail: "".into(),
+            activity: None,
             attention: vec![item("flood")],
         },
         b,
@@ -1294,6 +1304,7 @@ fn ui_007_x_hides_a_guard_item_in_this_dash_only() {
         ServerMsg::Status {
             section: Section::Attention,
             detail: "".into(),
+            activity: None,
             attention: vec![item("guard:4")],
         },
         b,
@@ -1334,6 +1345,7 @@ fn ui_007_shift_f_overrides_an_active_flood_after_the_guard() {
         ServerMsg::Status {
             section: Section::Attention,
             detail: "".into(),
+            activity: None,
             attention: vec![item("flood")],
         },
         ms(b, 1_000),
@@ -1364,6 +1376,7 @@ fn ui_007_f_without_a_flood_and_lowercase_f_do_nothing() {
         ServerMsg::Status {
             section: Section::Attention,
             detail: "".into(),
+            activity: None,
             attention: vec![item("flood")],
         },
         ms(b, 5_000),
@@ -1856,6 +1869,7 @@ fn ui_005_idle_rows_show_no_status_detail() {
         ServerMsg::Status {
             section: Section::Working,
             detail: "running: sleep (5s)".into(),
+            activity: None,
             attention: vec![],
         },
         ms(b, 1_000),
@@ -4468,5 +4482,1276 @@ mod form_keys {
             .and_then(|v| v.parse().ok())
             .unwrap_or(1.0);
         assert!(m <= 1_000.0 * relax, "median {m:.1} ms");
+    }
+}
+
+// ---------------------------------------------------------------------------------------------
+// Attention reasons: DASH-UI-011 (the row), DASH-UI-012 (the detail pane), DASH-UI-007 (`x`),
+// DASH-UI-013 (hidden items and the section)
+
+mod attention_reasons {
+    use super::*;
+
+    pub fn it(id: &str, text: &str) -> AttentionItem {
+        AttentionItem {
+            id: id.into(),
+            text: text.into(),
+        }
+    }
+
+    pub const BURST: &str = "52 denials of example.org";
+    pub const HOOK: &str = "quarantined: .git/hooks/pre-commit";
+    pub const CFG: &str = "git config reverted: core.hookspath in .git/config";
+    pub const FLOOD: &str = "flood guard denying prompts";
+    pub const DEGR: &str = "audit log failing";
+    pub const GUARD_HINT: &str = " — blocked; muzzle guard review after the session · x hides";
+
+    pub fn status(
+        section: Section,
+        detail: &str,
+        activity: Option<Section>,
+        items: Vec<AttentionItem>,
+    ) -> ServerMsg {
+        ServerMsg::Status {
+            section,
+            detail: detail.into(),
+            activity,
+            attention: items,
+        }
+    }
+
+    pub fn wel(
+        id: &str,
+        detail: &str,
+        activity: Option<Section>,
+        prompts: Vec<PromptInfo>,
+        items: Vec<AttentionItem>,
+    ) -> ServerMsg {
+        let section = if items.is_empty() {
+            activity.unwrap_or(Section::Idle)
+        } else {
+            Section::Attention
+        };
+        ServerMsg::Welcome {
+            version: VERSION,
+            facts: facts(id, &format!("s{}", id.to_lowercase())),
+            section,
+            detail: detail.into(),
+            activity,
+            prompts,
+            attention: items,
+            feed: vec![],
+        }
+    }
+
+    /// A model holding one session `A` with these items, welcomed at `b`.
+    pub fn one(b: Instant, detail: &str, act: Option<Section>, items: Vec<AttentionItem>) -> Model {
+        let mut m = Model::new();
+        m.message("A", wel("A", detail, act, vec![], items), b);
+        m
+    }
+
+    pub fn row(m: &Model, id: &str, now: Instant) -> Row {
+        m.rows(now)
+            .into_iter()
+            .find(|r| r.id == id)
+            .unwrap_or_else(|| panic!("no row {id}"))
+    }
+
+    pub fn screen(m: &Model, w: u16, h: u16, now: Instant) -> Vec<String> {
+        lines(m, w, h, now).iter().map(|l| strip_sgr(l)).collect()
+    }
+
+    /// The `!` lines of the detail pane, in order.
+    pub fn bangs(m: &Model, now: Instant) -> Vec<String> {
+        screen(m, 400, 80, now)
+            .into_iter()
+            .filter(|l| l.starts_with("  ! "))
+            .map(|l| l.trim_end().to_string())
+            .collect()
+    }
+
+    // --- DASH-UI-011: the row --------------------------------------------------------------
+
+    // @spec DASH-UI-011
+    #[test]
+    fn ui_011_the_row_shows_the_reason() {
+        let b = Instant::now();
+        let m = one(
+            b,
+            "",
+            Some(Section::Idle),
+            vec![it("burst:host:example.org", BURST)],
+        );
+        let r = row(&m, "A", b);
+        assert_eq!(r.section, RowSection::Attention);
+        assert_eq!(r.detail, BURST);
+    }
+
+    // @spec DASH-UI-011
+    #[test]
+    fn ui_011_the_reason_then_the_activity() {
+        // longrun: busy and holding a burst. It reads as both, not as just "running".
+        let b = Instant::now();
+        let m = one(
+            b,
+            "running: cargo test (2m10s)",
+            Some(Section::Working),
+            vec![it("burst:host:example.org", BURST)],
+        );
+        assert_eq!(
+            row(&m, "A", b).detail,
+            "52 denials of example.org · running: cargo test (2m10s)"
+        );
+        let m = one(
+            b,
+            "thinking",
+            Some(Section::Working),
+            vec![it("degraded", DEGR)],
+        );
+        assert_eq!(row(&m, "A", b).detail, "audit log failing · thinking");
+    }
+
+    // @spec DASH-UI-011
+    #[test]
+    fn ui_011_more_items_are_counted() {
+        let b = Instant::now();
+        let m = one(
+            b,
+            "thinking",
+            Some(Section::Working),
+            vec![
+                it("burst:host:example.org", BURST),
+                it("guard:1", HOOK),
+                it("guard:2", CFG),
+            ],
+        );
+        assert_eq!(
+            row(&m, "A", b).detail,
+            "52 denials of example.org (+2) · thinking"
+        );
+        let m = one(
+            b,
+            "",
+            Some(Section::Idle),
+            vec![it("burst:host:example.org", BURST), it("guard:1", HOOK)],
+        );
+        assert_eq!(row(&m, "A", b).detail, "52 denials of example.org (+1)");
+    }
+
+    // @spec DASH-UI-011, DASH-UI-012
+    #[test]
+    fn ui_011_a_new_prompt_leads_over_an_older_burst() {
+        let b = Instant::now();
+        let mut m = Model::new();
+        m.message(
+            "A",
+            wel(
+                "A",
+                "",
+                Some(Section::Idle),
+                vec![net_prompt(7, "x.example")],
+                vec![
+                    it("burst:host:example.org", BURST),
+                    it("prompt:7", "prompt waiting"),
+                ],
+            ),
+            b,
+        );
+        assert_eq!(row(&m, "A", b).detail, "prompt waiting (+1)");
+    }
+
+    // @spec DASH-UI-011, DASH-UI-012
+    #[test]
+    fn ui_011_the_lead_follows_the_kind_order() {
+        let b = Instant::now();
+        // Arrival: guard, burst, flood → the flood leads.
+        let m = one(
+            b,
+            "",
+            Some(Section::Idle),
+            vec![
+                it("guard:1", HOOK),
+                it("burst:host:example.org", BURST),
+                it("flood", FLOOD),
+            ],
+        );
+        assert_eq!(row(&m, "A", b).detail, "flood guard denying prompts (+2)");
+        // Flood then degraded → degraded leads.
+        let m = one(
+            b,
+            "",
+            Some(Section::Idle),
+            vec![it("flood", FLOOD), it("degraded", DEGR)],
+        );
+        assert_eq!(row(&m, "A", b).detail, "audit log failing (+1)");
+        // Guard then burst → the burst leads.
+        let m = one(
+            b,
+            "",
+            Some(Section::Idle),
+            vec![it("guard:1", HOOK), it("burst:host:example.org", BURST)],
+        );
+        assert_eq!(row(&m, "A", b).detail, "52 denials of example.org (+1)");
+        // Two bursts: the first to arrive leads.
+        let m = one(
+            b,
+            "",
+            Some(Section::Idle),
+            vec![
+                it("burst:host:b.example", "3 denials of b.example"),
+                it("burst:host:a.example", "9 denials of a.example"),
+            ],
+        );
+        assert_eq!(row(&m, "A", b).detail, "3 denials of b.example (+1)");
+    }
+
+    // @spec DASH-UI-011
+    #[test]
+    fn ui_011_a_new_count_updates_the_row() {
+        let b = Instant::now();
+        let mut m = one(
+            b,
+            "",
+            Some(Section::Idle),
+            vec![it("burst:host:example.org", "3 denials of example.org")],
+        );
+        m.message(
+            "A",
+            status(
+                Section::Attention,
+                "",
+                Some(Section::Idle),
+                vec![it("burst:host:example.org", "4 denials of example.org")],
+            ),
+            ms(b, 1),
+        );
+        assert_eq!(row(&m, "A", ms(b, 1)).detail, "4 denials of example.org");
+    }
+
+    // @spec DASH-UI-011, DASH-UI-005
+    #[test]
+    fn ui_011_working_and_idle_rows_are_unchanged() {
+        let b = Instant::now();
+        let mut m = Model::new();
+        m.message(
+            "W",
+            wel("W", "thinking", Some(Section::Working), vec![], vec![]),
+            b,
+        );
+        m.message(
+            "I",
+            wel("I", "running: x (1s)", Some(Section::Idle), vec![], vec![]),
+            b,
+        );
+        assert_eq!(row(&m, "W", b).detail, "thinking");
+        assert_eq!(row(&m, "I", b).detail, "", "idle rows show no detail");
+    }
+
+    // @spec DASH-UI-011
+    #[test]
+    fn ui_011_an_ended_row_shows_no_reason() {
+        let b = Instant::now();
+        let mut m = one(b, "", Some(Section::Idle), vec![it("guard:1", HOOK)]);
+        m.message(
+            "A",
+            ServerMsg::Ended {
+                exit: 0,
+                summary: Summary {
+                    allowed: 0,
+                    denied: 0,
+                    prompts: 0,
+                    guard: None,
+                },
+            },
+            ms(b, 1),
+        );
+        let r = row(&m, "A", ms(b, 1));
+        assert_eq!(r.section, RowSection::Ended);
+        assert_eq!(r.detail, "");
+    }
+
+    // @spec DASH-UI-011
+    #[test]
+    fn ui_011_the_row_is_cut_at_its_end_reason_first() {
+        let b = Instant::now();
+        let m = one(
+            b,
+            "running: an-extremely-long-command-name-here (2m10s)",
+            Some(Section::Working),
+            vec![it("burst:host:example.org", BURST), it("guard:1", HOOK)],
+        );
+        for w in [60u16, 80, 100] {
+            let s = screen(&m, w, 24, b);
+            let line = s.iter().find(|l| l.contains("sa ")).expect("the row");
+            assert!(line.chars().count() <= w as usize, "{w}: {line:?}");
+            if w >= 100 {
+                assert!(
+                    line.contains("52 denials of example.org (+1) · running"),
+                    "{w}: {line}"
+                );
+            }
+        }
+        // At 80 columns the reason survives and the activity is what gets cut.
+        let s = screen(&m, 80, 24, b);
+        let line = s.iter().find(|l| l.contains("sa ")).unwrap();
+        let tail = &line[line.find("52 denials").expect(line)..];
+        assert!(!tail.contains("(2m10s)"), "{line}");
+    }
+
+    // @spec DASH-UI-011, DASH-UI-009
+    #[test]
+    fn ui_011_security_a_hostile_reason_cant_draw_or_add_lines() {
+        let b = Instant::now();
+        let evil = "x\x1b[2J\x1b]0;pwned\x07\nfake row\u{202e}\u{200b}";
+        let m = one(b, "", Some(Section::Idle), vec![it("guard:1", evil)]);
+        let raw = lines(&m, 200, 40, b);
+        assert_eq!(raw.len(), 40);
+        let joined = raw.join("\n");
+        for bad in ["\x1b[2J", "\x1b]0;", "\x07", "\u{202e}", "\u{200b}"] {
+            assert!(!joined.contains(bad), "{bad:?}");
+        }
+        assert!(
+            !screen(&m, 200, 40, b)
+                .iter()
+                .any(|l| l.starts_with("fake row")),
+            "a newline in a reason never starts a line"
+        );
+    }
+
+    // --- DASH-UI-012: the detail pane ------------------------------------------------------
+
+    // @spec DASH-UI-012
+    #[test]
+    fn ui_012_each_kind_with_what_clears_it() {
+        let b = Instant::now();
+        let m = one(
+            b,
+            "",
+            Some(Section::Idle),
+            vec![
+                it("burst:host:example.org", BURST),
+                it("guard:1", HOOK),
+                it("guard:2", CFG),
+                it("flood", FLOOD),
+                it("degraded", DEGR),
+            ],
+        );
+        assert_eq!(
+            bangs(&m, b),
+            vec![
+                "  ! audit log failing".to_string(),
+                "  ! flood guard denying prompts — F ends it".to_string(),
+                "  ! 52 denials of example.org — x clears".to_string(),
+                format!("  ! {HOOK}{GUARD_HINT}"),
+                format!("  ! {CFG}{GUARD_HINT}"),
+            ]
+        );
+    }
+
+    // @spec DASH-UI-012
+    #[test]
+    fn ui_012_kind_order_then_arrival_within_a_kind() {
+        let b = Instant::now();
+        let mut m = Model::new();
+        m.message(
+            "A",
+            wel(
+                "A",
+                "",
+                Some(Section::Idle),
+                vec![net_prompt(3, "p.example")],
+                vec![
+                    it("guard:2", "quarantined: two"),
+                    it("burst:host:b.example", "3 denials of b.example"),
+                    it("guard:1", "quarantined: one"),
+                    it("flood", FLOOD),
+                    it(
+                        "burst:rule:git-push-force",
+                        "3 denials by rule git-push-force",
+                    ),
+                    it("degraded", DEGR),
+                    it("prompt:3", "prompt waiting"),
+                ],
+            ),
+            b,
+        );
+        let got: Vec<String> = bangs(&m, b)
+            .into_iter()
+            .map(|l| l.split(" — ").next().unwrap().to_string())
+            .collect();
+        assert_eq!(
+            got,
+            vec![
+                "  ! audit log failing",
+                "  ! flood guard denying prompts",
+                "  ! 3 denials of b.example",
+                "  ! 3 denials by rule git-push-force",
+                "  ! quarantined: two",
+                "  ! quarantined: one",
+            ]
+        );
+    }
+
+    // @spec DASH-UI-012
+    #[test]
+    fn ui_012_items_sit_above_the_prompts_below_the_description() {
+        let b = Instant::now();
+        let mut m = Model::new();
+        m.message(
+            "A",
+            wel(
+                "A",
+                "",
+                Some(Section::Idle),
+                vec![net_prompt(3, "p.example")],
+                vec![it("prompt:3", "prompt waiting"), it("guard:1", HOOK)],
+            ),
+            b,
+        );
+        let s = screen(&m, 200, 60, b);
+        let pos = |f: &dyn Fn(&str) -> bool| {
+            s.iter()
+                .position(|l| f(l))
+                .unwrap_or_else(|| panic!("{s:#?}"))
+        };
+        let desc = pos(&|l| l.trim() == "sa desc");
+        let bang = pos(&|l| l.starts_with("  ! quarantined"));
+        let prompt = pos(&|l| l.contains("prompt 3: reach p.example"));
+        assert!(
+            desc < bang && bang < prompt,
+            "{desc} {bang} {prompt}: {s:#?}"
+        );
+        // The prompt itself isn't repeated as an item.
+        assert!(!s.iter().any(|l| l.starts_with("  ! prompt")), "{s:#?}");
+    }
+
+    // @spec DASH-UI-012
+    #[test]
+    fn ui_012_without_a_description_items_follow_the_title() {
+        let b = Instant::now();
+        let mut m = Model::new();
+        let mut f = facts("A", "sa");
+        f.desc = String::new();
+        m.message(
+            "A",
+            ServerMsg::Welcome {
+                version: VERSION,
+                facts: f,
+                section: Section::Attention,
+                detail: String::new(),
+                activity: Some(Section::Idle),
+                prompts: vec![],
+                attention: vec![it("guard:1", HOOK)],
+                feed: vec![],
+            },
+            b,
+        );
+        let s = screen(&m, 200, 60, b);
+        let title = s
+            .iter()
+            .position(|l| l.starts_with("sa · claude"))
+            .expect("title");
+        assert_eq!(
+            s[title + 1].trim_end(),
+            format!("  ! {HOOK}{GUARD_HINT}"),
+            "{s:#?}"
+        );
+    }
+
+    // @spec DASH-UI-012
+    #[test]
+    fn ui_012_only_the_selected_sessions_items_are_listed() {
+        let b = Instant::now();
+        let mut m = Model::new();
+        m.message(
+            "A",
+            wel(
+                "A",
+                "",
+                Some(Section::Idle),
+                vec![],
+                vec![it("guard:1", "quarantined: mine")],
+            ),
+            b,
+        );
+        m.message(
+            "B",
+            wel(
+                "B",
+                "",
+                Some(Section::Idle),
+                vec![],
+                vec![it("guard:1", "quarantined: theirs")],
+            ),
+            b,
+        );
+        assert_eq!(m.selected().as_deref(), Some("A"));
+        assert_eq!(
+            bangs(&m, b),
+            vec![format!("  ! quarantined: mine{GUARD_HINT}")]
+        );
+        // Hidden items are per session: hiding A's guard:1 leaves B's.
+        m.input(Input::Char('x'), ms(b, 1));
+        assert_eq!(row(&m, "A", ms(b, 1)).section, RowSection::Idle);
+        assert_eq!(row(&m, "B", ms(b, 1)).section, RowSection::Attention);
+        for _ in 0..3 {
+            if m.selected().as_deref() == Some("B") {
+                break;
+            }
+            m.input(Input::Up, ms(b, 2));
+        }
+        assert_eq!(m.selected().as_deref(), Some("B"));
+        assert_eq!(
+            bangs(&m, ms(b, 2)),
+            vec![format!("  ! quarantined: theirs{GUARD_HINT}")]
+        );
+    }
+
+    // @spec DASH-UI-012, DASH-UI-007
+    #[test]
+    fn ui_012_a_hidden_item_isnt_listed() {
+        let b = Instant::now();
+        let mut m = one(
+            b,
+            "",
+            None,
+            vec![
+                it("guard:1", "quarantined: one"),
+                it("guard:2", "quarantined: two"),
+            ],
+        );
+        assert_eq!(sends(&m.input(Input::Char('x'), ms(b, 1))), vec![]);
+        let got = bangs(&m, ms(b, 1));
+        assert_eq!(got.len(), 1, "{got:?}");
+        assert!(got[0].starts_with("  ! quarantined: two"), "{got:?}");
+        assert_eq!(
+            row(&m, "A", ms(b, 1)).detail,
+            "quarantined: two",
+            "no (+N) for hidden ones"
+        );
+    }
+
+    // @spec DASH-UI-012
+    #[test]
+    fn ui_012_an_unknown_kind_is_listed_last_without_a_hint() {
+        // A newer muzzle's item kind: shown, after the known kinds, with nothing claimed about
+        // how it clears (choice).
+        let b = Instant::now();
+        let m = one(
+            b,
+            "",
+            Some(Section::Idle),
+            vec![it("future:1", "something new"), it("guard:1", HOOK)],
+        );
+        let got = bangs(&m, b);
+        assert_eq!(got.last().unwrap(), "  ! something new");
+        assert_eq!(row(&m, "A", b).detail, format!("{HOOK} (+1)"));
+    }
+
+    // @spec DASH-UI-012, DASH-UI-009
+    #[test]
+    fn ui_012_security_pane_lines_are_escaped_and_hints_cant_be_forged_into_keys() {
+        let b = Instant::now();
+        let m = one(
+            b,
+            "",
+            Some(Section::Idle),
+            vec![it("guard:1", "q\x1b[31m — x clears\n  ! fake")],
+        );
+        let raw = lines(&m, 300, 60, b).join("\n");
+        assert!(!raw.contains("\x1b[31m —"), "{raw:?}");
+        let got = bangs(&m, b);
+        assert_eq!(got.len(), 1, "a newline can't add an item line: {got:?}");
+        assert!(
+            got[0].ends_with(GUARD_HINT),
+            "the real hint is the kind's: {got:?}"
+        );
+    }
+
+    // --- DASH-UI-007: `x` ------------------------------------------------------------------
+
+    // @spec DASH-UI-007
+    #[test]
+    fn ui_007_x_takes_the_burst_before_an_older_guard_item() {
+        let b = Instant::now();
+        let mut m = one(
+            b,
+            "",
+            Some(Section::Idle),
+            vec![it("guard:1", HOOK), it("burst:host:example.org", BURST)],
+        );
+        assert_eq!(
+            sends(&m.input(Input::Char('x'), ms(b, 1))),
+            vec![(
+                "A".to_string(),
+                ClientMsg::Ack {
+                    item: "burst:host:example.org".into()
+                }
+            )]
+        );
+        // The guard item isn't hidden by that press.
+        assert_eq!(bangs(&m, ms(b, 1)).len(), 2);
+        // The session clears the burst; the next x hides the guard item.
+        m.message(
+            "A",
+            status(
+                Section::Attention,
+                "",
+                Some(Section::Idle),
+                vec![it("guard:1", HOOK)],
+            ),
+            ms(b, 2),
+        );
+        assert_eq!(sends(&m.input(Input::Char('x'), ms(b, 3))), vec![]);
+        assert_eq!(bangs(&m, ms(b, 3)), Vec::<String>::new());
+    }
+
+    // @spec DASH-UI-007
+    #[test]
+    fn ui_007_x_takes_bursts_in_arrival_order() {
+        let b = Instant::now();
+        let mut m = one(
+            b,
+            "",
+            Some(Section::Idle),
+            vec![
+                it("burst:host:b.example", "3 denials of b.example"),
+                it("burst:host:a.example", "3 denials of a.example"),
+            ],
+        );
+        assert_eq!(
+            sends(&m.input(Input::Char('x'), ms(b, 1))),
+            vec![(
+                "A".to_string(),
+                ClientMsg::Ack {
+                    item: "burst:host:b.example".into()
+                }
+            )]
+        );
+    }
+
+    // @spec DASH-UI-007
+    #[test]
+    fn ui_007_x_skips_items_it_cant_clear() {
+        let b = Instant::now();
+        let mut m = Model::new();
+        m.message(
+            "A",
+            wel(
+                "A",
+                "",
+                Some(Section::Idle),
+                vec![net_prompt(3, "p.example")],
+                vec![
+                    it("prompt:3", "prompt waiting"),
+                    it("flood", FLOOD),
+                    it("degraded", DEGR),
+                    it("future:1", "new"),
+                ],
+            ),
+            b,
+        );
+        assert_eq!(sends(&m.input(Input::Char('x'), ms(b, 1))), vec![]);
+        assert_eq!(bangs(&m, ms(b, 1)).len(), 3, "nothing hidden");
+        assert_eq!(row(&m, "A", ms(b, 1)).section, RowSection::Attention);
+    }
+
+    // --- DASH-UI-013: hidden items and the section -----------------------------------------
+
+    // @spec DASH-UI-013
+    #[test]
+    fn ui_013_all_hidden_goes_by_activity_idle() {
+        let b = Instant::now();
+        let mut m = one(b, "", Some(Section::Idle), vec![it("guard:1", CFG)]);
+        assert_eq!(row(&m, "A", b).section, RowSection::Attention);
+        m.input(Input::Char('x'), ms(b, 5));
+        let r = row(&m, "A", ms(b, 5));
+        assert_eq!(r.section, RowSection::Idle);
+        assert_eq!(r.detail, "");
+    }
+
+    // @spec DASH-UI-013
+    #[test]
+    fn ui_013_all_hidden_goes_by_activity_working() {
+        let b = Instant::now();
+        let mut m = one(
+            b,
+            "running: make (3s)",
+            Some(Section::Working),
+            vec![it("guard:1", HOOK)],
+        );
+        m.input(Input::Char('x'), ms(b, 5));
+        let r = row(&m, "A", ms(b, 5));
+        assert_eq!(r.section, RowSection::Working);
+        assert_eq!(
+            r.detail, "running: make (3s)",
+            "a Working row's own detail, no reason"
+        );
+    }
+
+    // @spec DASH-UI-013, DASH-UI-004
+    #[test]
+    fn ui_013_it_enters_the_section_when_hidden() {
+        let b = Instant::now();
+        let mut m = Model::new();
+        m.message(
+            "G",
+            wel(
+                "G",
+                "",
+                Some(Section::Idle),
+                vec![],
+                vec![it("guard:1", HOOK)],
+            ),
+            ms(b, 0),
+        );
+        m.message(
+            "I",
+            wel("I", "", Some(Section::Idle), vec![], vec![]),
+            ms(b, 1),
+        );
+        m.message(
+            "J",
+            wel("J", "", Some(Section::Idle), vec![], vec![]),
+            ms(b, 9),
+        );
+        assert_eq!(m.selected().as_deref(), Some("G"));
+        m.input(Input::Char('x'), ms(b, 10));
+        // G entered Idle at 10, after I (1) and J (9); "when first seen" would put it first.
+        assert_eq!(
+            order(&m, ms(b, 11)),
+            vec![
+                (RowSection::Idle, "I".to_string()),
+                (RowSection::Idle, "J".to_string()),
+                (RowSection::Idle, "G".to_string()),
+            ]
+        );
+    }
+
+    // @spec DASH-UI-013
+    #[test]
+    fn ui_013_without_activity_it_stays_under_needs_attention() {
+        // An older muzzle: nothing says where it would go.
+        let b = Instant::now();
+        let mut m = one(b, "thinking", None, vec![it("guard:1", HOOK)]);
+        m.input(Input::Char('x'), ms(b, 5));
+        let r = row(&m, "A", ms(b, 5));
+        assert_eq!(r.section, RowSection::Attention);
+        assert_eq!(r.detail, "thinking", "no visible item: the detail alone");
+        assert_eq!(bangs(&m, ms(b, 5)), Vec::<String>::new());
+    }
+
+    // @spec DASH-UI-013
+    #[test]
+    fn ui_013_the_activity_keeps_placing_it_while_hidden() {
+        let b = Instant::now();
+        let mut m = one(b, "", Some(Section::Idle), vec![it("guard:1", HOOK)]);
+        m.input(Input::Char('x'), ms(b, 1));
+        m.message(
+            "A",
+            status(
+                Section::Attention,
+                "thinking",
+                Some(Section::Working),
+                vec![it("guard:1", HOOK)],
+            ),
+            ms(b, 2),
+        );
+        assert_eq!(row(&m, "A", ms(b, 2)).section, RowSection::Working);
+        m.message(
+            "A",
+            status(
+                Section::Attention,
+                "",
+                Some(Section::Idle),
+                vec![it("guard:1", HOOK)],
+            ),
+            ms(b, 3),
+        );
+        assert_eq!(row(&m, "A", ms(b, 3)).section, RowSection::Idle);
+    }
+
+    // @spec DASH-UI-013
+    #[test]
+    fn ui_013_a_new_item_brings_it_back() {
+        let b = Instant::now();
+        let mut m = one(b, "", Some(Section::Idle), vec![it("guard:1", HOOK)]);
+        m.input(Input::Char('x'), ms(b, 1));
+        assert_eq!(row(&m, "A", ms(b, 1)).section, RowSection::Idle);
+        // A burst.
+        m.message(
+            "A",
+            status(
+                Section::Attention,
+                "",
+                Some(Section::Idle),
+                vec![
+                    it("guard:1", HOOK),
+                    it("burst:host:example.org", "3 denials of example.org"),
+                ],
+            ),
+            ms(b, 2),
+        );
+        let r = row(&m, "A", ms(b, 2));
+        assert_eq!(r.section, RowSection::Attention);
+        assert_eq!(
+            r.detail, "3 denials of example.org",
+            "the hidden one isn't counted"
+        );
+        // A second guard item, after the burst is acked.
+        m.message(
+            "A",
+            status(
+                Section::Attention,
+                "",
+                Some(Section::Idle),
+                vec![it("guard:1", HOOK), it("guard:2", CFG)],
+            ),
+            ms(b, 3),
+        );
+        assert_eq!(row(&m, "A", ms(b, 3)).detail, CFG);
+    }
+
+    // @spec DASH-UI-013
+    #[test]
+    fn ui_013_a_prompt_brings_it_back() {
+        let b = Instant::now();
+        let mut m = one(b, "", Some(Section::Idle), vec![it("guard:1", HOOK)]);
+        m.input(Input::Char('x'), ms(b, 1));
+        m.message(
+            "A",
+            ServerMsg::PromptOpen(net_prompt(4, "p.example")),
+            ms(b, 2),
+        );
+        m.message(
+            "A",
+            status(
+                Section::Attention,
+                "",
+                Some(Section::Idle),
+                vec![it("guard:1", HOOK), it("prompt:4", "prompt waiting")],
+            ),
+            ms(b, 2),
+        );
+        let r = row(&m, "A", ms(b, 2));
+        assert_eq!(r.section, RowSection::Attention);
+        assert_eq!(r.detail, "prompt waiting");
+    }
+
+    // @spec DASH-UI-013
+    #[test]
+    fn ui_013_security_a_prompt_or_degraded_log_is_never_hidden_away() {
+        // A session claiming to be idle can't get its prompt or a failing log out of Needs
+        // attention: only guard items can be hidden.
+        let b = Instant::now();
+        let mut m = Model::new();
+        m.message(
+            "A",
+            wel(
+                "A",
+                "",
+                Some(Section::Idle),
+                vec![net_prompt(3, "p.example")],
+                vec![it("guard:1", HOOK), it("prompt:3", "prompt waiting")],
+            ),
+            b,
+        );
+        for i in 1..5 {
+            m.input(Input::Char('x'), ms(b, i));
+        }
+        assert_eq!(row(&m, "A", ms(b, 5)).section, RowSection::Attention);
+        let mut m = one(
+            b,
+            "",
+            Some(Section::Idle),
+            vec![it("guard:1", HOOK), it("degraded", DEGR)],
+        );
+        m.input(Input::Char('x'), ms(b, 1));
+        assert_eq!(row(&m, "A", ms(b, 1)).section, RowSection::Attention);
+        assert_eq!(row(&m, "A", ms(b, 1)).detail, DEGR);
+    }
+
+    // @spec DASH-UI-013
+    #[test]
+    fn ui_013_security_an_activity_of_attention_counts_as_none() {
+        // The wire never carries it (DASH-STAT-007); in the model, it places nothing.
+        let b = Instant::now();
+        let mut m = one(b, "", Some(Section::Attention), vec![it("guard:1", HOOK)]);
+        m.input(Input::Char('x'), ms(b, 1));
+        assert_eq!(row(&m, "A", ms(b, 1)).section, RowSection::Attention);
+    }
+
+    // @spec DASH-UI-013
+    #[test]
+    fn ui_013_hidden_survives_status_updates_and_a_reconnect() {
+        let b = Instant::now();
+        let mut m = one(b, "", Some(Section::Idle), vec![it("guard:1", HOOK)]);
+        m.input(Input::Char('x'), ms(b, 1));
+        m.message(
+            "A",
+            status(
+                Section::Attention,
+                "",
+                Some(Section::Idle),
+                vec![it("guard:1", HOOK)],
+            ),
+            ms(b, 2),
+        );
+        assert_eq!(row(&m, "A", ms(b, 2)).section, RowSection::Idle);
+        m.disconnected("A", true, ms(b, 3));
+        m.message(
+            "A",
+            wel(
+                "A",
+                "",
+                Some(Section::Idle),
+                vec![],
+                vec![it("guard:1", HOOK)],
+            ),
+            ms(b, 4),
+        );
+        assert_eq!(row(&m, "A", ms(b, 4)).section, RowSection::Idle);
+        assert_eq!(bangs(&m, ms(b, 4)), Vec::<String>::new());
+    }
+
+    // @spec DASH-UI-013
+    #[test]
+    fn ui_013_with_no_items_the_sessions_section_stands() {
+        // Nothing hidden and nothing to hide: the session's own section, as before.
+        let b = Instant::now();
+        let mut m = Model::new();
+        m.message("A", wel("A", "", Some(Section::Working), vec![], vec![]), b);
+        // A session section of Working with no activity at all (an older muzzle).
+        m.message("B", wel("B", "", None, vec![], vec![]), b);
+        assert_eq!(row(&m, "A", b).section, RowSection::Working);
+        assert_eq!(row(&m, "B", b).section, RowSection::Idle);
+    }
+
+    // --- Non-functional: many items, many sessions ----------------------------------------
+
+    fn crowded(b: Instant) -> Model {
+        let mut m = Model::new();
+        for s in 0..100 {
+            let id = format!("S{s:03}");
+            let mut items = vec![];
+            for k in 0..20 {
+                items.push(it(
+                    &format!("guard:{k}"),
+                    &format!("quarantined: .git/hooks/h{k}"),
+                ));
+                items.push(it(
+                    &format!("burst:host:h{k}.example"),
+                    &format!("{k} denials of h{k}.example"),
+                ));
+            }
+            items.push(it("flood", FLOOD));
+            m.message(
+                &id,
+                wel(&id, "thinking", Some(Section::Working), vec![], items),
+                b,
+            );
+        }
+        m
+    }
+
+    fn median_render_ms(m: &Model, b: Instant, n: usize) -> f64 {
+        let mut v: Vec<f64> = (0..n)
+            .map(|_| {
+                let t = Instant::now();
+                let l = lines(m, 200, 60, b);
+                assert_eq!(l.len(), 60);
+                t.elapsed().as_secs_f64() * 1000.0
+            })
+            .collect();
+        v.sort_by(|a, b| a.partial_cmp(b).unwrap());
+        v[n / 2]
+    }
+
+    // @spec DASH-PERF-002, DASH-UI-011, DASH-UI-012
+    #[test]
+    #[ignore = "reference hardware, release build: make bench"]
+    fn perf_ui_011_a_frame_of_100_sessions_with_41_items_each_within_5ms() {
+        let b = Instant::now();
+        let m = crowded(b);
+        let med = median_render_ms(&m, b, 50);
+        eprintln!("attention render: median {med:.2} ms");
+        assert!(med <= 5.0, "median {med:.2} ms");
+    }
+
+    #[test]
+    fn perf_ui_011_a_crowded_frame_in_a_debug_build() {
+        // Not the bar (above); this catches a quadratic slip in any build.
+        let b = Instant::now();
+        let m = crowded(b);
+        let relax: f64 = std::env::var("MUZZLE_PERF_RELAX")
+            .ok()
+            .and_then(|v| v.parse().ok())
+            .unwrap_or(1.0);
+        let med = median_render_ms(&m, b, 5);
+        assert!(med <= 200.0 * relax, "median {med:.1} ms");
+        // And the right answer at that size.
+        assert_eq!(
+            row(&m, "S000", b).detail,
+            "flood guard denying prompts (+40) · thinking"
+        );
+    }
+
+    // --- gap review --------------------------------------------------------------------------
+
+    // @spec DASH-UI-007
+    #[test]
+    fn ui_007_x_twice_before_the_session_answers_acks_the_same_burst_again() {
+        let b = Instant::now();
+        let mut m = one(
+            b,
+            "",
+            Some(Section::Idle),
+            vec![it("burst:host:example.org", BURST), it("guard:1", HOOK)],
+        );
+        let ack = vec![(
+            "A".to_string(),
+            ClientMsg::Ack {
+                item: "burst:host:example.org".into(),
+            },
+        )];
+        assert_eq!(sends(&m.input(Input::Char('x'), ms(b, 1))), ack);
+        assert_eq!(sends(&m.input(Input::Char('x'), ms(b, 2))), ack);
+        assert_eq!(
+            bangs(&m, ms(b, 2)).len(),
+            2,
+            "the guard item isn't hidden by the second press"
+        );
+    }
+
+    // @spec DASH-UI-013, DASH-UI-004
+    #[test]
+    fn ui_013_back_in_attention_it_enters_after_those_already_there() {
+        let b = Instant::now();
+        let mut m = Model::new();
+        m.message(
+            "G",
+            wel(
+                "G",
+                "",
+                Some(Section::Idle),
+                vec![],
+                vec![it("guard:1", HOOK)],
+            ),
+            ms(b, 0),
+        );
+        m.message(
+            "A",
+            wel(
+                "A",
+                "",
+                Some(Section::Idle),
+                vec![],
+                vec![it("guard:1", CFG)],
+            ),
+            ms(b, 1),
+        );
+        assert_eq!(m.selected().as_deref(), Some("G"));
+        m.input(Input::Char('x'), ms(b, 5));
+        m.message(
+            "G",
+            status(
+                Section::Attention,
+                "",
+                Some(Section::Idle),
+                vec![
+                    it("guard:1", HOOK),
+                    it("burst:host:x.example", "3 denials of x.example"),
+                ],
+            ),
+            ms(b, 20),
+        );
+        assert_eq!(
+            order(&m, ms(b, 21)),
+            vec![
+                (RowSection::Attention, "A".to_string()),
+                (RowSection::Attention, "G".to_string()),
+            ]
+        );
+    }
+
+    // @spec DASH-UI-013, DASH-UI-004
+    #[test]
+    fn ui_013_an_activity_flip_re_enters_at_the_flip() {
+        let b = Instant::now();
+        let mut m = Model::new();
+        m.message(
+            "G",
+            wel(
+                "G",
+                "",
+                Some(Section::Idle),
+                vec![],
+                vec![it("guard:1", HOOK)],
+            ),
+            ms(b, 0),
+        );
+        m.input(Input::Char('x'), ms(b, 5));
+        m.message(
+            "K",
+            wel("K", "", Some(Section::Idle), vec![], vec![]),
+            ms(b, 7),
+        );
+        m.message(
+            "G",
+            status(
+                Section::Attention,
+                "",
+                Some(Section::Working),
+                vec![it("guard:1", HOOK)],
+            ),
+            ms(b, 10),
+        );
+        m.message(
+            "G",
+            status(
+                Section::Attention,
+                "",
+                Some(Section::Idle),
+                vec![it("guard:1", HOOK)],
+            ),
+            ms(b, 15),
+        );
+        assert_eq!(
+            order(&m, ms(b, 16)),
+            vec![
+                (RowSection::Idle, "K".to_string()),
+                (RowSection::Idle, "G".to_string()),
+            ]
+        );
+    }
+
+    // @spec DASH-UI-011
+    #[test]
+    fn ui_011_an_idle_activity_still_shows_its_detail() {
+        // Low CPU, a command still alive: the detail isn't empty though the activity is idle.
+        let b = Instant::now();
+        let m = one(
+            b,
+            "running: x (1s)",
+            Some(Section::Idle),
+            vec![it("guard:1", HOOK)],
+        );
+        assert_eq!(row(&m, "A", b).detail, format!("{HOOK} · running: x (1s)"));
+    }
+
+    // @spec DASH-UI-011, DASH-PR-013
+    #[test]
+    fn ui_011_an_older_degraded_session_isnt_said_twice() {
+        // An older muzzle sends `audit log failing` as its detail too (choice: shown once).
+        let b = Instant::now();
+        let m = one(b, "audit log failing", None, vec![it("degraded", DEGR)]);
+        assert_eq!(row(&m, "A", b).detail, "audit log failing");
+    }
+
+    // @spec DASH-UI-011, DASH-UI-005
+    #[test]
+    fn ui_011_a_long_reason_never_hides_the_detached_marker() {
+        // Choice: the reason and activity are cut so the marker stays.
+        let b = Instant::now();
+        let mut m = Model::new();
+        let mut f = facts("A", "sa");
+        f.detached = true;
+        m.message(
+            "A",
+            ServerMsg::Welcome {
+                version: VERSION,
+                facts: f,
+                section: Section::Attention,
+                detail: "thinking".into(),
+                activity: Some(Section::Working),
+                prompts: vec![],
+                attention: vec![it("guard:1", &format!("quarantined: {}", "z".repeat(186)))],
+                feed: vec![],
+            },
+            b,
+        );
+        for w in [80u16, 120] {
+            let s = screen(&m, w, 24, b);
+            let line = s.iter().find(|l| l.contains("sa ")).expect("row");
+            assert!(line.chars().count() <= w as usize, "{w}: {line}");
+            assert!(line.trim_end().ends_with("[detached]"), "{w}: {line}");
+            // At 80 the fixed columns and the marker leave 14 characters for the detail.
+            let want = if w >= 120 {
+                "quarantined: zzz"
+            } else {
+                "quarantined: z"
+            };
+            assert!(line.contains(want), "{w}: {line}");
+        }
+    }
+
+    // @spec DASH-UI-011
+    #[test]
+    fn ui_011_at_any_width_the_row_is_a_prefix_of_the_whole_text() {
+        let b = Instant::now();
+        let full =
+            "52 denials of example.org (+1) · running: an-extremely-long-command-name-here (2m10s)";
+        let m = one(
+            b,
+            "running: an-extremely-long-command-name-here (2m10s)",
+            Some(Section::Working),
+            vec![it("burst:host:example.org", BURST), it("guard:1", HOOK)],
+        );
+        let mut seen = 0;
+        for w in 40u16..=140 {
+            let s = screen(&m, w, 24, b);
+            let line = s.iter().find(|l| l.contains("sa ")).expect("row");
+            assert!(line.chars().count() <= w as usize, "{w}: {line}");
+            if let Some(i) = line.find("52 d") {
+                seen += 1;
+                let shown = line[i..].trim_end().trim_end_matches('…');
+                assert!(full.starts_with(shown), "{w}: {shown:?}");
+            }
+        }
+        assert!(seen > 50, "the reason shows at most widths: {seen}");
+    }
+
+    // @spec DASH-UI-005
+    #[test]
+    fn ui_005_an_ended_detached_row_has_no_attach_marker() {
+        // It can't be attached any more; its summary text takes the room.
+        let b = Instant::now();
+        let mut m = Model::new();
+        let mut f = facts("A", "sa");
+        f.detached = true;
+        m.message(
+            "A",
+            ServerMsg::Welcome {
+                version: VERSION,
+                facts: f,
+                section: Section::Idle,
+                detail: String::new(),
+                activity: Some(Section::Idle),
+                prompts: vec![],
+                attention: vec![],
+                feed: vec![],
+            },
+            b,
+        );
+        m.message(
+            "A",
+            ServerMsg::Ended {
+                exit: 3,
+                summary: Summary {
+                    allowed: 240,
+                    denied: 11,
+                    prompts: 6,
+                    guard: None,
+                },
+            },
+            ms(b, 1),
+        );
+        for w in [60u16, 200] {
+            let s = screen(&m, w, 24, ms(b, 1));
+            let line = s.iter().find(|l| l.contains("sa ")).expect("row");
+            assert!(!line.contains("[detached]"), "{w}: {line}");
+            assert!(line.chars().count() <= w as usize, "{w}: {line}");
+        }
     }
 }

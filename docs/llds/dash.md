@@ -52,7 +52,7 @@ A Unix stream socket carrying newline-delimited JSON, one message per line, at m
 - `prompt.open {id, kind, class, rules, host, port, method, path, reasons, details, remaining_ms}`: the same fields and the same sanitized text as the terminal overlay, CI details included (GATE-CH-008).
 - `prompt.close {id, outcome, via}`: `via` is `terminal`, `dash` or `system` (timeout, shutdown, degraded, cancelled).
 - `feed {time, kind, ...}`: a denial (host, rule, reason code and plain reason) or a guard event (kind, path, `shared_gitdir`).
-- `status {state, detail}` (*Status*).
+- `status {state, detail, activity, attention}` (*Status*): `activity` is `working` or `idle` (*Attention*: hidden items).
 - `renamed {name, desc}`, `ended {exit, summary}`; the summary has `allowed`, `denied`, `prompts` and, when the guard acted, `guard {quarantined, reverted}` (a client prints `muzzle guard review <session>` from it).
 - On an attach connection: `attached {cols, rows}`, `out {data}` (base64, at most 16 KiB of terminal bytes each), `detached {reason, exit?}` (`reason`: `client`, `taken_over`, `ended`).
 - `error {code, message}`, followed by close for protocol errors.
@@ -128,8 +128,25 @@ Ended sessions stay at the bottom, dimmed, with their exit status and the summar
 
 - **Prompt:** until it closes.
 - **Denial burst:** 3 or more denials with the same rule (for action denials) or the same host (for network denials) within 60 s. It stays until acknowledged with `x`; after that, the same rule or host raises a new burst only from denials after the acknowledgment.
-- **Guard item:** an unresolved quarantine or revert in the session's own log (GATE-GRD-018), until `muzzle guard review` resolves it or `x` hides it in this dash. Changes to a shared git dir whose writer is unknown are shown once per repository, not pinned on one session (pending the parked guard-attribution design).
+- **Guard item:** an unresolved quarantine or revert in the session's own log (GATE-GRD-018), until the session ends or `x` hides it in this dash (a `muzzle guard review` while the session runs isn't seen by it). Changes to a shared git dir whose writer is unknown are shown once per repository, not pinned on one session (pending the parked guard-attribution design).
 - **Flood guard** active, until it ends or `F` (shift-f) is pressed; `k` stays navigation only, so moving up during a flood can't end it.
+- **Degraded audit log:** until the session ends; nothing in the dash clears it.
+
+What each item says, and what clears it, so a session never sits in Needs attention without saying why:
+
+| Item | Reason (from the session) | Clears it (shown by the dash) |
+|---|---|---|
+| Prompt | `prompt waiting` | answering it (not listed in the detail pane: prompts are shown in full) |
+| Denial burst | `52 denials of example.org`, `4 denials by rule git-push-force`: every matching denial since the burst was raised, kept current | `x clears` |
+| Guard item | `quarantined: .git/hooks/pre-commit`, `git config reverted: core.hookspath in .git/config` (relative to the project when inside it, else absolute) | `blocked; muzzle guard review after the session · x hides` (a live session doesn't see a review, so the item stays until the session ends or `x`) |
+| Flood guard | `flood guard denying prompts` | `F ends it` |
+| Degraded | `audit log failing` | (none) |
+
+- **Order:** by kind, then arrival within a kind: prompts, a degraded audit log, the flood guard, bursts, guard items. So a new prompt is never hidden behind an old burst.
+- **The row:** an attention row's detail is the first visible item's reason, `(+N)` when N more are visible, then ` · ` and the activity detail (`thinking`, `running: …`) when there is one. So a session that is busy and has a burst reads `52 denials of example.org (+1) · running: cargo test`.
+- **The detail pane:** the selected session's visible non-prompt items come first, under its name and description and above its prompts, one per line: the reason, then what clears it. Prompts are shown in full below, as before.
+- **`x`** acknowledges or hides the first visible burst or guard item, in the order listed; the next one moves up.
+- **Hidden items and the section:** the session also reports its **activity**, the section it would be in without attention items (Working or Idle). When every attention item a session has is hidden in this dash, the dash places it by its activity instead of under Needs attention. Only guard items can be hidden (bursts are cleared in the session by `ack`), so this is the guard-only case. A session that doesn't send activity (an older muzzle) stays under Needs attention.
 
 ## The Dash Process
 
@@ -143,6 +160,7 @@ Ended sessions stay at the bottom, dimmed, with their exit status and the summar
 
 ## Event Stream (inside the session)
 
+- **One denial per refused request.** The gate's `gate.decision` is the denial (it carries the rule); the proxy's network event that follows for the same request and destination isn't counted again. A denial only the proxy decides (a loopback port nobody listens on) has no gate decision and counts from its network event.
 - The supervisor keeps, per connected client, a bounded queue of 1 024 messages. The proxy, GATE and the guard hand events to a fan-out that never blocks: when a client's queue is full, that client is disconnected (`dash.disconnected` with reason `slow`), and it resyncs from `welcome` on reconnect.
 - At most 8 clients per session; a ninth gets `error {code: "busy"}`.
 - The attached terminal's output doesn't go through this queue (*Attach*: its own 1 MiB buffer, repainted on overflow).
@@ -170,6 +188,8 @@ New events: `dash.connected`, `dash.disconnected` (reason: `closed`, `slow`, `sh
 | Keys | The terminal overlay's (`o`/`s`/`a`+`Enter`/`d`) | `a` once, `s` session, `d` deny | One set of keys to learn; `a` already means "always" at the terminal. |
 | Non-interactive sessions | Wait while a dash is connected | Always deny | The point of the dash: background agents get answered. |
 | Status | Model-request, request and CPU signals; process facts as detail | Process-tree states | The tree can't tell waiting from watching (spike). |
+| Attention reasons | The session writes each item's reason; the dash adds what clears it from the item's kind | The session sends the hint too | The hints are about the dash's keys, which the session shouldn't know; the reason is a fact only the session has. User 2026-12-27: reason, then activity, on the row. |
+| Hidden guard items | The session's activity places the session when all its items are hidden | Stay under Needs attention until `muzzle guard review` | User 2026-12-27: a hidden item shouldn't keep the session pinned. |
 | Agent arguments in the registry | Command name only | Full argv | Prompts passed as arguments can hold secrets. |
 | Detach | Foreground part, then a re-executed supervisor with the reviewed policy's hash pinned | `fork` after setup; reviewing in the supervisor | A fork after the proxy's threads start is unsafe; the review needs the caller's terminal. |
 | Screen for attach | A screen model in the supervisor (`vt100` crate, MIT, depends on `vte`) | Writing our own; asking the agent to repaint (`SIGWINCH`); replaying recent raw output | Exact screen at once for any program; a full emulator is weeks of work; agents that don't repaint would show nothing; replayed bytes garble. The one new dependency. |

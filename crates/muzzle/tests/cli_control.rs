@@ -239,6 +239,13 @@ fn rig_full(interactive: bool, facts_: Facts, tune: impl FnOnce(&mut ControlConf
     }
 }
 
+fn gi(n: u64) -> sandbox_core::dash::status::GuardItem {
+    sandbox_core::dash::status::GuardItem {
+        n,
+        reason: format!("quarantined: .git/hooks/h{n}"),
+    }
+}
+
 fn rig() -> Rig {
     rig_with(false, |_| {})
 }
@@ -743,7 +750,7 @@ fn proto_004_welcome_carries_facts_status_prompts_attention_and_feed() {
     assert!(
         attention
             .iter()
-            .any(|a| a.id == format!("prompt:{}", prompts[0].id)),
+            .any(|a| a.id == format!("prompt:{}", prompts[0].id) && a.text == "prompt waiting"),
         "{attention:?}"
     );
     assert_eq!(feed.len(), FEED_KEEP);
@@ -912,6 +919,7 @@ fn proto_005_status_is_sent_on_change_only() {
         ServerMsg::Status {
             section: Section::Working,
             detail: String::new(),
+            activity: Some(Section::Working),
             attention: vec![]
         }
     );
@@ -950,6 +958,7 @@ fn proto_005_status_returns_to_idle_after_the_working_window() {
         ServerMsg::Status {
             section: Section::Idle,
             detail: String::new(),
+            activity: Some(Section::Idle),
             attention: vec![]
         }
     );
@@ -970,6 +979,7 @@ fn proto_005_model_requests_show_thinking() {
         ServerMsg::Status {
             section: Section::Working,
             detail: "thinking".into(),
+            activity: Some(Section::Working),
             attention: vec![]
         }
     );
@@ -979,6 +989,7 @@ fn proto_005_model_requests_show_thinking() {
         ServerMsg::Status {
             section: Section::Working,
             detail: String::new(),
+            activity: Some(Section::Working),
             attention: vec![]
         }
     );
@@ -1006,7 +1017,7 @@ fn proto_005_running_commands_show_in_the_detail() {
 fn proto_005_guard_items_and_flood_put_the_session_in_attention() {
     let r = rig();
     let (mut a, _) = r.client();
-    r.c().guard_items(&[4]);
+    r.c().guard_items(&[gi(4)]);
     let ServerMsg::Status {
         section, attention, ..
     } = a.until(|m| matches!(m, ServerMsg::Status { .. }))
@@ -1815,7 +1826,13 @@ fn pr_011_flood_override_over_the_socket() {
     else {
         unreachable!()
     };
-    assert!(attention.iter().any(|i| i.id == "flood"));
+    // @spec DASH-STAT-006
+    assert!(
+        attention
+            .iter()
+            .any(|i| i.id == "flood" && i.text == "flood guard denying prompts"),
+        "{attention:?}"
+    );
     a.send(&ClientMsg::FloodOverride);
     a.until(|m| matches!(m, ServerMsg::Status { attention, .. } if !attention.iter().any(|i| i.id == "flood")));
     let d = r.hooks.of(EventType::GateDecision);
@@ -1833,13 +1850,25 @@ fn pr_013_a_degraded_session_accepts_clients_but_refuses_answers() {
     r.gate.set_degraded();
     let (mut a, w) = r.client();
     let ServerMsg::Welcome {
-        section, detail, ..
+        section,
+        detail,
+        activity,
+        attention,
+        ..
     } = w
     else {
         unreachable!()
     };
     assert_eq!(section, Section::Attention);
-    assert_eq!(detail, "audit log failing");
+    assert_eq!(detail, "", "the reason is the item's, not the detail's");
+    assert_eq!(activity, Some(Section::Idle));
+    assert_eq!(
+        attention,
+        vec![AttentionItem {
+            id: "degraded".into(),
+            text: "audit log failing".into()
+        }]
+    );
     a.send(&ClientMsg::Answer {
         prompt: 1,
         choice: Choice::ApproveOnce,
@@ -1966,6 +1995,7 @@ fn stat_005_bursts_and_acks_over_the_socket() {
         ServerMsg::Status {
             section: Section::Idle,
             detail: String::new(),
+            activity: Some(Section::Idle),
             attention: vec![]
         }
     );
@@ -1975,7 +2005,7 @@ fn stat_005_bursts_and_acks_over_the_socket() {
 fn stat_005_acking_a_prompt_or_guard_item_does_not_clear_it() {
     let r = rig_with(true, |_| {});
     let (mut a, _) = r.client();
-    r.c().guard_items(&[3]);
+    r.c().guard_items(&[gi(3)]);
     a.until(|m| matches!(m, ServerMsg::Status { .. }));
     a.send(&ClientMsg::Ack {
         item: "guard:3".into(),
@@ -3007,4 +3037,484 @@ fn stop_001_stop_begins_shutdown_and_records_the_client_pid() {
         });
         c.until(|m| matches!(m, ServerMsg::Renamed { .. }));
     }
+}
+
+// ---------------------------------------------------------------------------------------------
+// DASH-STAT-006 / -007 over the socket
+
+fn status_of(m: ServerMsg) -> (Section, String, Option<Section>, Vec<AttentionItem>) {
+    match m {
+        ServerMsg::Status {
+            section,
+            detail,
+            activity,
+            attention,
+        } => (section, detail, activity, attention),
+        ServerMsg::Welcome {
+            section,
+            detail,
+            activity,
+            attention,
+            ..
+        } => (section, detail, activity, attention),
+        m => panic!("not a status: {m:?}"),
+    }
+}
+
+// @spec DASH-STAT-006, DASH-PROTO-005
+#[test]
+fn stat_006_each_further_denial_sends_the_new_count() {
+    let r = rig();
+    let (mut a, _) = r.client();
+    for n in 0..3 {
+        r.feed_denial("example.org", n);
+    }
+    let (sec, _, _, att) = status_of(
+        a.until(|m| matches!(m, ServerMsg::Status { attention, .. } if !attention.is_empty())),
+    );
+    assert_eq!(sec, Section::Attention);
+    assert_eq!(
+        att,
+        vec![AttentionItem {
+            id: "burst:host:example.org".into(),
+            text: "3 denials of example.org".into()
+        }]
+    );
+    // The 4th and 5th each send a status with the count: the attention items changed.
+    r.feed_denial("example.org", 3);
+    let (_, _, _, att) = status_of(a.until(|m| matches!(m, ServerMsg::Status { .. })));
+    assert_eq!(att[0].text, "4 denials of example.org");
+    r.feed_denial("example.org", 4);
+    let (_, _, _, att) = status_of(a.until(|m| matches!(m, ServerMsg::Status { .. })));
+    assert_eq!(att[0].text, "5 denials of example.org");
+    // A new client's welcome carries the current count.
+    let (_b, w) = r.client();
+    let (_, _, _, att) = status_of(w);
+    assert_eq!(att[0].text, "5 denials of example.org");
+}
+
+// @spec DASH-STAT-007, DASH-PROTO-004
+#[test]
+fn stat_007_welcome_and_status_carry_the_activity() {
+    let r = rig();
+    let (mut a, w) = r.client();
+    assert_eq!(
+        status_of(w),
+        (Section::Idle, String::new(), Some(Section::Idle), vec![])
+    );
+    for n in 0..3 {
+        r.feed_denial("example.org", n);
+    }
+    let (sec, _, act, _) = status_of(a.until(|m| matches!(m, ServerMsg::Status { .. })));
+    assert_eq!((sec, act), (Section::Attention, Some(Section::Idle)));
+    // A request while the burst stands: still Needs attention, now working.
+    r.c().request(9, false);
+    r.c().request_end(9);
+    let (sec, _, act, _) = status_of(a.until(|m| {
+        matches!(
+            m,
+            ServerMsg::Status {
+                activity: Some(Section::Working),
+                ..
+            }
+        )
+    }));
+    assert_eq!((sec, act), (Section::Attention, Some(Section::Working)));
+    let (_b, w) = r.client();
+    let (sec, _, act, _) = status_of(w);
+    assert_eq!((sec, act), (Section::Attention, Some(Section::Working)));
+}
+
+// @spec DASH-STAT-007, DASH-PROTO-005
+#[test]
+fn stat_007_an_activity_change_alone_sends_a_status() {
+    // Under attention, the section doesn't change when work stops: the activity does, and the
+    // dash needs it for hidden items (DASH-UI-013).
+    let r = rig();
+    let (mut a, _) = r.client();
+    r.c().guard_items(&[gi(1)]);
+    a.until(|m| matches!(m, ServerMsg::Status { .. }));
+    r.c().request(1, false);
+    r.c().request_end(1);
+    a.until(|m| {
+        matches!(
+            m,
+            ServerMsg::Status {
+                activity: Some(Section::Working),
+                ..
+            }
+        )
+    });
+    // The 10 s working window runs out with no event.
+    a.r.get_ref()
+        .set_read_timeout(Some(Duration::from_secs(15)))
+        .unwrap();
+    let t0 = Instant::now();
+    let (sec, _, act, _) = status_of(a.until(|m| {
+        matches!(
+            m,
+            ServerMsg::Status {
+                activity: Some(Section::Idle),
+                ..
+            }
+        )
+    }));
+    assert_eq!((sec, act), (Section::Attention, Some(Section::Idle)));
+    let e = t0.elapsed();
+    assert!(
+        e >= Duration::from_secs(8) && e <= Duration::from_secs(12),
+        "{e:?}"
+    );
+}
+
+// @spec DASH-STAT-006
+#[test]
+fn stat_006_guard_reasons_reach_the_dash() {
+    let r = rig();
+    let (mut a, _) = r.client();
+    r.c().guard_items(&[sandbox_core::dash::status::GuardItem {
+        n: 1,
+        reason: "git config reverted: core.hookspath in .git/config".into(),
+    }]);
+    let (_, _, _, att) = status_of(a.until(|m| matches!(m, ServerMsg::Status { .. })));
+    assert_eq!(
+        att,
+        vec![AttentionItem {
+            id: "guard:1".into(),
+            text: "git config reverted: core.hookspath in .git/config".into()
+        }]
+    );
+}
+
+// --- gap review: quiet, storms, DashLink's guard events ------------------------------------
+
+// @spec DASH-PROTO-005
+#[test]
+fn proto_005_status_stays_quiet_under_attention() {
+    // Nothing changes: no status is sent, whatever the section.
+    let r = rig();
+    let (mut a, _) = r.client();
+    r.c().guard_items(&[gi(1)]);
+    a.until(|m| matches!(m, ServerMsg::Status { .. }));
+    a.r.get_ref()
+        .set_read_timeout(Some(Duration::from_millis(2_500)))
+        .unwrap();
+    let mut l = String::new();
+    let got = a.r.read_line(&mut l);
+    assert!(got.is_err() || l.is_empty(), "no message: {l}");
+}
+
+// @spec DASH-STAT-006, DASH-PROTO-005, DASH-EVT-001
+#[test]
+fn stat_006_a_denial_storm_counts_every_one_and_keeps_the_client() {
+    let r = rig();
+    let (mut a, _) = r.client();
+    let reader = std::thread::spawn(move || {
+        a.r.get_ref()
+            .set_read_timeout(Some(Duration::from_secs(20)))
+            .unwrap();
+        loop {
+            let m = a.recv().expect("still connected");
+            if let ServerMsg::Status { attention, .. } = &m
+                && attention
+                    .iter()
+                    .any(|i| i.text == "600 denials of storm.example")
+            {
+                return a;
+            }
+        }
+    });
+    for n in 0..600 {
+        r.feed_denial("storm.example", n);
+    }
+    let _a = reader
+        .join()
+        .expect("the client saw 600 and was never dropped as slow");
+    assert!(
+        r.hooks
+            .of(EventType::DashDisconnected)
+            .iter()
+            .all(|d| d["reason"] != "slow"),
+        "{:?}",
+        r.hooks.of(EventType::DashDisconnected)
+    );
+}
+
+fn guard_event(ty: EventType, data: serde_json::Value) -> Event {
+    let serde_json::Value::Object(data) = data else {
+        unreachable!()
+    };
+    Event { ev_ns: 1, ty, data }
+}
+
+/// A rig whose project is `/P`, its Control handed to a DashLink.
+fn linked() -> (Rig, Client, Arc<muzzle_cli::dashlink::DashLink>) {
+    let mut f = facts();
+    f.project = "/P".into();
+    let mut r = rig_full(false, f, |_| {});
+    let (a, _) = r.client();
+    let link = muzzle_cli::dashlink::DashLink::new(vec![]);
+    link.set(r.control.take().unwrap());
+    (r, a, link)
+}
+
+fn guard_texts(m: &ServerMsg) -> Vec<(String, String)> {
+    match m {
+        ServerMsg::Status { attention, .. } => attention
+            .iter()
+            .filter(|i| i.id.starts_with("guard:"))
+            .map(|i| (i.id.clone(), i.text.clone()))
+            .collect(),
+        _ => vec![],
+    }
+}
+
+// @spec DASH-STAT-006
+#[test]
+fn stat_006_dashlink_names_a_revert_by_its_keys_and_file() {
+    let (_r, mut a, link) = linked();
+    link.observe(&guard_event(
+        EventType::GuardRevert,
+        serde_json::json!({"config_file": "/P/.git/config", "keys": ["core.hookspath", "core.fsmonitor"], "reason": "dangerous_key"}),
+    ));
+    let m = a.until(|m| !guard_texts(m).is_empty());
+    assert_eq!(
+        guard_texts(&m),
+        vec![(
+            "guard:1".to_string(),
+            "git config reverted: core.hookspath, core.fsmonitor in .git/config".to_string()
+        )]
+    );
+    link.observe(&guard_event(
+        EventType::GuardQuarantine,
+        serde_json::json!({"path": "/P/.git/hooks/pre-commit", "kind": "hook"}),
+    ));
+    let m = a.until(|m| guard_texts(m).len() == 2);
+    assert_eq!(guard_texts(&m)[1].1, "quarantined: .git/hooks/pre-commit");
+    // A review event is fed but raises no item.
+    link.observe(&guard_event(
+        EventType::GuardReview,
+        serde_json::json!({"path": "/P/.git/hooks/pre-commit", "outcome": "restored"}),
+    ));
+    a.until(|m| matches!(m, ServerMsg::Feed(FeedEntry { kind: FeedKind::Guard { kind, .. }, .. }) if kind == "review"));
+    a.r.get_ref()
+        .set_read_timeout(Some(Duration::from_millis(500)))
+        .unwrap();
+    let mut l = String::new();
+    let _ = a.r.read_line(&mut l);
+    assert!(!l.contains("guard:3"), "{l}");
+}
+
+// @spec DASH-STAT-006, DASH-UI-009
+#[test]
+fn stat_006_dashlink_a_non_utf8_path_is_named_not_dropped() {
+    use base64::Engine;
+    let (_r, mut a, link) = linked();
+    let raw = b"/P/.git/hooks/pre\xffcommit";
+    let b64 = base64::engine::general_purpose::STANDARD.encode(raw);
+    link.observe(&guard_event(
+        EventType::GuardQuarantine,
+        serde_json::json!({"path": {"b64": b64}, "kind": "hook"}),
+    ));
+    let m = a.until(|m| !guard_texts(m).is_empty());
+    assert_eq!(
+        guard_texts(&m),
+        vec![(
+            "guard:1".to_string(),
+            "quarantined: .git/hooks/pre\u{fffd}commit".to_string()
+        )]
+    );
+    let b64 = base64::engine::general_purpose::STANDARD.encode(b"/P/.git/con\xfeig");
+    link.observe(&guard_event(
+        EventType::GuardRevert,
+        serde_json::json!({"config_file": {"b64": b64}, "keys": ["core.pager"]}),
+    ));
+    let m = a.until(|m| guard_texts(m).len() == 2);
+    assert_eq!(
+        guard_texts(&m)[1].1,
+        "git config reverted: core.pager in .git/con\u{fffd}ig"
+    );
+}
+
+// --- one denial per refused request (DASH-PROTO-005, DASH-STAT-005) ------------------------
+
+fn denials_in(a: &mut Client, want: usize) -> Vec<FeedEntry> {
+    let mut got = vec![];
+    a.r.get_ref()
+        .set_read_timeout(Some(Duration::from_millis(800)))
+        .unwrap();
+    loop {
+        let mut l = Vec::new();
+        match a.r.read_until(b'\n', &mut l) {
+            Ok(0) | Err(_) => break,
+            Ok(_) => {
+                if let ServerMsg::Feed(e) = unwire(l.strip_suffix(b"\n").unwrap_or(&l))
+                    && matches!(e.kind, FeedKind::Denial { .. })
+                {
+                    got.push(e);
+                }
+            }
+        }
+        if got.len() > want {
+            break;
+        }
+    }
+    got
+}
+
+fn ev(ty: EventType, data: serde_json::Value) -> Event {
+    guard_event(ty, data)
+}
+
+// @spec DASH-PROTO-005, DASH-STAT-005
+#[test]
+fn proto_005_a_network_denial_the_gate_decided_is_one_feed_entry() {
+    let (_r, mut a, link) = linked();
+    for _ in 0..2 {
+        link.observe(&ev(
+            EventType::GateDecision,
+            serde_json::json!({"decision": "deny", "dest": "vuln.go.dev:443", "host": "vuln.go.dev", "kind": "network", "outcome": "deny", "port": 443, "reason": "not_allowlisted", "rules": []}),
+        ));
+        link.observe(&ev(
+            EventType::NetConnect,
+            serde_json::json!({"decision": "deny", "dest": "vuln.go.dev:443", "host": "vuln.go.dev", "reason": "not_allowlisted"}),
+        ));
+    }
+    let got = denials_in(&mut a, 2);
+    assert_eq!(got.len(), 2, "two requests, two entries: {got:?}");
+    for e in &got {
+        let FeedKind::Denial {
+            host,
+            rule,
+            reason,
+            plain,
+        } = &e.kind
+        else {
+            unreachable!()
+        };
+        assert_eq!(
+            (
+                host.as_str(),
+                rule.as_deref(),
+                reason.as_str(),
+                plain.as_str()
+            ),
+            (
+                "vuln.go.dev",
+                None,
+                "not_allowlisted",
+                "the host isn't allowed in this session"
+            )
+        );
+    }
+    // Two requests are not a burst.
+    let (_b, w) = _r_client(&_r);
+    let ServerMsg::Welcome { attention, .. } = w else {
+        unreachable!()
+    };
+    assert!(attention.is_empty(), "{attention:?}");
+}
+
+fn _r_client(r: &Rig) -> (Client, ServerMsg) {
+    r.client()
+}
+
+// @spec DASH-PROTO-005, DASH-STAT-005
+#[test]
+fn proto_005_an_action_denial_is_one_entry_keyed_by_its_rule() {
+    let (r, mut a, link) = linked();
+    for _ in 0..3 {
+        link.observe(&ev(
+            EventType::GateDecision,
+            serde_json::json!({"decision": "deny", "dest": "api.github.com:443", "host": "api.github.com", "kind": "request", "outcome": "gate_denied:github-gists", "reason": "gate_denied:github-gists", "rules": [{"action": "deny", "id": "github-gists", "layer": "builtin"}]}),
+        ));
+        link.observe(&ev(
+            EventType::NetRequest,
+            serde_json::json!({"decision": "deny", "dest": "api.github.com:443", "host": "api.github.com", "method": "POST", "path": "/gists", "reason": "gate_denied:github-gists"}),
+        ));
+    }
+    let got = denials_in(&mut a, 3);
+    assert_eq!(got.len(), 3, "{got:?}");
+    assert!(
+        got.iter().all(
+            |e| matches!(&e.kind, FeedKind::Denial { rule: Some(r), .. } if r == "github-gists")
+        )
+    );
+    // One burst, by rule; none by host.
+    let (_b, w) = r.client();
+    let ServerMsg::Welcome { attention, .. } = w else {
+        unreachable!()
+    };
+    assert_eq!(
+        attention,
+        vec![AttentionItem {
+            id: "burst:rule:github-gists".into(),
+            text: "3 denials by rule github-gists".into()
+        }]
+    );
+}
+
+// @spec DASH-PROTO-005
+#[test]
+fn proto_005_a_denial_only_the_proxy_decides_still_counts() {
+    // No gate decision (a loopback port nobody listens on): the network event is the denial.
+    let (_r, mut a, link) = linked();
+    link.observe(&ev(
+        EventType::NetRequest,
+        serde_json::json!({"decision": "deny", "dest": "127.0.0.1:18001", "host": "127.0.0.1", "reason": "loopback_not_session_listener"}),
+    ));
+    let got = denials_in(&mut a, 1);
+    assert_eq!(got.len(), 1, "{got:?}");
+    // And a gate denial for another dest doesn't swallow it.
+    link.observe(&ev(
+        EventType::GateDecision,
+        serde_json::json!({"decision": "deny", "dest": "a.example:443", "host": "a.example", "kind": "network", "outcome": "deny", "reason": "not_allowlisted", "rules": []}),
+    ));
+    link.observe(&ev(
+        EventType::NetRequest,
+        serde_json::json!({"decision": "deny", "dest": "127.0.0.1:18001", "host": "127.0.0.1", "reason": "loopback_not_session_listener"}),
+    ));
+    let got = denials_in(&mut a, 2);
+    assert_eq!(got.len(), 2, "{got:?}");
+}
+
+// @spec DASH-PROTO-005
+#[test]
+fn proto_005_an_ipv6_denial_the_gate_decided_is_one_entry() {
+    // The gate writes `dest` unbracketed, the proxy bracketed: matched by host and port.
+    let (_r, mut a, link) = linked();
+    link.observe(&ev(
+        EventType::GateDecision,
+        serde_json::json!({"decision": "deny", "dest": "2001:db8::1:443", "host": "2001:db8::1", "kind": "network", "outcome": "deny", "port": 443, "reason": "not_allowlisted", "rules": []}),
+    ));
+    link.observe(&ev(
+        EventType::NetConnect,
+        serde_json::json!({"decision": "deny", "dest": "[2001:db8::1]:443", "host": "2001:db8::1", "port": "443", "reason": "not_allowlisted"}),
+    ));
+    // Then an unrelated proxy-only denial of the same address still counts.
+    link.observe(&ev(
+        EventType::NetConnect,
+        serde_json::json!({"decision": "deny", "dest": "[2001:db8::1]:443", "host": "[2001:db8::1]", "port": "443", "reason": "loopback_not_session_listener"}),
+    ));
+    let got = denials_in(&mut a, 2);
+    assert_eq!(got.len(), 2, "{got:?}");
+}
+
+// @spec DASH-PROTO-005
+#[test]
+fn proto_005_a_gate_denial_without_its_proxy_event_expires() {
+    // A gate denial whose proxy event never came (a request that died between them) must not
+    // hide a later, unrelated denial of the same host.
+    let (_r, mut a, link) = linked();
+    link.observe(&ev(
+        EventType::GateDecision,
+        serde_json::json!({"decision": "deny", "dest": "a.example:443", "host": "a.example", "kind": "network", "outcome": "deny", "port": 443, "reason": "not_allowlisted", "rules": []}),
+    ));
+    assert_eq!(denials_in(&mut a, 1).len(), 1);
+    std::thread::sleep(Duration::from_millis(5_200));
+    link.observe(&ev(
+        EventType::NetRequest,
+        serde_json::json!({"decision": "deny", "dest": "a.example:443", "host": "a.example", "port": "443", "reason": "host_mismatch"}),
+    ));
+    assert_eq!(denials_in(&mut a, 1).len(), 1, "counted, not swallowed");
 }

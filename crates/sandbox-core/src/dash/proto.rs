@@ -166,6 +166,9 @@ pub enum ServerMsg {
         facts: Facts,
         section: Section,
         detail: String,
+        /// The section without attention items: Working or Idle (DASH-STAT-007); `None`
+        /// from a muzzle that doesn't send it.
+        activity: Option<Section>,
         prompts: Vec<PromptInfo>,
         attention: Vec<AttentionItem>,
         feed: Vec<FeedEntry>,
@@ -180,6 +183,8 @@ pub enum ServerMsg {
     Status {
         section: Section,
         detail: String,
+        /// As in `Welcome` (DASH-STAT-007).
+        activity: Option<Section>,
         attention: Vec<AttentionItem>,
     },
     Renamed {
@@ -643,6 +648,25 @@ fn section_from(o: &Map<String, Value>) -> Result<Section, ProtoError> {
         .ok_or(ProtoError::BadField("section"))
 }
 
+/// Add `activity` (`working` or `idle`) to a status object; left out when unknown, and never
+/// `attention` (DASH-STAT-007).
+fn with_activity(mut v: Value, activity: Option<Section>) -> Value {
+    if let (Some(a @ (Section::Working | Section::Idle)), Some(o)) = (activity, v.as_object_mut()) {
+        o.insert("activity".into(), json!(a.as_str()));
+    }
+    v
+}
+
+/// `activity`: absent or `null` is none; `working` or `idle`; anything else is an error.
+fn activity_from(o: &Map<String, Value>) -> Result<Option<Section>, ProtoError> {
+    match o.get("activity") {
+        None | Some(Value::Null) => Ok(None),
+        Some(Value::String(s)) if s == "working" => Ok(Some(Section::Working)),
+        Some(Value::String(s)) if s == "idle" => Ok(Some(Section::Idle)),
+        Some(_) => Err(ProtoError::BadField("activity")),
+    }
+}
+
 /// One server message as a line, newline included.
 // @spec DASH-PROTO-005
 pub fn encode_server(m: &ServerMsg) -> Vec<u8> {
@@ -652,19 +676,23 @@ pub fn encode_server(m: &ServerMsg) -> Vec<u8> {
             facts,
             section,
             detail,
+            activity,
             prompts,
             attention,
             feed,
-        } => json!({
-            "type": "welcome",
-            "version": version_str(*version),
-            "facts": facts_value(facts),
-            "section": section.as_str(),
-            "detail": detail,
-            "prompts": prompts.iter().map(prompt_value).collect::<Vec<_>>(),
-            "attention": attention_value(attention),
-            "feed": feed.iter().map(feed_value).collect::<Vec<_>>(),
-        }),
+        } => with_activity(
+            json!({
+                "type": "welcome",
+                "version": version_str(*version),
+                "facts": facts_value(facts),
+                "section": section.as_str(),
+                "detail": detail,
+                "prompts": prompts.iter().map(prompt_value).collect::<Vec<_>>(),
+                "attention": attention_value(attention),
+                "feed": feed.iter().map(feed_value).collect::<Vec<_>>(),
+            }),
+            *activity,
+        ),
         ServerMsg::PromptOpen(p) => {
             let mut o = Map::new();
             o.insert("type".into(), json!("prompt.open"));
@@ -683,11 +711,15 @@ pub fn encode_server(m: &ServerMsg) -> Vec<u8> {
         ServerMsg::Status {
             section,
             detail,
+            activity,
             attention,
-        } => json!({
-            "type": "status", "section": section.as_str(), "detail": detail,
-            "attention": attention_value(attention),
-        }),
+        } => with_activity(
+            json!({
+                "type": "status", "section": section.as_str(), "detail": detail,
+                "attention": attention_value(attention),
+            }),
+            *activity,
+        ),
         ServerMsg::Renamed { name, desc } => json!({"type": "renamed", "name": name, "desc": desc}),
         ServerMsg::Ended { exit, summary } => {
             let mut s = json!({"allowed": summary.allowed, "denied": summary.denied, "prompts": summary.prompts});
@@ -728,6 +760,7 @@ pub fn parse_server(line: &[u8]) -> Result<ServerMsg, ProtoError> {
             facts: facts_from(obj(o.get("facts").unwrap_or(&Value::Null), "facts")?)?,
             section: section_from(&o)?,
             detail: get_str(&o, "detail")?.into(),
+            activity: activity_from(&o)?,
             prompts: list("prompts")?
                 .iter()
                 .map(|v| prompt_from(obj(v, "prompts")?))
@@ -752,6 +785,7 @@ pub fn parse_server(line: &[u8]) -> Result<ServerMsg, ProtoError> {
         "status" => ServerMsg::Status {
             section: section_from(&o)?,
             detail: get_str(&o, "detail")?.into(),
+            activity: activity_from(&o)?,
             attention: attention_from(&o)?,
         },
         "renamed" => ServerMsg::Renamed {

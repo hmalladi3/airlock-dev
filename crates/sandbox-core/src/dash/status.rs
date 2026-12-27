@@ -22,6 +22,50 @@ pub enum DenialKey {
     Host(String),
 }
 
+/// An unresolved guard item of the session's own, with its reason (DASH-STAT-006).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct GuardItem {
+    pub n: u64,
+    pub reason: String,
+}
+
+/// A guard item's reason: `quarantined: <path>` or `git config reverted: <keys> in <path>`,
+/// the path relative to `project` when inside it (DASH-STAT-006).
+// @spec DASH-STAT-006
+pub fn guard_reason(kind: &str, path: &str, keys: &[String], project: &std::path::Path) -> String {
+    let shown = if path.is_empty() {
+        "(path not recorded)".to_string()
+    } else {
+        inside(path, project).unwrap_or_else(|| path.to_string())
+    };
+    match kind {
+        "quarantine" => format!("quarantined: {shown}"),
+        "revert" if keys.is_empty() => format!("git config reverted: {shown}"),
+        "revert" => format!("git config reverted: {} in {shown}", keys.join(", ")),
+        _ => format!("guarded: {shown}"),
+    }
+}
+
+/// `path` relative to `project` when it lies strictly inside it, by whole components and
+/// without normalizing `.` or `..` (a path holding them is shown as recorded).
+fn inside(path: &str, project: &std::path::Path) -> Option<String> {
+    use std::path::Component;
+    let p = std::path::Path::new(path);
+    if p.components()
+        .any(|c| matches!(c, Component::CurDir | Component::ParentDir))
+        || path.contains("/./")
+        || path.ends_with("/.")
+    {
+        return None;
+    }
+    let rest = p.strip_prefix(project).ok()?;
+    let rel = rest.to_str()?;
+    (!rel.is_empty()).then(|| rel.to_string())
+}
+
+/// The longest attention reason (DASH-STAT-006).
+pub const REASON_CAP: usize = 200;
+
 /// How many CPU samples are kept (one a second while a dash is connected).
 const CPU_KEEP: usize = 64;
 
@@ -36,7 +80,8 @@ pub struct Tracker {
     procs: HashMap<i32, (String, Instant)>,
     /// Denials since the last acknowledgment, by key.
     denials: HashMap<DenialKey, VecDeque<Instant>>,
-    degraded: bool,
+    /// A raised burst's count: every matching denial since it was raised (DASH-STAT-006).
+    raised: HashMap<DenialKey, usize>,
     /// Attention items in the order they arose.
     items: Vec<AttentionItem>,
 }
@@ -72,6 +117,12 @@ impl Tracker {
                 id: id.into(),
                 text: text.into(),
             }),
+            // A new text (a burst's count) keeps the item's place.
+            (true, Some(p)) => {
+                if self.items[p].text != text {
+                    self.items[p].text = text.into();
+                }
+            }
             (false, Some(p)) => {
                 self.items.remove(p);
             }
@@ -125,14 +176,23 @@ impl Tracker {
         while q.len() > BURST_COUNT {
             q.pop_front();
         }
-        if q.len() >= BURST_COUNT {
+        let n = if let Some(n) = self.raised.get_mut(&key) {
+            *n += 1;
+            Some(*n)
+        } else if q.len() >= BURST_COUNT {
+            self.raised.insert(key.clone(), BURST_COUNT);
+            Some(BURST_COUNT)
+        } else {
+            None
+        };
+        if let Some(n) = n {
             let text = match &key {
-                DenialKey::Rule(r) => format!("{BURST_COUNT}+ denials by rule {r} within a minute"),
-                DenialKey::Host(h) => format!("{BURST_COUNT}+ denials of {h} within a minute"),
+                DenialKey::Rule(r) => format!("{n} denials by rule {r}"),
+                DenialKey::Host(h) => format!("{n} denials of {h}"),
             };
             self.set_item(
                 &burst_id(&key),
-                &crate::gate::ui::sanitize(&text, 200),
+                &crate::gate::ui::sanitize(&text, REASON_CAP),
                 true,
             );
         }
@@ -150,6 +210,7 @@ impl Tracker {
         let key = self.denials.keys().find(|k| burst_id(k) == item).cloned();
         if let Some(k) = key {
             self.denials.remove(&k);
+            self.raised.remove(&k);
         }
         true
     }
@@ -159,31 +220,26 @@ impl Tracker {
             .iter()
             .map(|i| AttentionItem {
                 id: format!("prompt:{i}"),
-                text: format!("prompt {i} is waiting for an answer"),
+                text: "prompt waiting".into(),
             })
             .collect();
         self.replace("prompt:", want);
     }
     /// Unresolved guard items of the session's own (their numbers).
-    pub fn set_guard(&mut self, items: &[u64]) {
+    pub fn set_guard(&mut self, items: &[GuardItem]) {
         let want = items
             .iter()
-            .map(|i| AttentionItem {
-                id: format!("guard:{i}"),
-                text: format!("guard item {i} is unresolved (muzzle guard)"),
+            .map(|g| AttentionItem {
+                id: format!("guard:{}", g.n),
+                text: crate::gate::ui::sanitize(&g.reason, REASON_CAP),
             })
             .collect();
         self.replace("guard:", want);
     }
     pub fn set_flood(&mut self, on: bool) {
-        self.set_item(
-            "flood",
-            "the flood guard is denying prompts (F to end it)",
-            on,
-        );
+        self.set_item("flood", "flood guard denying prompts", on);
     }
     pub fn set_degraded(&mut self, on: bool) {
-        self.degraded = on;
         self.set_item("degraded", "audit log failing", on);
     }
 
@@ -208,9 +264,8 @@ impl Tracker {
     /// The section and detail at `now` (DASH-STAT-001, -003).
     // @spec DASH-STAT-001, DASH-STAT-003
     pub fn status(&self, now: Instant) -> (Section, String) {
-        if self.degraded {
-            return (Section::Attention, "audit log failing".into());
-        }
+        // A degraded log is an attention item like any other: its reason is the item's, and
+        // the detail stays the activity's (DASH-PR-013).
         let detail = if !self.models.is_empty() {
             "thinking".to_string()
         } else {
@@ -229,7 +284,15 @@ impl Tracker {
         };
         let section = if !self.items.is_empty() {
             Section::Attention
-        } else if !self.models.is_empty()
+        } else {
+            self.activity(now)
+        };
+        (section, detail)
+    }
+    /// The section without attention items: Working or Idle (DASH-STAT-007).
+    // @spec DASH-STAT-007
+    pub fn activity(&self, now: Instant) -> Section {
+        if !self.models.is_empty()
             || self
                 .last_request
                 .is_some_and(|t| now.saturating_duration_since(t) < WORKING_WINDOW)
@@ -238,8 +301,7 @@ impl Tracker {
             Section::Working
         } else {
             Section::Idle
-        };
-        (section, detail)
+        }
     }
     /// The attention items, in the order they arose.
     pub fn attention(&self) -> Vec<AttentionItem> {

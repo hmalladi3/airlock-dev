@@ -1600,6 +1600,160 @@ fn stat_004_a_busy_agent_shows_as_working_from_its_cpu() -> Result<(), Failed> {
 }
 
 // ---------------------------------------------------------------------------------------------
+// Attention reasons end to end (DASH-STAT-006, DASH-STAT-007)
+
+/// An executable shell script in the project, for `run /bin/sh <it>`.
+fn sh_script(w: &World, name: &str, body: &str) -> PathBuf {
+    let p = w.proj.join(name);
+    std::fs::write(&p, format!("#!/bin/sh\n{body}\n")).unwrap();
+    std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755)).unwrap();
+    p
+}
+
+fn items_of(m: &ServerMsg) -> Vec<AttentionItem> {
+    match m {
+        ServerMsg::Status { attention, .. } | ServerMsg::Welcome { attention, .. } => {
+            attention.clone()
+        }
+        _ => vec![],
+    }
+}
+
+// @spec DASH-STAT-006, DASH-STAT-007, DASH-STAT-005
+fn stat_006_a_real_burst_counts_each_denial() -> Result<(), Failed> {
+    let w = world();
+    // Unknown hosts refused at once (the default), so each curl is one network denial.
+    let cfg = w.home.join(".config/muzzle/config.toml");
+    let c0 = std::fs::read_to_string(&cfg).unwrap();
+    std::fs::write(
+        &cfg,
+        c0.replace("unknown = \"prompt\"", "unknown = \"deny\""),
+    )
+    .unwrap();
+    let go = Hold::new(&w, "go");
+    let done = Hold::new(&w, "done");
+    let script = sh_script(
+        &w,
+        "burst.sh",
+        &format!(
+            "for i in 1 2 3 4 5; do /usr/bin/curl -s --max-time 5 https://burst-e2e.example/ >/dev/null 2>&1; done\n: > {}\nsleep 3",
+            done.0.display()
+        ),
+    );
+    let c = spawn(
+        &w,
+        &[],
+        &["--non-interactive"],
+        &format!("{} ; run /bin/sh {}", go.script(), script.display()),
+    );
+    let run = w.run_dir();
+    let id = wait_sock(&run, &[])?;
+    let tok = token::create_or_read(&w.state()).unwrap();
+    let mut a = Client::connect(&run.join(format!("{id}.sock")), &tok);
+    a.until(|m| matches!(m, ServerMsg::Welcome { .. }));
+    go.release();
+    // Set-up check: the denials happen and raise the burst at all.
+    let raised = a.until(|m| {
+        items_of(m)
+            .iter()
+            .any(|i| i.id == "burst:host:burst-e2e.example")
+    });
+    check(raised.is_some(), "the burst was raised (set-up)")?;
+    if items_of(raised.as_ref().unwrap())[0].text == "5 denials of burst-e2e.example" {
+        return Err("raised at 5: the count isn't the denials since the 3rd".into());
+    }
+    let five = a.until(|m| {
+        items_of(m)
+            .iter()
+            .any(|i| i.text == "5 denials of burst-e2e.example")
+    });
+    check(five.is_some(), "the count reached 5")?;
+    let Some(ServerMsg::Status {
+        section,
+        activity,
+        attention,
+        ..
+    }) = five
+    else {
+        return Err("not a status".into());
+    };
+    check(section == Section::Attention, format!("{section:?}"))?;
+    check(
+        matches!(activity, Some(Section::Working) | Some(Section::Idle)),
+        format!("activity sent: {activity:?}"),
+    )?;
+    check(
+        attention.len() == 1 && attention[0].id == "burst:host:burst-e2e.example",
+        format!("{attention:?}"),
+    )?;
+    eventually("the script finished", || done.0.exists())?;
+    // A dash that connects now sees the same count in its welcome.
+    let mut b = Client::connect(&run.join(format!("{id}.sock")), &tok);
+    let w2 = b.until(|m| matches!(m, ServerMsg::Welcome { .. })).unwrap();
+    check(
+        items_of(&w2)
+            .iter()
+            .any(|i| i.text == "5 denials of burst-e2e.example"),
+        format!("{w2:?}"),
+    )?;
+    drop((a, b));
+    finish(c);
+    Ok(())
+}
+
+// @spec DASH-STAT-006
+fn stat_006_real_guard_items_say_what_happened() -> Result<(), Failed> {
+    let w = world();
+    std::fs::create_dir_all(w.proj.join(".git/hooks")).unwrap();
+    std::fs::write(w.proj.join(".git/config"), "[core]\n\tbare = false\n").unwrap();
+    std::fs::write(w.proj.join(".git/HEAD"), "ref: refs/heads/main\n").unwrap();
+    let go = Hold::new(&w, "go");
+    let script = sh_script(
+        &w,
+        "guard.sh",
+        &format!(
+            "printf '#!/bin/sh\\necho owned\\n' > {p}/.git/hooks/pre-commit\nchmod +x {p}/.git/hooks/pre-commit\nprintf '\\thooksPath = /tmp/evil\\n' >> {p}/.git/config\nsleep 4",
+            p = w.proj.display()
+        ),
+    );
+    let c = spawn(
+        &w,
+        &[],
+        &["--non-interactive"],
+        &format!("{} ; run /bin/sh {}", go.script(), script.display()),
+    );
+    let run = w.run_dir();
+    let id = wait_sock(&run, &[])?;
+    let tok = token::create_or_read(&w.state()).unwrap();
+    let mut a = Client::connect(&run.join(format!("{id}.sock")), &tok);
+    a.until(|m| matches!(m, ServerMsg::Welcome { .. }));
+    go.release();
+    let both = a.until(|m| {
+        items_of(m)
+            .iter()
+            .filter(|i| i.id.starts_with("guard:"))
+            .count()
+            == 2
+    });
+    let Some(m) = both else {
+        return Err("two guard items never arrived".into());
+    };
+    let mut texts: Vec<String> = items_of(&m).into_iter().map(|i| i.text).collect();
+    texts.sort();
+    check(
+        texts
+            == vec![
+                "git config reverted: core.hookspath in .git/config".to_string(),
+                "quarantined: .git/hooks/pre-commit".to_string(),
+            ],
+        format!("{texts:?}"),
+    )?;
+    drop(a);
+    finish(c);
+    Ok(())
+}
+
+// ---------------------------------------------------------------------------------------------
 // Non-functional (ignored: reference hardware, `make bench`)
 
 /// How much longer a test session lives on a slow CI runner (MUZZLE_PERF_RELAX, at most 4×), so
@@ -1706,6 +1860,14 @@ fn main() {
         Trial::test(name, f).with_ignored_flag(true)
     };
     muzzle_testkit::main(vec![
+        t(
+            "stat_006_a_real_burst_counts_each_denial",
+            stat_006_a_real_burst_counts_each_denial,
+        ),
+        t(
+            "stat_006_real_guard_items_say_what_happened",
+            stat_006_real_guard_items_say_what_happened,
+        ),
         t(
             "reg_001_004_entries_and_facts",
             reg_001_004_entries_and_facts,

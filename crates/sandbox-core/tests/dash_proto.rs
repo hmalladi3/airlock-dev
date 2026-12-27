@@ -487,6 +487,7 @@ fn all_server() -> Vec<ServerMsg> {
             facts: facts(),
             section: Section::Attention,
             detail: "thinking".into(),
+            activity: Some(Section::Working),
             prompts: vec![net_prompt(), action_prompt()],
             attention: vec![AttentionItem {
                 id: "prompt:3".into(),
@@ -530,12 +531,24 @@ fn all_server() -> Vec<ServerMsg> {
         ServerMsg::Status {
             section: Section::Working,
             detail: "running: cargo (2m10s)".into(),
+            activity: Some(Section::Working),
             attention: vec![],
         },
         ServerMsg::Status {
             section: Section::Idle,
             detail: String::new(),
+            activity: Some(Section::Idle),
             attention: vec![],
+        },
+        // From a muzzle that doesn't send activity.
+        ServerMsg::Status {
+            section: Section::Attention,
+            detail: String::new(),
+            activity: None,
+            attention: vec![AttentionItem {
+                id: "guard:1".into(),
+                text: "quarantined: .git/hooks/pre-commit".into(),
+            }],
         },
         ServerMsg::Renamed {
             name: "api".into(),
@@ -561,7 +574,7 @@ fn all_server() -> Vec<ServerMsg> {
 #[test]
 fn proto_005_server_messages_round_trip_as_single_lines() {
     let all = all_server();
-    assert_eq!(all.len(), 9);
+    assert_eq!(all.len(), 10);
     for m in all {
         let bytes = encode_server(&m);
         let _ = line_json(&bytes);
@@ -588,6 +601,7 @@ fn proto_005_welcome_on_the_wire() {
             },
             "section": "attention",
             "detail": "thinking",
+            "activity": "working",
             "prompts": [
                 {"id": 3, "kind": "network", "class": null, "rules": [], "host": "example.org",
                  "port": 443, "method": null, "path": null,
@@ -619,22 +633,28 @@ fn proto_005_prompt_close_status_renamed_ended_error_on_the_wire() {
     );
     assert_eq!(
         line_json(&encode_server(&s[4])),
-        json!({"type": "status", "section": "working", "detail": "running: cargo (2m10s)", "attention": []})
+        json!({"type": "status", "section": "working", "detail": "running: cargo (2m10s)", "activity": "working", "attention": []})
     );
     assert_eq!(
         line_json(&encode_server(&s[5])),
-        json!({"type": "status", "section": "idle", "detail": "", "attention": []})
+        json!({"type": "status", "section": "idle", "detail": "", "activity": "idle", "attention": []})
     );
+    // No activity: the key is left out, as an older muzzle sends it.
     assert_eq!(
         line_json(&encode_server(&s[6])),
-        json!({"type": "renamed", "name": "api", "desc": ""})
+        json!({"type": "status", "section": "attention", "detail": "",
+               "attention": [{"id": "guard:1", "text": "quarantined: .git/hooks/pre-commit"}]})
     );
     assert_eq!(
         line_json(&encode_server(&s[7])),
-        json!({"type": "ended", "exit": 3, "summary": {"allowed": 240, "denied": 11, "prompts": 6}})
+        json!({"type": "renamed", "name": "api", "desc": ""})
     );
     assert_eq!(
         line_json(&encode_server(&s[8])),
+        json!({"type": "ended", "exit": 3, "summary": {"allowed": 240, "denied": 11, "prompts": 6}})
+    );
+    assert_eq!(
+        line_json(&encode_server(&s[9])),
         json!({"type": "error", "code": "closed", "message": "prompt 3 is already answered"})
     );
 }
@@ -1090,5 +1110,110 @@ fn proto_005_a_bad_guard_object_is_refused() {
             Err(ProtoError::BadField("guard")),
             "guard {g}"
         );
+    }
+}
+
+// @spec DASH-STAT-007, DASH-PROTO-005
+#[test]
+fn stat_007_activity_on_the_wire_parses_and_is_optional() {
+    let parse = |j: serde_json::Value| parse_server(j.to_string().as_bytes());
+    let base = json!({"type": "status", "section": "attention", "detail": "", "attention": []});
+    for (v, want) in [
+        ("working", Some(Section::Working)),
+        ("idle", Some(Section::Idle)),
+    ] {
+        let mut j = base.clone();
+        j["activity"] = json!(v);
+        let ServerMsg::Status { activity, .. } = parse(j).unwrap() else {
+            unreachable!()
+        };
+        assert_eq!(activity, want, "{v}");
+    }
+    // Absent (an older muzzle) and null: none.
+    let ServerMsg::Status { activity, .. } = parse(base.clone()).unwrap() else {
+        unreachable!()
+    };
+    assert_eq!(activity, None);
+    let mut j = base.clone();
+    j["activity"] = serde_json::Value::Null;
+    let ServerMsg::Status { activity, .. } = parse(j).unwrap() else {
+        unreachable!()
+    };
+    assert_eq!(activity, None);
+    // Activity is never attention, and any other value is a protocol error, like a bad section.
+    for bad in [
+        json!("attention"),
+        json!("busy"),
+        json!(""),
+        json!(1),
+        json!(["idle"]),
+    ] {
+        let mut j = base.clone();
+        j["activity"] = bad.clone();
+        assert!(parse(j).is_err(), "{bad}");
+    }
+    // The same in welcome.
+    let mut w = line_json(&encode_server(&all_server()[0]));
+    w["activity"] = json!("idle");
+    let ServerMsg::Welcome { activity, .. } = parse(w.clone()).unwrap() else {
+        unreachable!()
+    };
+    assert_eq!(activity, Some(Section::Idle));
+    w.as_object_mut().unwrap().remove("activity");
+    let ServerMsg::Welcome { activity, .. } = parse(w.clone()).unwrap() else {
+        unreachable!()
+    };
+    assert_eq!(activity, None);
+    w["activity"] = json!("attention");
+    assert!(parse(w).is_err());
+}
+
+// @spec DASH-STAT-007
+#[test]
+fn stat_007_an_encoder_never_sends_attention_as_activity() {
+    // A sender holding Some(Attention) (a bug) must not put it on the wire: it is left out.
+    let m = ServerMsg::Status {
+        section: Section::Attention,
+        detail: String::new(),
+        activity: Some(Section::Attention),
+        attention: vec![],
+    };
+    let v = line_json(&encode_server(&m));
+    assert!(v.get("activity").is_none(), "{v}");
+}
+
+// @spec DASH-STAT-007, DASH-PROTO-004
+#[test]
+fn stat_007_welcome_without_activity_leaves_the_key_out() {
+    for act in [None, Some(Section::Attention)] {
+        let ServerMsg::Welcome {
+            version,
+            facts,
+            section,
+            detail,
+            prompts,
+            attention,
+            feed,
+            ..
+        } = all_server().remove(0)
+        else {
+            unreachable!()
+        };
+        let m = ServerMsg::Welcome {
+            version,
+            facts,
+            section,
+            detail,
+            activity: act,
+            prompts,
+            attention,
+            feed,
+        };
+        let v = line_json(&encode_server(&m));
+        assert!(v.get("activity").is_none(), "{act:?}: {v}");
+        if act.is_none() {
+            let b = encode_server(&m);
+            assert_eq!(parse_server(&b[..b.len() - 1]).unwrap(), m, "round trip");
+        }
     }
 }

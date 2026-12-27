@@ -10,6 +10,13 @@ fn at(base: Instant, ms: u64) -> Instant {
     base + Duration::from_millis(ms)
 }
 
+fn g(n: u64) -> GuardItem {
+    GuardItem {
+        n,
+        reason: format!("quarantined: .git/hooks/h{n}"),
+    }
+}
+
 fn ids(t: &Tracker) -> Vec<String> {
     t.attention().into_iter().map(|a| a.id).collect()
 }
@@ -115,7 +122,7 @@ fn stat_001_every_open_prompt_is_an_item_oldest_first() {
 fn stat_001_an_unresolved_guard_item_is_attention() {
     let b = Instant::now();
     let mut t = Tracker::new();
-    t.set_guard(&[1, 2]);
+    t.set_guard(&[g(1), g(2)]);
     assert_eq!(t.status(b).0, Section::Attention);
     assert_eq!(ids(&t), vec!["guard:1", "guard:2"]);
     t.set_guard(&[]);
@@ -138,7 +145,7 @@ fn stat_001_items_keep_the_order_they_arose_in() {
     let b = Instant::now();
     let mut t = Tracker::new();
     t.set_flood(true);
-    t.set_guard(&[5]);
+    t.set_guard(&[g(5)]);
     for i in 0..3 {
         t.denial(DenialKey::Host("x.example".into()), at(b, i));
     }
@@ -159,11 +166,12 @@ fn pr_013_a_degraded_log_is_attention_with_its_detail() {
     let mut t = Tracker::new();
     t.model_start(1, b);
     t.set_degraded(true);
-    assert_eq!(
-        t.status(b),
-        (Section::Attention, "audit log failing".into())
-    );
+    // The reason is the item's; the detail stays the activity's, so the row doesn't say it
+    // twice (DASH-UI-011).
+    assert_eq!(t.status(b), (Section::Attention, "thinking".into()));
     assert_eq!(ids(&t), vec!["degraded"]);
+    assert_eq!(t.attention()[0].text, "audit log failing");
+    assert_eq!(t.activity(b), Section::Working);
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -432,4 +440,473 @@ fn stat_005_constants() {
     assert_eq!(BURST_WINDOW, Duration::from_secs(60));
     assert_eq!(WORKING_WINDOW, Duration::from_secs(10));
     assert_eq!(CPU_SHARE, 0.02);
+}
+
+// ---------------------------------------------------------------------------------------------
+// DASH-STAT-006: what each item says
+
+fn text_of(t: &Tracker, id: &str) -> String {
+    t.attention()
+        .into_iter()
+        .find(|a| a.id == id)
+        .unwrap_or_else(|| panic!("no item {id}: {:?}", t.attention()))
+        .text
+}
+
+fn host(t: &mut Tracker, h: &str, at: Instant) {
+    t.denial(DenialKey::Host(h.into()), at);
+}
+
+// @spec DASH-STAT-006
+#[test]
+fn stat_006_a_prompt_says_prompt_waiting() {
+    let mut t = Tracker::new();
+    t.set_prompts(&[2, 9]);
+    assert_eq!(text_of(&t, "prompt:2"), "prompt waiting");
+    assert_eq!(text_of(&t, "prompt:9"), "prompt waiting");
+}
+
+// @spec DASH-STAT-006
+#[test]
+fn stat_006_a_network_burst_counts_its_denials() {
+    let b = Instant::now();
+    let mut t = Tracker::new();
+    for i in 0..3 {
+        host(&mut t, "example.org", at(b, i));
+    }
+    assert_eq!(
+        text_of(&t, "burst:host:example.org"),
+        "3 denials of example.org"
+    );
+    host(&mut t, "example.org", at(b, 10));
+    assert_eq!(
+        text_of(&t, "burst:host:example.org"),
+        "4 denials of example.org"
+    );
+    // longrun: 52 of them.
+    for i in 0..48 {
+        host(&mut t, "example.org", at(b, 20 + i));
+    }
+    assert_eq!(
+        text_of(&t, "burst:host:example.org"),
+        "52 denials of example.org"
+    );
+}
+
+// @spec DASH-STAT-006
+#[test]
+fn stat_006_the_count_keeps_going_past_the_window() {
+    // Raised by three within a minute; each later denial counts, however late (since the burst
+    // was raised, not within 60 s).
+    let b = Instant::now();
+    let mut t = Tracker::new();
+    for ms in [0, 1, 2] {
+        host(&mut t, "x.example", at(b, ms));
+    }
+    host(&mut t, "x.example", at(b, 600_000));
+    host(&mut t, "x.example", at(b, 3_600_000));
+    assert_eq!(
+        text_of(&t, "burst:host:x.example"),
+        "5 denials of x.example"
+    );
+}
+
+// @spec DASH-STAT-006
+#[test]
+fn stat_006_denials_before_the_burst_outside_the_window_dont_count() {
+    // Two old denials fell out of the window; the burst is raised by the next three.
+    let b = Instant::now();
+    let mut t = Tracker::new();
+    host(&mut t, "x.example", at(b, 0));
+    host(&mut t, "x.example", at(b, 1));
+    for ms in [120_000, 120_001, 120_002] {
+        host(&mut t, "x.example", at(b, ms));
+    }
+    assert_eq!(
+        text_of(&t, "burst:host:x.example"),
+        "3 denials of x.example"
+    );
+}
+
+// @spec DASH-STAT-006
+#[test]
+fn stat_006_an_action_burst_names_its_rule() {
+    let b = Instant::now();
+    let mut t = Tracker::new();
+    for i in 0..4 {
+        t.denial(DenialKey::Rule("git-push-force".into()), at(b, i));
+    }
+    assert_eq!(
+        text_of(&t, "burst:rule:git-push-force"),
+        "4 denials by rule git-push-force"
+    );
+}
+
+// @spec DASH-STAT-006
+#[test]
+fn stat_006_other_keys_dont_change_a_bursts_count() {
+    let b = Instant::now();
+    let mut t = Tracker::new();
+    for i in 0..3 {
+        host(&mut t, "a.example", at(b, i));
+    }
+    host(&mut t, "b.example", at(b, 5));
+    t.denial(DenialKey::Rule("a.example".into()), at(b, 6));
+    assert_eq!(
+        text_of(&t, "burst:host:a.example"),
+        "3 denials of a.example"
+    );
+}
+
+// @spec DASH-STAT-006, DASH-STAT-005
+#[test]
+fn stat_006_after_an_ack_the_count_starts_again() {
+    let b = Instant::now();
+    let mut t = Tracker::new();
+    for i in 0..52 {
+        host(&mut t, "x.example", at(b, i));
+    }
+    assert!(t.ack("burst:host:x.example", at(b, 100)));
+    for i in 0..3 {
+        host(&mut t, "x.example", at(b, 200 + i));
+    }
+    assert_eq!(
+        text_of(&t, "burst:host:x.example"),
+        "3 denials of x.example"
+    );
+}
+
+// @spec DASH-STAT-006
+#[test]
+fn stat_006_a_growing_count_keeps_the_items_id_and_place() {
+    // The dash keys acks and hidden items by ID, and orders by arrival: a new count must not
+    // make it a new item.
+    let b = Instant::now();
+    let mut t = Tracker::new();
+    for i in 0..3 {
+        host(&mut t, "x.example", at(b, i));
+    }
+    t.set_flood(true);
+    host(&mut t, "x.example", at(b, 10));
+    assert_eq!(ids(&t), vec!["burst:host:x.example", "flood"]);
+}
+
+// @spec DASH-STAT-006, DASH-UI-009
+#[test]
+fn stat_006_security_burst_reasons_are_escaped_and_capped() {
+    let b = Instant::now();
+    let mut t = Tracker::new();
+    let evil = "evil\x1b]0;pwned\x07\u{202e}.example";
+    for i in 0..3 {
+        host(&mut t, evil, at(b, i));
+    }
+    let text = t.attention()[0].text.clone();
+    assert!(
+        !text.contains('\x1b') && !text.contains('\x07') && !text.contains('\u{202e}'),
+        "{text:?}"
+    );
+    assert!(text.starts_with("3 denials of evil"), "{text}");
+    let long = "r".repeat(500);
+    for i in 0..3 {
+        t.denial(DenialKey::Rule(long.clone()), at(b, 10 + i));
+    }
+    let text = t.attention()[1].text.clone();
+    assert_eq!(text.chars().count(), 200, "{text}");
+    assert!(text.starts_with("3 denials by rule rrr"), "{text}");
+}
+
+// @spec DASH-STAT-006
+#[test]
+fn stat_006_flood_and_degraded_say_so() {
+    let mut t = Tracker::new();
+    t.set_flood(true);
+    t.set_degraded(true);
+    assert_eq!(text_of(&t, "flood"), "flood guard denying prompts");
+    assert_eq!(text_of(&t, "degraded"), "audit log failing");
+}
+
+// @spec DASH-STAT-006
+#[test]
+fn stat_006_guard_items_carry_the_reason_given() {
+    let mut t = Tracker::new();
+    t.set_guard(&[
+        GuardItem {
+            n: 1,
+            reason: "quarantined: .git/hooks/pre-commit".into(),
+        },
+        GuardItem {
+            n: 2,
+            reason: "git config reverted: core.hookspath in .git/config".into(),
+        },
+    ]);
+    assert_eq!(ids(&t), vec!["guard:1", "guard:2"]);
+    assert_eq!(text_of(&t, "guard:1"), "quarantined: .git/hooks/pre-commit");
+    assert_eq!(
+        text_of(&t, "guard:2"),
+        "git config reverted: core.hookspath in .git/config"
+    );
+}
+
+// @spec DASH-STAT-006, DASH-UI-009
+#[test]
+fn stat_006_security_guard_reasons_are_escaped_and_capped() {
+    let mut t = Tracker::new();
+    t.set_guard(&[GuardItem {
+        n: 1,
+        reason: format!("quarantined: .git/hooks/\x1b[2J{}", "h".repeat(400)),
+    }]);
+    let text = text_of(&t, "guard:1");
+    assert!(!text.contains('\x1b'), "{text:?}");
+    assert_eq!(text.chars().count(), 200);
+}
+
+fn p(s: &str) -> std::path::PathBuf {
+    std::path::PathBuf::from(s)
+}
+
+// @spec DASH-STAT-006
+#[test]
+fn stat_006_guard_reason_quarantine_is_project_relative() {
+    assert_eq!(
+        guard_reason(
+            "quarantine",
+            "/u/h/shop/.git/hooks/pre-commit",
+            &[],
+            &p("/u/h/shop")
+        ),
+        "quarantined: .git/hooks/pre-commit"
+    );
+    // A trailing slash on the project changes nothing.
+    assert_eq!(
+        guard_reason(
+            "quarantine",
+            "/u/h/shop/.git/hooks/pre-commit",
+            &[],
+            &p("/u/h/shop/")
+        ),
+        "quarantined: .git/hooks/pre-commit"
+    );
+}
+
+// @spec DASH-STAT-006
+#[test]
+fn stat_006_guard_reason_revert_names_its_keys() {
+    assert_eq!(
+        guard_reason(
+            "revert",
+            "/u/h/shop/.git/config",
+            &["core.hookspath".into()],
+            &p("/u/h/shop")
+        ),
+        "git config reverted: core.hookspath in .git/config"
+    );
+    assert_eq!(
+        guard_reason(
+            "revert",
+            "/u/h/shop/.git/config",
+            &["core.hookspath".into(), "core.fsmonitor".into()],
+            &p("/u/h/shop")
+        ),
+        "git config reverted: core.hookspath, core.fsmonitor in .git/config"
+    );
+    // No keys recorded: the path alone (choice: no dangling "in").
+    assert_eq!(
+        guard_reason("revert", "/u/h/shop/.git/config", &[], &p("/u/h/shop")),
+        "git config reverted: .git/config"
+    );
+}
+
+// @spec DASH-STAT-006
+#[test]
+fn stat_006_guard_reason_outside_the_project_is_absolute() {
+    // A shared git dir (a worktree's common dir) lies outside the project.
+    assert_eq!(
+        guard_reason(
+            "revert",
+            "/u/h/main-repo/.git/config",
+            &["core.hookspath".into()],
+            &p("/u/h/shop")
+        ),
+        "git config reverted: core.hookspath in /u/h/main-repo/.git/config"
+    );
+    // A sibling whose name starts with the project's isn't inside it (whole components).
+    assert_eq!(
+        guard_reason(
+            "quarantine",
+            "/u/h/shop2/.git/hooks/x",
+            &[],
+            &p("/u/h/shop")
+        ),
+        "quarantined: /u/h/shop2/.git/hooks/x"
+    );
+    // The project itself is not a path inside it.
+    assert_eq!(
+        guard_reason("quarantine", "/u/h/shop", &[], &p("/u/h/shop")),
+        "quarantined: /u/h/shop"
+    );
+}
+
+// @spec DASH-STAT-006
+#[test]
+fn stat_006_guard_reason_dotdot_isnt_taken_as_inside() {
+    // A path that only looks inside by prefix and climbs out stays absolute as recorded.
+    assert_eq!(
+        guard_reason(
+            "quarantine",
+            "/u/h/shop/../other/.git/hooks/x",
+            &[],
+            &p("/u/h/shop")
+        ),
+        "quarantined: /u/h/shop/../other/.git/hooks/x"
+    );
+}
+
+// @spec DASH-STAT-006
+#[test]
+fn stat_006_guard_reason_unknown_kind_says_quarantined_only_for_quarantine() {
+    // Only the two kinds raise items; anything else is described by its path alone.
+    assert_eq!(
+        guard_reason("other", "/u/h/shop/.git/x", &[], &p("/u/h/shop")),
+        "guarded: .git/x"
+    );
+}
+
+// ---------------------------------------------------------------------------------------------
+// DASH-STAT-007: activity
+
+// @spec DASH-STAT-007
+#[test]
+fn stat_007_activity_is_idle_with_nothing_going_on() {
+    let b = Instant::now();
+    assert_eq!(Tracker::new().activity(b), Section::Idle);
+}
+
+// @spec DASH-STAT-007
+#[test]
+fn stat_007_activity_follows_the_working_signals_whatever_the_items() {
+    let b = Instant::now();
+    let mut t = Tracker::new();
+    for i in 0..3 {
+        host(&mut t, "x.example", at(b, i));
+    }
+    t.set_flood(true);
+    t.set_prompts(&[1]);
+    t.set_guard(&[g(1)]);
+    t.set_degraded(true);
+    assert_eq!(t.status(at(b, 5)).0, Section::Attention);
+    assert_eq!(
+        t.activity(at(b, 5)),
+        Section::Idle,
+        "denials aren't requests"
+    );
+    t.request(at(b, 10));
+    assert_eq!(t.activity(at(b, 10)), Section::Working);
+    assert_eq!(t.activity(at(b, 10_009)), Section::Working);
+    assert_eq!(t.activity(at(b, 10_011)), Section::Idle);
+    t.model_start(7, at(b, 20_000));
+    assert_eq!(
+        t.activity(at(b, 900_000)),
+        Section::Working,
+        "model in flight"
+    );
+    t.model_end(7, at(b, 900_000));
+    assert_eq!(t.activity(at(b, 910_001)), Section::Idle);
+    t.cpu(Duration::ZERO, at(b, 1_000_000));
+    t.cpu(Duration::from_millis(300), at(b, 1_010_000));
+    assert_eq!(t.activity(at(b, 1_010_000)), Section::Working, "cpu");
+    assert_eq!(t.status(at(b, 1_010_000)).0, Section::Attention);
+}
+
+// @spec DASH-STAT-007
+#[test]
+fn stat_007_activity_matches_the_section_without_items() {
+    // Same signals, one tracker with items and one without: the activity of the first is the
+    // section of the second, at every instant.
+    let b = Instant::now();
+    let mut with = Tracker::new();
+    let mut without = Tracker::new();
+    with.set_guard(&[g(1)]);
+    for t in [&mut with, &mut without] {
+        t.request(at(b, 0));
+        t.cpu(Duration::ZERO, at(b, 0));
+        t.cpu(Duration::from_millis(250), at(b, 10_000));
+        t.cpu(Duration::from_millis(250), at(b, 20_000));
+    }
+    for ms in [
+        0, 5_000, 9_999, 10_000, 15_000, 19_999, 20_000, 25_000, 40_000,
+    ] {
+        assert_eq!(
+            with.activity(at(b, ms)),
+            without.status(at(b, ms)).0,
+            "at {ms}"
+        );
+        assert_ne!(with.activity(at(b, ms)), Section::Attention);
+    }
+}
+
+// --- gap review: path and cap edges ------------------------------------------------------------
+
+// @spec DASH-STAT-006
+#[test]
+fn stat_006_guard_reason_path_edges() {
+    // Project `/`: everything is inside it.
+    assert_eq!(
+        guard_reason("quarantine", "/a/.git/hooks/x", &[], &p("/")),
+        "quarantined: a/.git/hooks/x"
+    );
+    // `.` and `..` aren't normalized: shown as recorded (absolute).
+    assert_eq!(
+        guard_reason("quarantine", "/u/h/shop/./.git/x", &[], &p("/u/h/shop")),
+        "quarantined: /u/h/shop/./.git/x"
+    );
+    // The project itself, with a trailing slash: not a path inside it.
+    assert_eq!(
+        guard_reason("quarantine", "/u/h/shop/", &[], &p("/u/h/shop")),
+        "quarantined: /u/h/shop/"
+    );
+    // No path recorded (choice).
+    assert_eq!(
+        guard_reason("quarantine", "", &[], &p("/u/h/shop")),
+        "quarantined: (path not recorded)"
+    );
+    assert_eq!(
+        guard_reason("revert", "", &["core.pager".into()], &p("/u/h/shop")),
+        "git config reverted: core.pager in (path not recorded)"
+    );
+    // `review` (the third guard event kind) never raises an item; described by its path.
+    assert_eq!(
+        guard_reason("review", "/u/h/shop/.git/x", &[], &p("/u/h/shop")),
+        "guarded: .git/x"
+    );
+}
+
+// @spec DASH-STAT-006
+#[test]
+fn stat_006_the_200_character_cap_at_its_boundary() {
+    let mut t = Tracker::new();
+    let r200 = format!("quarantined: {}", "a".repeat(200 - 13));
+    let r201 = format!("{r200}b");
+    let r199esc = format!("quarantined: {}\x1b", "a".repeat(199 - 13));
+    assert_eq!(r200.chars().count(), 200);
+    t.set_guard(&[
+        GuardItem {
+            n: 1,
+            reason: r200.clone(),
+        },
+        GuardItem { n: 2, reason: r201 },
+        GuardItem {
+            n: 3,
+            reason: r199esc,
+        },
+    ]);
+    assert_eq!(text_of(&t, "guard:1"), r200, "exactly 200: unchanged");
+    let t2 = text_of(&t, "guard:2");
+    assert_eq!(t2.chars().count(), 200, "{t2}");
+    assert!(
+        // Middle-truncated like every capped text (GATE-UI-004): the path's end stays.
+        t2.starts_with("quarantined: aaa") && t2.ends_with('b') && t2.contains('…'),
+        "{t2}"
+    );
+    let t3 = text_of(&t, "guard:3");
+    assert!(t3.chars().count() <= 200 && !t3.contains('\x1b'), "{t3:?}");
 }
