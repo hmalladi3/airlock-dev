@@ -239,6 +239,146 @@ impl View {
     }
 }
 
+/// Which form field a completion is for (DASH-DET-007).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CompleteIn {
+    /// The whole field is the word; names are inserted as they are.
+    Directory,
+    /// The last word, split as the command is; inserted names are escaped.
+    Command,
+}
+
+/// Complete `text`'s last word as a file path under `base` (DASH-DET-007). Returns the new
+/// field text: `text` itself when there's nothing to complete.
+// @spec DASH-DET-007
+pub fn complete(base: &std::path::Path, text: &str, field: CompleteIn) -> String {
+    match field {
+        CompleteIn::Directory => {
+            if text.contains(['\'', '"']) {
+                return text.to_string();
+            }
+            match complete_word(base, text) {
+                Some(w) => format!("{text}{}", &w[text.len()..]),
+                None => text.to_string(),
+            }
+        }
+        CompleteIn::Command => {
+            let Some((mut word, lone)) = last_word(text) else {
+                return text.to_string();
+            };
+            let Some(w) = complete_word(base, &word) else {
+                return text.to_string();
+            };
+            // A trailing lone backslash is a literal one: re-insert it escaped.
+            let mut keep = text;
+            if lone {
+                keep = &text[..text.len() - 1];
+                word.pop();
+            }
+            let mut out = keep.to_string();
+            for c in w[word.len()..].chars() {
+                if matches!(c, ' ' | '\'' | '"' | '\\') {
+                    out.push('\\');
+                }
+                out.push(c);
+            }
+            out
+        }
+    }
+}
+
+/// The command's last word, unescaped, and whether it ends in a lone
+/// backslash; `None` when it has a quote in it or the command has an unbalanced quote.
+fn last_word(text: &str) -> Option<(String, bool)> {
+    let mut word = String::new();
+    let mut quoted = false;
+    let mut lone = false;
+    let mut it = text.chars();
+    while let Some(c) = it.next() {
+        match c {
+            ' ' | '\t' | '\n' => {
+                word.clear();
+                quoted = false;
+            }
+            '\\' => match it.next() {
+                Some(n) => word.push(n),
+                None => {
+                    word.push('\\');
+                    lone = true;
+                }
+            },
+            '\'' => {
+                quoted = true;
+                while it.next()? != '\'' {}
+            }
+            '"' => {
+                quoted = true;
+                loop {
+                    match it.next()? {
+                        '"' => break,
+                        '\\' => {
+                            it.next()?;
+                        }
+                        _ => {}
+                    }
+                }
+            }
+            _ => word.push(c),
+        }
+    }
+    (!quoted).then_some((word, lone))
+}
+
+/// Complete the unescaped path `w` under `base`: the longer word, or `None` when there's
+/// nothing to add. Reads only the listing and file types, never a file's contents.
+fn complete_word(base: &std::path::Path, w: &str) -> Option<String> {
+    let (parent, prefix) = match w.rfind('/') {
+        Some(i) => (&w[..=i], &w[i + 1..]),
+        None => ("", w),
+    };
+    let dir = if parent.is_empty() {
+        base.to_path_buf()
+    } else {
+        base.join(parent)
+    };
+    let mut hits: Vec<(String, bool)> = vec![];
+    for e in std::fs::read_dir(&dir).ok()?.flatten() {
+        let Some(name) = e.file_name().to_str().map(str::to_string) else {
+            continue;
+        };
+        if !name.starts_with(prefix)
+            || name.chars().any(char::is_control)
+            || (name.starts_with('.') && !prefix.starts_with('.'))
+        {
+            continue;
+        }
+        let is_dir = match e.file_type() {
+            Ok(t) if t.is_symlink() => std::fs::metadata(e.path()).is_ok_and(|m| m.is_dir()),
+            Ok(t) => t.is_dir(),
+            Err(_) => false,
+        };
+        hits.push((name, is_dir));
+    }
+    let done = match hits.as_slice() {
+        [] => return None,
+        [(name, is_dir)] => format!("{name}{}", if *is_dir { "/" } else { "" }),
+        [(first, _), rest @ ..] => {
+            let mut n = first.chars().count();
+            for (h, _) in rest {
+                n = n.min(
+                    first
+                        .chars()
+                        .zip(h.chars())
+                        .take_while(|(a, b)| a == b)
+                        .count(),
+                );
+            }
+            first.chars().take(n).collect()
+        }
+    };
+    (done.len() > prefix.len()).then(|| format!("{parent}{done}"))
+}
+
 /// Why the form's command line was refused (DASH-DET-004).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum WordsError {

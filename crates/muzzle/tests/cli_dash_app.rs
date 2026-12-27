@@ -2088,19 +2088,19 @@ fn det_004_esc_cancels_without_starting_anything() {
 }
 
 #[test]
-fn det_004_tab_moves_through_the_fields_and_typing_edits_the_current_one() {
+fn det_004_down_moves_through_the_fields_and_typing_edits_the_current_one() {
     let b = Instant::now();
     let d = tmpdir();
     let mut m = Model::new();
     m.cwd = d.path().to_path_buf();
     m.input(Input::Char('n'), b);
-    m.input(Input::Tab, b);
+    m.input(Input::Down, b);
     assert_eq!(form(&m).field, 1);
     clear_field(&mut m, b);
     type_str(&mut m, "codex --full-auto", b);
-    m.input(Input::Tab, b);
+    m.input(Input::Down, b);
     type_str(&mut m, "api", b);
-    m.input(Input::Tab, b);
+    m.input(Input::Down, b);
     type_str(&mut m, "fixes it", b);
     let f = form(&m);
     assert_eq!(
@@ -2117,7 +2117,7 @@ fn det_004_tab_moves_through_the_fields_and_typing_edits_the_current_one() {
         d.path().display().to_string(),
         "the directory is untouched"
     );
-    // Tab past the last field wraps to the first.
+    // Tab in the last field (the description) wraps to the first.
     m.input(Input::Tab, b);
     assert_eq!(form(&m).field, 0);
 }
@@ -2128,7 +2128,7 @@ fn det_004_keys_in_the_form_are_text_not_commands() {
     let mut m = one_prompt(ms(b, 0));
     m.cwd = tmpdir().path().to_path_buf();
     m.input(Input::Char('n'), b);
-    m.input(Input::Tab, b);
+    m.input(Input::Down, b);
     clear_field(&mut m, b);
     // Answer, quit, stop, help and new-session keys, long after the prompt's guard.
     let late = ms(b, 5_000);
@@ -2162,12 +2162,12 @@ fn det_004_enter_submits_the_split_command() {
     let mut m = Model::new();
     m.cwd = d.path().to_path_buf();
     m.input(Input::Char('n'), b);
-    m.input(Input::Tab, b);
+    m.input(Input::Down, b);
     clear_field(&mut m, b);
     type_str(&mut m, r#"codex 'two words' "a \"q\"" x\ y"#, b);
-    m.input(Input::Tab, b);
+    m.input(Input::Down, b);
     type_str(&mut m, "api", b);
-    m.input(Input::Tab, b);
+    m.input(Input::Down, b);
     type_str(&mut m, "does things", b);
     let out = m.input(Input::Enter, b);
     assert_eq!(
@@ -2230,7 +2230,7 @@ fn det_004_an_unbalanced_quote_keeps_the_form_open_and_says_so() {
         let mut m = Model::new();
         m.cwd = tmpdir().path().to_path_buf();
         m.input(Input::Char('n'), b);
-        m.input(Input::Tab, b);
+        m.input(Input::Down, b);
         clear_field(&mut m, b);
         type_str(&mut m, bad, b);
         assert_eq!(m.input(Input::Enter, b), vec![], "{bad}");
@@ -2250,7 +2250,7 @@ fn det_004_an_empty_command_keeps_the_form_open() {
         let mut m = Model::new();
         m.cwd = tmpdir().path().to_path_buf();
         m.input(Input::Char('n'), b);
-        m.input(Input::Tab, b);
+        m.input(Input::Down, b);
         clear_field(&mut m, b);
         type_str(&mut m, blank, b);
         assert_eq!(m.input(Input::Enter, b), vec![]);
@@ -2287,7 +2287,7 @@ fn det_004_fixing_the_problem_then_submits() {
     let mut m = Model::new();
     m.cwd = d.path().to_path_buf();
     m.input(Input::Char('n'), b);
-    m.input(Input::Tab, b);
+    m.input(Input::Down, b);
     clear_field(&mut m, b);
     type_str(&mut m, "claude 'x", b);
     m.input(Input::Enter, b);
@@ -2308,7 +2308,7 @@ fn det_006_the_next_form_defaults_to_the_last_command_started() {
     let mut m = Model::new();
     m.cwd = d.path().to_path_buf();
     m.input(Input::Char('n'), b);
-    m.input(Input::Tab, b);
+    m.input(Input::Down, b);
     clear_field(&mut m, b);
     type_str(&mut m, "codex  'a b'", b);
     m.input(Input::Enter, b);
@@ -2511,6 +2511,11 @@ fn stop_002_any_other_key_cancels() {
         Input::Tab,
         Input::Up,
         Input::Backspace,
+        Input::Left,
+        Input::Right,
+        Input::BackTab,
+        Input::Char('h'),
+        Input::Char('l'),
     ] {
         let mut m = Model::new();
         m.message(
@@ -3329,4 +3334,1139 @@ fn cmd_008_bad_report_fd_values_are_usage_errors() {
 fn cmd_008_usage_line_names_detach() {
     let u = args::usage_line("run");
     assert!(u.contains("--detach"), "{u}");
+}
+
+// =============================================================================================
+// The form's keys and path completion (DASH-DET-004, DASH-DET-007), prompt cycling with
+// ←/→ and h/l (DASH-UI-007), their key decoding, and completion's bound (DASH-PERF-009).
+
+mod form_keys {
+    use super::*;
+    use muzzle_cli::dash::attach::{CompleteIn, complete, split_words};
+    use muzzle_cli::dash::keys;
+    use std::os::unix::fs::{PermissionsExt, symlink};
+    use std::path::Path;
+
+    /// A directory holding `entries`: a trailing `/` makes a directory, anything else an
+    /// empty file. Parents are made as needed.
+    fn tree(entries: &[&str]) -> tempfile::TempDir {
+        let d = tmpdir();
+        for e in entries {
+            let p = d.path().join(e.trim_end_matches('/'));
+            if e.ends_with('/') {
+                std::fs::create_dir_all(&p).unwrap();
+            } else {
+                std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+                std::fs::write(&p, b"").unwrap();
+            }
+        }
+        d
+    }
+
+    fn dir_c(base: &Path, text: &str) -> String {
+        complete(base, text, CompleteIn::Directory)
+    }
+
+    fn cmd_c(base: &Path, text: &str) -> String {
+        complete(base, text, CompleteIn::Command)
+    }
+
+    /// A model with the form open, the dash's working directory `cwd`.
+    fn open_form(cwd: &Path, b: Instant) -> Model {
+        let mut m = Model::new();
+        m.cwd = cwd.to_path_buf();
+        m.input(Input::Char('n'), b);
+        m
+    }
+
+    fn field(m: &Model) -> usize {
+        form(m).field
+    }
+
+    // -----------------------------------------------------------------------------------------
+    // DASH-DET-004: moving between fields
+
+    // @spec DASH-DET-004
+    #[test]
+    fn det_004_down_moves_to_the_next_field_and_wraps_from_the_last_to_the_first() {
+        let b = Instant::now();
+        let mut m = open_form(tmpdir().path(), b);
+        let mut seen = vec![field(&m)];
+        for _ in 0..4 {
+            assert_eq!(m.input(Input::Down, b), vec![]);
+            seen.push(field(&m));
+        }
+        assert_eq!(seen, vec![0, 1, 2, 3, 0]);
+    }
+
+    #[test]
+    fn det_004_up_moves_to_the_previous_field_and_wraps_from_the_first_to_the_last() {
+        let b = Instant::now();
+        let mut m = open_form(tmpdir().path(), b);
+        let mut seen = vec![field(&m)];
+        for _ in 0..4 {
+            assert_eq!(m.input(Input::Up, b), vec![]);
+            seen.push(field(&m));
+        }
+        assert_eq!(seen, vec![0, 3, 2, 1, 0]);
+    }
+
+    #[test]
+    fn det_004_shift_tab_moves_to_the_previous_field_from_every_field() {
+        let b = Instant::now();
+        let mut m = open_form(tmpdir().path(), b);
+        let mut seen = vec![field(&m)];
+        for _ in 0..4 {
+            assert_eq!(m.input(Input::BackTab, b), vec![]);
+            seen.push(field(&m));
+        }
+        assert_eq!(
+            seen,
+            vec![0, 3, 2, 1, 0],
+            "the same as ↑, wrapping at the first"
+        );
+    }
+
+    #[test]
+    fn det_004_tab_moves_to_the_next_field_in_the_name_and_description_fields_and_wraps() {
+        let b = Instant::now();
+        let mut m = open_form(tmpdir().path(), b);
+        m.input(Input::Down, b);
+        m.input(Input::Down, b);
+        assert_eq!(field(&m), 2);
+        m.input(Input::Tab, b);
+        assert_eq!(field(&m), 3, "name → description");
+        m.input(Input::Tab, b);
+        assert_eq!(field(&m), 0, "description → directory, wrapping");
+    }
+
+    #[test]
+    fn det_004_tab_in_the_name_field_moves_even_when_the_name_matches_a_file() {
+        let b = Instant::now();
+        let d = tree(&["apifile"]);
+        let mut m = open_form(d.path(), b);
+        m.input(Input::Down, b);
+        m.input(Input::Down, b);
+        type_str(&mut m, "api", b);
+        m.input(Input::Tab, b);
+        let f = form(&m);
+        assert_eq!(
+            (f.name.as_str(), f.field),
+            ("api", 3),
+            "no completion in the name"
+        );
+        type_str(&mut m, "desc", b);
+        m.input(Input::Tab, b);
+        let f = form(&m);
+        assert_eq!(
+            (f.desc.as_str(), f.field),
+            ("desc", 0),
+            "none in the description"
+        );
+    }
+
+    #[test]
+    fn det_004_tab_never_moves_out_of_the_directory_or_command_field() {
+        let b = Instant::now();
+        let d = tmpdir();
+        let mut m = open_form(d.path(), b);
+        // Nothing to complete: an empty directory, and a command with no match.
+        for _ in 0..3 {
+            m.input(Input::Tab, b);
+            assert_eq!(field(&m), 0);
+        }
+        m.input(Input::Down, b);
+        for _ in 0..3 {
+            m.input(Input::Tab, b);
+            assert_eq!(field(&m), 1);
+        }
+        assert_eq!(form(&m).command, "claude", "and the text is untouched");
+    }
+
+    #[test]
+    fn det_004_left_and_right_do_nothing_in_any_field() {
+        let b = Instant::now();
+        let d = tmpdir();
+        let mut m = open_form(d.path(), b);
+        for f in 0..4 {
+            type_str(&mut m, "ab", b);
+            let before = form(&m);
+            for k in [Input::Left, Input::Right, Input::Left, Input::Left] {
+                assert_eq!(m.input(k, b), vec![], "field {f}");
+            }
+            assert_eq!(
+                form(&m),
+                before,
+                "field {f}: text, field and error unchanged"
+            );
+            // Typing still appends at the end: there is no cursor to have moved.
+            type_str(&mut m, "c", b);
+            assert!(form(&m).field == f);
+            m.input(Input::Down, b);
+        }
+        let f = form(&m);
+        assert!(f.dir.ends_with("abc"), "{:?}", f.dir);
+        assert_eq!(f.command, "claudeabc");
+        assert_eq!(f.name, "abc");
+        assert_eq!(f.desc, "abc");
+    }
+
+    #[test]
+    fn det_004_vim_and_list_keys_are_text_in_every_field() {
+        let b = Instant::now();
+        let late = ms(b, 5_000);
+        let mut m = one_prompt(b);
+        m.cwd = tmpdir().path().to_path_buf();
+        m.input(Input::Char('n'), b);
+        for _ in 0..4 {
+            m.input(Input::Down, b);
+            if field(&m) == 0 {
+                break;
+            }
+        }
+        for f in 0..4 {
+            clear_field(&mut m, b);
+            let out = type_str(&mut m, "hjklosdnXq", late);
+            assert_eq!(out, vec![], "field {f}: no answer, stop, start or quit");
+            m.input(Input::Down, b);
+        }
+        let f = form(&m);
+        assert_eq!(
+            (
+                f.dir.as_str(),
+                f.command.as_str(),
+                f.name.as_str(),
+                f.desc.as_str()
+            ),
+            ("hjklosdnXq", "hjklosdnXq", "hjklosdnXq", "hjklosdnXq")
+        );
+        assert_eq!(m.selected_prompt(), Some(7), "the prompt didn't move");
+    }
+
+    #[test]
+    fn det_004_each_fields_text_survives_moving_around() {
+        let b = Instant::now();
+        let d = tmpdir();
+        let mut m = open_form(d.path(), b);
+        m.input(Input::Down, b);
+        clear_field(&mut m, b);
+        type_str(&mut m, "codex", b);
+        m.input(Input::Down, b);
+        type_str(&mut m, "n1", b);
+        m.input(Input::Down, b);
+        type_str(&mut m, "d1", b);
+        for k in [Input::Up, Input::BackTab, Input::Down, Input::Up, Input::Up] {
+            m.input(k, b);
+        }
+        let f = form(&m);
+        assert_eq!(
+            (f.command.as_str(), f.name.as_str(), f.desc.as_str()),
+            ("codex", "n1", "d1")
+        );
+        assert_eq!(f.dir, d.path().display().to_string());
+    }
+
+    #[test]
+    fn det_004_enter_submits_from_any_field() {
+        let b = Instant::now();
+        for f in 0..4 {
+            let d = tmpdir();
+            let mut m = open_form(d.path(), b);
+            for _ in 0..f {
+                m.input(Input::Down, b);
+            }
+            let out = m.input(Input::Enter, b);
+            assert_eq!(
+                out,
+                vec![Out::Start(StartReq {
+                    dir: d.path().to_path_buf(),
+                    words: vec!["claude".into()],
+                    name: None,
+                    desc: None,
+                })],
+                "from field {f}"
+            );
+        }
+    }
+
+    #[test]
+    fn det_004_esc_cancels_from_any_field() {
+        let b = Instant::now();
+        for f in 0..4 {
+            let mut m = open_form(tmpdir().path(), b);
+            for _ in 0..f {
+                m.input(Input::Up, b);
+            }
+            assert_eq!(m.input(Input::Esc, b), vec![], "field {f}");
+            assert_eq!(m.mode(), Mode::Normal);
+        }
+    }
+
+    #[test]
+    fn det_004_the_form_header_names_the_field_and_completion_keys() {
+        let b = Instant::now();
+        let m = open_form(tmpdir().path(), b);
+        let text = lines(&m, 120, 40, b).join("\n");
+        for want in ["↑/↓", "Tab", "complete", "Enter", "Esc"] {
+            assert!(text.contains(want), "names {want:?}:\n{text}");
+        }
+        assert!(
+            !text.contains("Tab next field"),
+            "Tab no longer always moves:\n{text}"
+        );
+    }
+
+    // -----------------------------------------------------------------------------------------
+    // DASH-UI-007: ←/→ and h/l cycle the selected session's prompts
+
+    fn three_prompts(b: Instant) -> Model {
+        let mut m = Model::new();
+        m.message(
+            "A",
+            welcome(
+                facts("A", "a"),
+                Section::Attention,
+                "",
+                vec![net_prompt(1, "1"), net_prompt(2, "2"), net_prompt(3, "3")],
+                vec![],
+            ),
+            b,
+        );
+        m
+    }
+
+    fn cycle(m: &mut Model, k: Input, n: usize, b: Instant) -> Vec<u64> {
+        let mut seen = vec![m.selected_prompt().unwrap()];
+        for _ in 0..n {
+            assert_eq!(m.input(k.clone(), b), vec![], "{k:?} sends nothing");
+            seen.push(m.selected_prompt().unwrap());
+        }
+        seen
+    }
+
+    // @spec DASH-UI-007
+    #[test]
+    fn ui_007_right_and_l_cycle_the_prompts_forward_like_tab() {
+        let b = Instant::now();
+        for k in [Input::Right, Input::Char('l'), Input::Tab] {
+            let mut m = three_prompts(b);
+            assert_eq!(cycle(&mut m, k.clone(), 3, b), vec![1, 2, 3, 1], "{k:?}");
+        }
+    }
+
+    #[test]
+    fn ui_007_left_and_h_cycle_the_prompts_backward_and_wrap_at_the_first() {
+        let b = Instant::now();
+        for k in [Input::Left, Input::Char('h')] {
+            let mut m = three_prompts(b);
+            assert_eq!(cycle(&mut m, k.clone(), 3, b), vec![1, 3, 2, 1], "{k:?}");
+        }
+    }
+
+    #[test]
+    fn ui_007_forward_then_back_returns_to_the_same_prompt() {
+        let b = Instant::now();
+        let mut m = three_prompts(b);
+        m.input(Input::Char('l'), b);
+        m.input(Input::Right, b);
+        assert_eq!(m.selected_prompt(), Some(3));
+        m.input(Input::Char('h'), b);
+        assert_eq!(m.selected_prompt(), Some(2));
+        m.input(Input::Left, b);
+        assert_eq!(m.selected_prompt(), Some(1));
+    }
+
+    #[test]
+    fn ui_007_cycling_prompts_leaves_the_selected_session_alone() {
+        let b = Instant::now();
+        let mut m = three_prompts(b);
+        m.message(
+            "B",
+            welcome(
+                facts("B", "b"),
+                Section::Attention,
+                "",
+                vec![net_prompt(9, "9")],
+                vec![],
+            ),
+            b,
+        );
+        let sel = m.selected();
+        for k in [
+            Input::Left,
+            Input::Right,
+            Input::Char('h'),
+            Input::Char('l'),
+        ] {
+            m.input(k, b);
+            assert_eq!(m.selected(), sel);
+        }
+    }
+
+    #[test]
+    fn ui_007_moving_to_another_prompt_restarts_the_answer_guard() {
+        let b = Instant::now();
+        for k in [
+            Input::Right,
+            Input::Left,
+            Input::Char('l'),
+            Input::Char('h'),
+        ] {
+            let mut m = three_prompts(b);
+            let t = ms(b, 5_000);
+            m.input(k.clone(), t);
+            assert_eq!(
+                sends(&m.input(Input::Char('o'), ms(b, 5_100))),
+                vec![],
+                "{k:?}: 100 ms after the move is inside the guard"
+            );
+            assert_eq!(
+                sends(&m.input(Input::Char('o'), ms(b, 5_450))).len(),
+                1,
+                "{k:?}: after 400 ms the answer goes"
+            );
+        }
+    }
+
+    #[test]
+    fn ui_007_with_one_prompt_the_keys_keep_it_and_dont_restart_the_guard() {
+        let b = Instant::now();
+        for k in [
+            Input::Right,
+            Input::Left,
+            Input::Char('l'),
+            Input::Char('h'),
+        ] {
+            let mut m = one_prompt(b);
+            m.input(k.clone(), ms(b, 5_000));
+            assert_eq!(m.selected_prompt(), Some(7), "{k:?}");
+            assert_eq!(
+                sends(&m.input(Input::Char('o'), ms(b, 5_010))).len(),
+                1,
+                "{k:?}: nothing moved, so nothing restarted"
+            );
+        }
+    }
+
+    #[test]
+    fn ui_007_the_keys_do_nothing_without_prompts_or_sessions() {
+        let b = Instant::now();
+        let mut empty = Model::new();
+        let mut quiet = two_quiet(b);
+        let sel = quiet.selected();
+        for k in [
+            Input::Left,
+            Input::Right,
+            Input::Char('h'),
+            Input::Char('l'),
+        ] {
+            assert_eq!(empty.input(k.clone(), b), vec![]);
+            assert_eq!(empty.mode(), Mode::Normal);
+            assert_eq!(quiet.input(k.clone(), b), vec![]);
+            assert_eq!(quiet.selected(), sel);
+            assert_eq!(quiet.selected_prompt(), None);
+        }
+    }
+
+    #[test]
+    fn ui_007_h_and_l_are_text_when_renaming_or_describing_and_arrows_do_nothing() {
+        let b = Instant::now();
+        let mut m = three_prompts(b);
+        m.input(Input::Char('r'), b);
+        clear_field(&mut m, b);
+        for k in [
+            Input::Char('h'),
+            Input::Left,
+            Input::Char('l'),
+            Input::Right,
+        ] {
+            assert_eq!(m.input(k, b), vec![]);
+        }
+        assert_eq!(m.mode(), Mode::Rename("hl".into()));
+        assert_eq!(m.selected_prompt(), Some(1), "no prompt moved");
+        m.input(Input::Esc, b);
+        m.input(Input::Char('e'), b);
+        clear_field(&mut m, b);
+        for k in [Input::Char('l'), Input::Right, Input::Char('h')] {
+            m.input(k, b);
+        }
+        assert_eq!(m.mode(), Mode::Describe("lh".into()));
+    }
+
+    #[test]
+    fn ui_007_l_or_an_arrow_at_the_quit_question_doesnt_quit() {
+        let b = Instant::now();
+        for k in [
+            Input::Char('l'),
+            Input::Char('h'),
+            Input::Right,
+            Input::Left,
+        ] {
+            let mut m = one_prompt(b);
+            m.input(Input::Char('q'), b);
+            assert_eq!(m.mode(), Mode::ConfirmQuit);
+            assert_eq!(m.input(k.clone(), b), vec![], "{k:?}");
+            assert_eq!(m.mode(), Mode::Normal, "{k:?} answers no");
+        }
+    }
+
+    #[test]
+    fn ui_007_help_names_the_prompt_keys() {
+        let b = Instant::now();
+        let mut m = Model::new();
+        m.input(Input::Char('?'), b);
+        let text = lines(&m, 100, 40, b).join("\n");
+        for want in ["←/→", "h/l"] {
+            assert!(text.contains(want), "help names {want}:\n{text}");
+        }
+    }
+
+    // -----------------------------------------------------------------------------------------
+    // Key decoding for the new keys (DASH-DET-004, DASH-UI-007)
+
+    // @spec DASH-DET-004, DASH-UI-007
+    #[test]
+    fn keys_decode_left_right_and_shift_tab() {
+        let cases: &[(&[u8], Vec<Input>)] = &[
+            (b"\x1b[C", vec![Input::Right]),
+            (b"\x1b[D", vec![Input::Left]),
+            (b"\x1b[Z", vec![Input::BackTab]),
+            // Application cursor mode (SS3).
+            (b"\x1bOC", vec![Input::Right]),
+            (b"\x1bOD", vec![Input::Left]),
+            // With a modifier (Ctrl-→ in xterm): still the arrow.
+            (b"\x1b[1;5C", vec![Input::Right]),
+            (b"\x1b[1;2D", vec![Input::Left]),
+            // The old ones unchanged.
+            (b"\x1b[A", vec![Input::Up]),
+            (b"\x1b[B", vec![Input::Down]),
+            (b"\x1bOA", vec![Input::Up]),
+            (b"\t", vec![Input::Tab]),
+            (b"\x1b", vec![Input::Esc]),
+            // Mixed with text in one read.
+            (
+                b"a\x1b[Cb\x1b[Dc\x1b[Z",
+                vec![
+                    Input::Char('a'),
+                    Input::Right,
+                    Input::Char('b'),
+                    Input::Left,
+                    Input::Char('c'),
+                    Input::BackTab,
+                ],
+            ),
+            // Keys with no binding decode to nothing, and don't eat the next key.
+            (b"\x1b[3~x", vec![Input::Char('x')]),
+            (b"\x1b[Hy", vec![Input::Char('y')]),
+            (b"\x1b[Fz", vec![Input::Char('z')]),
+        ];
+        for (bytes, want) in cases {
+            assert_eq!(&keys(bytes), want, "{:?}", String::from_utf8_lossy(bytes));
+        }
+    }
+
+    // -----------------------------------------------------------------------------------------
+    // DASH-DET-007: completion in the directory field
+
+    // @spec DASH-DET-007
+    #[test]
+    fn det_007_dir_one_directory_match_fills_in_with_a_slash() {
+        let d = tree(&["project/", "notes.txt"]);
+        assert_eq!(dir_c(d.path(), "pro"), "project/");
+        assert_eq!(dir_c(d.path(), "p"), "project/");
+    }
+
+    #[test]
+    fn det_007_dir_one_file_match_fills_in_without_a_slash() {
+        let d = tree(&["project/", "notes.txt"]);
+        assert_eq!(dir_c(d.path(), "no"), "notes.txt");
+    }
+
+    #[test]
+    fn det_007_dir_an_exact_directory_name_gets_its_slash() {
+        let d = tree(&["src/"]);
+        assert_eq!(dir_c(d.path(), "src"), "src/");
+    }
+
+    #[test]
+    fn det_007_dir_several_matches_extend_to_their_longest_common_prefix() {
+        let d = tree(&["alpha1/", "alpha22/", "beta/"]);
+        assert_eq!(dir_c(d.path(), "a"), "alpha");
+        assert_eq!(
+            dir_c(d.path(), "alpha"),
+            "alpha",
+            "already the common prefix"
+        );
+        assert_eq!(dir_c(d.path(), "alpha2"), "alpha22/", "now one match");
+    }
+
+    #[test]
+    fn det_007_dir_an_exact_file_that_prefixes_another_stays_as_it_is() {
+        let d = tree(&["notes.txt", "notes.txt.bak"]);
+        assert_eq!(dir_c(d.path(), "notes"), "notes.txt");
+        assert_eq!(dir_c(d.path(), "notes.txt"), "notes.txt");
+    }
+
+    #[test]
+    fn det_007_dir_no_match_leaves_the_field_unchanged() {
+        let d = tree(&["project/"]);
+        assert_eq!(dir_c(d.path(), "zzz"), "zzz");
+        assert_eq!(dir_c(d.path(), "nope/pro"), "nope/pro", "missing parent");
+    }
+
+    #[test]
+    fn det_007_dir_completes_below_nested_directories() {
+        let d = tree(&["a/b/cfile", "a/b/other/"]);
+        assert_eq!(dir_c(d.path(), "a/b/c"), "a/b/cfile");
+        assert_eq!(dir_c(d.path(), "a/b/o"), "a/b/other/");
+        assert_eq!(dir_c(d.path(), "a/"), "a/b/", "one entry under a/");
+    }
+
+    #[test]
+    fn det_007_dir_an_empty_word_or_trailing_slash_lists_the_directory() {
+        let one = tree(&["only/"]);
+        assert_eq!(dir_c(one.path(), ""), "only/");
+        let many = tree(&["sub/xa", "sub/xb"]);
+        assert_eq!(dir_c(many.path(), "sub/"), "sub/x");
+        let mixed = tree(&["p/", "q/"]);
+        assert_eq!(dir_c(mixed.path(), ""), "", "no common prefix");
+    }
+
+    #[test]
+    fn det_007_dir_absolute_paths_complete_from_the_root_not_the_base() {
+        let d = tree(&["project/"]);
+        let other = tmpdir();
+        let abs = format!("{}/pro", d.path().display());
+        assert_eq!(
+            dir_c(other.path(), &abs),
+            format!("{}/project/", d.path().display())
+        );
+    }
+
+    #[test]
+    fn det_007_dir_names_with_spaces_and_quotes_go_in_as_they_are() {
+        let d = tree(&["my dir/", "it's/"]);
+        assert_eq!(dir_c(d.path(), "my"), "my dir/", "not escaped");
+        assert_eq!(
+            dir_c(d.path(), "my d"),
+            "my dir/",
+            "the whole field is the word"
+        );
+        assert_eq!(
+            dir_c(d.path(), "it"),
+            "it's/",
+            "a quote in the name is inserted raw"
+        );
+    }
+
+    #[test]
+    fn det_007_dir_a_quote_in_the_typed_word_leaves_it_alone() {
+        let d = tree(&["it's/"]);
+        assert_eq!(dir_c(d.path(), "it'"), "it'");
+    }
+
+    #[test]
+    fn det_007_dir_tilde_is_not_expanded() {
+        let d = tree(&["x/"]);
+        assert_eq!(dir_c(d.path(), "~/"), "~/", "no ~ directory under the base");
+    }
+
+    // -----------------------------------------------------------------------------------------
+    // DASH-DET-007: completion in the command field
+
+    #[test]
+    fn det_007_cmd_completes_the_last_word_only() {
+        let d = tree(&["bench/dash/claude", "bench/prompts/x.md"]);
+        assert_eq!(cmd_c(d.path(), "bench/da"), "bench/dash/");
+        assert_eq!(cmd_c(d.path(), "bench/dash/cl"), "bench/dash/claude");
+        assert_eq!(
+            cmd_c(d.path(), "sh -c x bench/pr"),
+            "sh -c x bench/prompts/",
+            "earlier words untouched"
+        );
+    }
+
+    #[test]
+    fn det_007_cmd_an_empty_last_word_completes_from_the_directory() {
+        let d = tree(&["only.txt"]);
+        assert_eq!(cmd_c(d.path(), "cat "), "cat only.txt");
+        assert_eq!(
+            cmd_c(d.path(), "cat   "),
+            "cat   only.txt",
+            "runs of spaces kept"
+        );
+        let two = tree(&["a1", "b1"]);
+        assert_eq!(cmd_c(two.path(), "cat "), "cat ", "no common prefix");
+    }
+
+    #[test]
+    fn det_007_cmd_inserted_names_escape_space_quotes_and_backslash() {
+        let d = tree(&["my file.txt"]);
+        assert_eq!(cmd_c(d.path(), "cat my"), "cat my\\ file.txt");
+        for (name, typed, want) in [
+            ("it's", "it", "it\\'s"),
+            ("say\"hi\"", "say", "say\\\"hi\\\""),
+            ("a\\b", "a", "a\\\\b"),
+            ("x y z", "x", "x\\ y\\ z"),
+        ] {
+            let d = tree(&[name]);
+            let got = cmd_c(d.path(), &format!("cat {typed}"));
+            assert_eq!(got, format!("cat {want}"), "{name:?}");
+            // The completed command splits back into the exact name.
+            assert_eq!(
+                split_words(&got).unwrap(),
+                vec!["cat".to_string(), name.into()]
+            );
+        }
+    }
+
+    #[test]
+    fn det_007_cmd_a_typed_escaped_space_is_part_of_the_word() {
+        let d = tree(&["my file.txt", "myother"]);
+        assert_eq!(cmd_c(d.path(), "cat my\\ f"), "cat my\\ file.txt");
+        assert_eq!(
+            cmd_c(d.path(), "my\\ f"),
+            "my\\ file.txt",
+            "as the first word too"
+        );
+    }
+
+    #[test]
+    fn det_007_cmd_a_typed_escaped_backslash_matches_a_backslash() {
+        let d = tree(&["a\\b"]);
+        assert_eq!(cmd_c(d.path(), "cat a\\\\"), "cat a\\\\b");
+    }
+
+    #[test]
+    fn det_007_cmd_the_common_prefix_is_escaped_too() {
+        let d = tree(&["my file1", "my file2"]);
+        assert_eq!(cmd_c(d.path(), "cat my"), "cat my\\ file");
+        assert_eq!(
+            split_words(&cmd_c(d.path(), "cat my")).unwrap()[1],
+            "my file"
+        );
+    }
+
+    #[test]
+    fn det_007_cmd_a_quote_in_the_last_word_leaves_the_field_alone() {
+        let d = tree(&["yfile", "it's"]);
+        for text in ["cat 'yf", "cat \"yf", "cat 'y'f", "cat y\"f\"", "cat it'"] {
+            assert_eq!(cmd_c(d.path(), text), text, "{text:?}");
+        }
+    }
+
+    #[test]
+    fn det_007_cmd_an_escaped_quote_is_part_of_the_name_so_a_second_tab_works() {
+        let d = tree(&["it's/x.txt", "it's/y.txt", "itsnot"]);
+        // The first Tab inserts `it\'s/`; the next must complete inside it.
+        assert_eq!(cmd_c(d.path(), "cat it\\'"), "cat it\\'s/");
+        assert_eq!(cmd_c(d.path(), "cat it\\'s/x"), "cat it\\'s/x.txt");
+    }
+
+    #[test]
+    fn det_007_cmd_an_unbalanced_quote_anywhere_leaves_the_field_alone() {
+        let d = tree(&["yfile"]);
+        // The last word, `yf`, would match, but it sits inside an open quote.
+        assert_eq!(cmd_c(d.path(), "sh -c 'x yf"), "sh -c 'x yf");
+        assert_eq!(cmd_c(d.path(), "sh -c \"x yf"), "sh -c \"x yf");
+    }
+
+    #[test]
+    fn det_007_cmd_a_balanced_quote_in_an_earlier_word_doesnt_stop_completion() {
+        let d = tree(&["yfile"]);
+        assert_eq!(cmd_c(d.path(), "sh -c 'x y' yf"), "sh -c 'x y' yfile");
+    }
+
+    #[test]
+    fn det_007_cmd_absolute_words_complete_from_the_root() {
+        let d = tree(&["target/"]);
+        let other = tmpdir();
+        let t = format!("ls {}/tar", d.path().display());
+        assert_eq!(
+            cmd_c(other.path(), &t),
+            format!("ls {}/target/", d.path().display())
+        );
+    }
+
+    #[test]
+    fn det_007_cmd_an_absolute_path_with_a_space_gets_its_inserted_part_escaped_only() {
+        let d = tree(&["my dir/"]);
+        // The typed part (the temp dir's path) has no spaces; only the inserted name is escaped.
+        let t = format!("ls {}/my", d.path().display());
+        assert_eq!(
+            cmd_c(tmpdir().path(), &t),
+            format!("ls {}/my\\ dir/", d.path().display())
+        );
+    }
+
+    #[test]
+    fn det_007_cmd_a_trailing_lone_backslash_is_a_literal_backslash() {
+        let d = tree(&["a\\b"]);
+        assert_eq!(cmd_c(d.path(), "cat a\\"), "cat a\\\\b");
+    }
+
+    // -----------------------------------------------------------------------------------------
+    // DASH-DET-007: rules for both fields
+
+    #[test]
+    fn det_007_matching_is_case_sensitive() {
+        let d = tree(&["project/"]);
+        assert_eq!(dir_c(d.path(), "Pro"), "Pro");
+        assert_eq!(cmd_c(d.path(), "ls Pro"), "ls Pro");
+    }
+
+    #[test]
+    fn det_007_hidden_entries_match_only_a_dot_component() {
+        let d = tree(&[".hidden/", "visible/"]);
+        assert_eq!(
+            dir_c(d.path(), ""),
+            "visible/",
+            "the dot entry isn't offered"
+        );
+        assert_eq!(dir_c(d.path(), "."), ".hidden/");
+        assert_eq!(cmd_c(d.path(), "ls ."), "ls .hidden/");
+        let dots = tree(&[".git/", ".github/"]);
+        assert_eq!(
+            dir_c(dots.path(), "."),
+            ".git",
+            "common prefix of the dot entries"
+        );
+        let only_dot = tree(&[".env"]);
+        assert_eq!(dir_c(only_dot.path(), ""), "", "nothing visible to offer");
+    }
+
+    #[test]
+    fn det_007_symlinks_to_directories_get_a_slash_and_others_dont() {
+        let d = tree(&["realdir/", "realfile"]);
+        symlink(d.path().join("realdir"), d.path().join("linkdir")).unwrap();
+        symlink(d.path().join("realfile"), d.path().join("linkfile")).unwrap();
+        symlink(d.path().join("missing"), d.path().join("dangling")).unwrap();
+        symlink(d.path().join("loop"), d.path().join("loop")).unwrap();
+        assert_eq!(dir_c(d.path(), "linkd"), "linkdir/");
+        assert_eq!(dir_c(d.path(), "linkf"), "linkfile");
+        assert_eq!(
+            dir_c(d.path(), "dang"),
+            "dangling",
+            "a dangling link is a name"
+        );
+        assert_eq!(dir_c(d.path(), "loo"), "loop", "a link loop is a name");
+    }
+
+    #[test]
+    fn det_007_unicode_names_and_prefixes_split_on_characters_not_bytes() {
+        let d = tree(&["café/", "cafè/"]);
+        // é (U+00E9) and è (U+00E8) share their first UTF-8 byte: a byte-wise common prefix
+        // would cut a character in half.
+        assert_eq!(dir_c(d.path(), "caf"), "caf");
+        let j = tree(&["日本語/"]);
+        assert_eq!(dir_c(j.path(), "日"), "日本語/");
+        assert_eq!(cmd_c(j.path(), "cd 日本"), "cd 日本語/");
+    }
+
+    // @spec DASH-DET-007
+    #[test]
+    fn det_007_security_names_with_control_characters_are_never_offered() {
+        // A name that would draw escape sequences on the dash's screen, or a newline that would
+        // split the command, must not reach the field, even as part of a common prefix.
+        for evil in [
+            "ev\x1b]0;pwned\x07il",
+            "ev\nil",
+            "ev\til",
+            "ev\x7fil",
+            "ev\x01il",
+        ] {
+            let d = tmpdir();
+            std::fs::write(d.path().join(evil), b"").unwrap();
+            assert_eq!(dir_c(d.path(), "ev"), "ev", "{evil:?} alone");
+            assert_eq!(cmd_c(d.path(), "cat ev"), "cat ev", "{evil:?} alone");
+            std::fs::write(d.path().join("evsafe"), b"").unwrap();
+            assert_eq!(
+                dir_c(d.path(), "ev"),
+                "evsafe",
+                "{evil:?} ignored, not prefixed"
+            );
+            assert_eq!(cmd_c(d.path(), "cat e"), "cat evsafe");
+        }
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn det_007_security_names_that_arent_utf8_are_never_offered() {
+        use std::os::unix::ffi::OsStrExt;
+        let d = tmpdir();
+        let bad = std::ffi::OsStr::from_bytes(b"ev\xff\xfeil");
+        std::fs::write(d.path().join(bad), b"").unwrap();
+        assert_eq!(dir_c(d.path(), "ev"), "ev");
+        std::fs::write(d.path().join("evok"), b"").unwrap();
+        assert_eq!(dir_c(d.path(), "e"), "evok");
+    }
+
+    #[test]
+    fn det_007_security_completion_reads_no_file_contents() {
+        // A FIFO blocks whoever opens it; a 000 file refuses reads. Completion must only list
+        // and stat, so both complete at once.
+        let d = tmpdir();
+        let fifo = d.path().join("fifo");
+        let c = std::ffi::CString::new(fifo.to_str().unwrap()).unwrap();
+        assert_eq!(unsafe { libc::mkfifo(c.as_ptr(), 0o600) }, 0);
+        let locked = d.path().join("locked");
+        std::fs::write(&locked, b"secret").unwrap();
+        std::fs::set_permissions(&locked, std::fs::Permissions::from_mode(0o000)).unwrap();
+        let base = d.path().to_path_buf();
+        let (tx, rx) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let a = complete(&base, "fi", CompleteIn::Directory);
+            let b = complete(&base, "cat lo", CompleteIn::Command);
+            tx.send((a, b)).unwrap();
+        });
+        let got = rx
+            .recv_timeout(Duration::from_secs(5))
+            .expect("completion blocked: it opened the FIFO");
+        assert_eq!(got, ("fifo".to_string(), "cat locked".to_string()));
+    }
+
+    #[test]
+    fn det_007_an_unreadable_directory_leaves_the_field_unchanged() {
+        if unsafe { libc::geteuid() } == 0 {
+            return; // root reads anything
+        }
+        let d = tree(&["shut/inside"]);
+        let shut = d.path().join("shut");
+        std::fs::set_permissions(&shut, std::fs::Permissions::from_mode(0o000)).unwrap();
+        let got = dir_c(d.path(), "shut/in");
+        std::fs::set_permissions(&shut, std::fs::Permissions::from_mode(0o755)).unwrap();
+        assert_eq!(got, "shut/in");
+    }
+
+    #[test]
+    fn det_007_a_file_where_a_directory_is_expected_leaves_the_field_unchanged() {
+        let d = tree(&["notes.txt"]);
+        assert_eq!(dir_c(d.path(), "notes.txt/x"), "notes.txt/x");
+        assert_eq!(cmd_c(d.path(), "cat notes.txt/"), "cat notes.txt/");
+    }
+
+    #[test]
+    fn det_007_a_missing_base_leaves_the_field_unchanged() {
+        let d = tmpdir();
+        let gone = d.path().join("gone");
+        assert_eq!(dir_c(&gone, "x"), "x");
+        assert_eq!(cmd_c(&gone, "cat x"), "cat x");
+    }
+
+    #[test]
+    fn det_007_completion_writes_nothing_to_the_directory() {
+        let d = tree(&["project/", "a.txt"]);
+        let before: Vec<_> = walk(d.path());
+        dir_c(d.path(), "pro");
+        cmd_c(d.path(), "cat a");
+        assert_eq!(walk(d.path()), before);
+    }
+
+    fn walk(p: &Path) -> Vec<(std::path::PathBuf, u64)> {
+        let mut out = vec![];
+        let mut stack = vec![p.to_path_buf()];
+        while let Some(d) = stack.pop() {
+            for e in std::fs::read_dir(&d).unwrap().flatten() {
+                let m = e.metadata().unwrap();
+                out.push((e.path(), m.len()));
+                if m.is_dir() {
+                    stack.push(e.path());
+                }
+            }
+        }
+        out.sort();
+        out
+    }
+
+    // -----------------------------------------------------------------------------------------
+    // DASH-DET-007 through the model: which directory each field completes against
+
+    // @spec DASH-DET-007, DASH-DET-004
+    #[test]
+    fn det_007_model_tab_in_the_directory_field_completes_against_the_dash_cwd() {
+        let b = Instant::now();
+        let cwd = tree(&["projects/"]);
+        let mut m = open_form(cwd.path(), b);
+        clear_field(&mut m, b);
+        type_str(&mut m, "proj", b);
+        assert_eq!(m.input(Input::Tab, b), vec![]);
+        let f = form(&m);
+        assert_eq!((f.dir.as_str(), f.field), ("projects/", 0));
+    }
+
+    #[test]
+    fn det_007_model_tab_in_the_command_field_completes_against_the_forms_directory() {
+        let b = Instant::now();
+        let cwd = tree(&["cwdonly"]);
+        let target = tree(&["bench/dash/claude"]);
+        let mut m = open_form(cwd.path(), b);
+        clear_field(&mut m, b);
+        type_str(&mut m, &target.path().display().to_string(), b);
+        m.input(Input::Down, b);
+        clear_field(&mut m, b);
+        type_str(&mut m, "bench/da", b);
+        m.input(Input::Tab, b);
+        type_str(&mut m, "c", b);
+        m.input(Input::Tab, b);
+        let f = form(&m);
+        assert_eq!((f.command.as_str(), f.field), ("bench/dash/claude", 1));
+        clear_field(&mut m, b);
+        type_str(&mut m, "cwdo", b);
+        m.input(Input::Tab, b);
+        assert_eq!(form(&m).command, "cwdo", "the dash's cwd isn't searched");
+    }
+
+    #[test]
+    fn det_007_model_a_relative_form_directory_is_resolved_against_the_dash_cwd() {
+        let b = Instant::now();
+        let cwd = tree(&["sub/tools/run.sh"]);
+        let mut m = open_form(cwd.path(), b);
+        clear_field(&mut m, b);
+        type_str(&mut m, "sub", b);
+        m.input(Input::Down, b);
+        clear_field(&mut m, b);
+        type_str(&mut m, "tools/r", b);
+        m.input(Input::Tab, b);
+        assert_eq!(form(&m).command, "tools/run.sh");
+    }
+
+    #[test]
+    fn det_007_model_a_form_directory_that_doesnt_exist_completes_nothing() {
+        let b = Instant::now();
+        let cwd = tree(&["x/"]);
+        let mut m = open_form(cwd.path(), b);
+        clear_field(&mut m, b);
+        type_str(&mut m, "missing", b);
+        m.input(Input::Down, b);
+        clear_field(&mut m, b);
+        type_str(&mut m, "x", b);
+        m.input(Input::Tab, b);
+        assert_eq!(form(&m).command, "x");
+    }
+
+    #[test]
+    fn det_007_model_an_empty_form_directory_completes_nothing() {
+        // Not the dash's cwd: the command completes against the form's directory only.
+        let b = Instant::now();
+        let cwd = tree(&["script.sh"]);
+        let mut m = open_form(cwd.path(), b);
+        clear_field(&mut m, b);
+        type_str(&mut m, "  ", b);
+        m.input(Input::Down, b);
+        clear_field(&mut m, b);
+        type_str(&mut m, "scr", b);
+        m.input(Input::Tab, b);
+        assert_eq!(form(&m).command, "scr");
+    }
+
+    #[test]
+    fn det_007_model_a_completed_command_submits_as_the_files_path() {
+        let b = Instant::now();
+        let cwd = tree(&["my tools/go.sh"]);
+        let mut m = open_form(cwd.path(), b);
+        m.input(Input::Down, b);
+        clear_field(&mut m, b);
+        type_str(&mut m, "my", b);
+        m.input(Input::Tab, b);
+        type_str(&mut m, "g", b);
+        m.input(Input::Tab, b);
+        type_str(&mut m, " --flag", b);
+        assert_eq!(
+            m.input(Input::Enter, b),
+            vec![Out::Start(StartReq {
+                dir: cwd.path().to_path_buf(),
+                words: vec!["my tools/go.sh".into(), "--flag".into()],
+                name: None,
+                desc: None,
+            })]
+        );
+    }
+
+    #[test]
+    fn det_007_model_completion_keeps_a_refusal_message_and_sends_nothing() {
+        let b = Instant::now();
+        let cwd = tree(&["script.sh"]);
+        let mut m = open_form(cwd.path(), b);
+        m.input(Input::Down, b);
+        clear_field(&mut m, b);
+        type_str(&mut m, "'", b);
+        m.input(Input::Enter, b);
+        let err = form(&m).error;
+        assert!(err.is_some(), "the unbalanced quote is refused");
+        clear_field(&mut m, b);
+        type_str(&mut m, "scr", b);
+        assert_eq!(m.input(Input::Tab, b), vec![]);
+        assert_eq!(form(&m).command, "script.sh");
+        assert_eq!(
+            form(&m).error,
+            err,
+            "the message stays until the next submit"
+        );
+    }
+
+    #[test]
+    fn det_007_model_control_character_names_never_reach_the_screen() {
+        let b = Instant::now();
+        let cwd = tmpdir();
+        std::fs::write(cwd.path().join("x\x1b[2Jy"), b"").unwrap();
+        let mut m = open_form(cwd.path(), b);
+        m.input(Input::Down, b);
+        clear_field(&mut m, b);
+        type_str(&mut m, "x", b);
+        m.input(Input::Tab, b);
+        assert_eq!(form(&m).command, "x");
+        let text = lines(&m, 120, 40, b).join("\n");
+        assert!(!text.contains("\x1b[2J"), "{text:?}");
+    }
+
+    // -----------------------------------------------------------------------------------------
+    // DASH-PERF-009
+
+    fn big_dir(n: usize) -> tempfile::TempDir {
+        let d = tmpdir();
+        for i in 0..n {
+            std::fs::write(d.path().join(format!("file{i:05}")), b"").unwrap();
+        }
+        d
+    }
+
+    fn median_ms(base: &Path, text: &str, runs: usize) -> f64 {
+        let mut t: Vec<f64> = (0..runs)
+            .map(|_| {
+                let s = Instant::now();
+                let _ = complete(base, text, CompleteIn::Command);
+                s.elapsed().as_secs_f64() * 1e3
+            })
+            .collect();
+        t.sort_by(|a, b| a.partial_cmp(b).unwrap());
+        t[runs / 2]
+    }
+
+    // @spec DASH-PERF-009
+    #[test]
+    #[ignore = "reference hardware, release build: make bench"]
+    fn perf_009_completion_in_10000_entries_within_50ms() {
+        let d = big_dir(10_000);
+        // Every entry (file00000..file09999) matches: the common-prefix path, the most work.
+        assert_eq!(complete(d.path(), "x f", CompleteIn::Command), "x file0");
+        let m = median_ms(d.path(), "x f", 20);
+        eprintln!("perf_009: common prefix median {m:.2} ms");
+        assert!(m <= 50.0, "median {m:.1} ms");
+        // One match among 10 000.
+        let one = median_ms(d.path(), "x file09999", 20);
+        eprintln!("perf_009: one match median {one:.2} ms");
+        assert!(one <= 50.0, "median {one:.1} ms");
+    }
+
+    #[test]
+    fn perf_009_completion_scales_linearly_in_a_debug_build() {
+        // Not the bar (see perf_009 above); this catches a quadratic slip in any build.
+        let d = big_dir(10_000);
+        let m = median_ms(d.path(), "x f", 5);
+        let relax: f64 = std::env::var("MUZZLE_PERF_RELAX")
+            .ok()
+            .and_then(|v| v.parse().ok())
+            .unwrap_or(1.0);
+        assert!(m <= 1_000.0 * relax, "median {m:.1} ms");
+    }
 }

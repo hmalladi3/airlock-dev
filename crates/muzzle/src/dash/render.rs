@@ -70,7 +70,7 @@ fn help_lines() -> Vec<L> {
     vec![
         styled("keys", BOLD),
         l("  ↑/↓ or k/j   select a session"),
-        l("  Tab          next prompt of the selected session"),
+        l("  ←/→ or h/l   previous / next prompt of the selected session (Tab: next)"),
         l("  o            allow once"),
         l("  s            allow for the session"),
         l("  a            always allow (network prompts; Enter to confirm)"),
@@ -118,7 +118,7 @@ pub fn lines(m: &Model, width: u16, height: u16, now: Instant) -> Vec<String> {
         Mode::NewSession(f) => {
             body.push(l(""));
             body.push(styled(
-                "new session · Tab next field · Enter start · Esc cancel",
+                "new session · ↑/↓ field · Tab complete a path · Enter start · Esc cancel",
                 BOLD,
             ));
             for (i, (label, v)) in [

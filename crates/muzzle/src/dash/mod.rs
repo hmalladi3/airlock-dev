@@ -610,6 +610,9 @@ pub fn keys(b: &[u8]) -> Vec<Input> {
                     match cs.get(j) {
                         Some('A') => out.push(Input::Up),
                         Some('B') => out.push(Input::Down),
+                        Some('C') => out.push(Input::Right),
+                        Some('D') => out.push(Input::Left),
+                        Some('Z') => out.push(Input::BackTab),
                         _ => {}
                     }
                     i = j + 1;

@@ -10,7 +10,7 @@
 
 use std::io::{BufRead, BufReader, Read, Write};
 use std::os::fd::{AsRawFd, FromRawFd, OwnedFd};
-use std::os::unix::fs::FileTypeExt;
+use std::os::unix::fs::{FileTypeExt, PermissionsExt};
 use std::os::unix::net::UnixStream;
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
@@ -35,6 +35,9 @@ fn relax() -> u32 {
 fn check(b: bool, msg: impl Into<String>) -> Result<(), Failed> {
     if b { Ok(()) } else { Err(msg.into().into()) }
 }
+
+/// ↓ (DASH-DET-004: moves to the form's next field).
+const DOWN: &[u8] = b"\x1b[B";
 
 fn eventually(what: &str, f: impl Fn() -> bool) -> Result<(), Failed> {
     let t0 = Instant::now();
@@ -1748,11 +1751,11 @@ fn det_005_the_form_starts_a_session_and_attaches_then_detach_returns_to_the_lis
     d.wait_for("\x1b[?1049h", Duration::from_secs(10))?;
     d.send(b"n");
     d.wait_for("claude", Duration::from_secs(5))?;
-    d.send(b"\t");
+    d.send(DOWN);
     d.send(&[0x7f; 10]);
     let cmd = echo_agent(0).replace('\'', "'\\''");
     d.send(format!("/bin/sh -c '{cmd}'").as_bytes());
-    d.send(b"\t");
+    d.send(DOWN);
     d.send(b"formed");
     d.send(b"\r");
     // Attached to the new session: its output and the status line.
@@ -1834,7 +1837,8 @@ fn det_005_a_failed_start_shows_its_code_and_returns_to_the_list() -> Result<(),
     let w = world();
     let mut d = dash_pty(&w, 120, 40);
     d.wait_for("\x1b[?1049h", Duration::from_secs(10))?;
-    d.send(b"n\t");
+    d.send(b"n");
+    d.send(DOWN);
     d.send(&[0x7f; 10]);
     d.send(b"/nonexistent/agent\r");
     d.wait_for("127", Duration::from_secs(30))?;
@@ -1855,7 +1859,8 @@ fn det_005_the_form_s_session_gets_the_dash_s_environment() -> Result<(), Failed
     c.env("DASH_ONLY_VAR", "from-the-dash");
     let mut d = pty_spawn(&mut c, 120, 40);
     d.wait_for("\x1b[?1049h", Duration::from_secs(10))?;
-    d.send(b"n\t");
+    d.send(b"n");
+    d.send(DOWN);
     d.send(&[0x7f; 10]);
     d.send(b"/bin/sh -c 'echo \"$DASH_ONLY_VAR\" > env.txt; exec sleep 60'\r");
     eventually("env written", || !w.read("env.txt").is_empty())?;
@@ -1976,6 +1981,166 @@ fn att_016_the_session_ending_while_the_dash_is_attached_returns_to_the_list() -
     )?;
     d.send(b"q");
     d.wait_exit(Duration::from_secs(10))?;
+    Ok(())
+}
+
+// =============================================================================================
+// The form's keys and completion, and prompt cycling, through a real terminal (DASH-DET-004,
+// DASH-DET-007, DASH-UI-007)
+
+fn field_shown(s: &[String], label: &str) -> bool {
+    s.iter().any(|l| l.starts_with(&format!("> {label}")))
+}
+
+// @spec DASH-DET-004
+fn det_004_real_arrow_keys_move_between_the_forms_fields() -> Result<(), Failed> {
+    let w = world();
+    let mut d = dash_pty(&w, 120, 40);
+    d.wait_for("\x1b[?1049h", Duration::from_secs(10))?;
+    d.send(b"n");
+    d.wait_shown(|s| field_shown(s, "directory"), "the directory field")?;
+    d.send(DOWN);
+    d.wait_shown(|s| field_shown(s, "command"), "↓ to command")?;
+    d.send(b"\x1b[A");
+    d.wait_shown(|s| field_shown(s, "directory"), "↑ back to directory")?;
+    d.send(b"\x1b[Z");
+    d.wait_shown(
+        |s| field_shown(s, "description"),
+        "Shift-Tab wraps to description",
+    )?;
+    d.send(b"\x1bOB");
+    d.wait_shown(
+        |s| field_shown(s, "directory"),
+        "↓ (SS3) wraps to directory",
+    )?;
+    // ← and → change nothing; typing still appends.
+    d.send(b"\x1b[C\x1b[D\x1b[Dz");
+    d.wait_shown(
+        |s| {
+            s.iter()
+                .any(|l| l.starts_with("> directory") && l.contains("projz"))
+        },
+        "z typed at the end",
+    )?;
+    d.send(b"\x1b");
+    d.wait_shown(
+        |s| !s.iter().any(|l| l.contains("new session")),
+        "Esc closes it",
+    )?;
+    check(w.facts().is_empty(), "nothing started")?;
+    d.send(b"q");
+    check(d.wait_exit(Duration::from_secs(10))? == 0, "quit")?;
+    check(d.cooked(), "restored")?;
+    Ok(())
+}
+
+// @spec DASH-DET-007, DASH-DET-005
+fn det_007_real_tab_completes_a_path_and_the_session_runs_it() -> Result<(), Failed> {
+    let w = world();
+    let tools = w.file("my tools");
+    std::fs::create_dir_all(&tools).unwrap();
+    let agent = tools.join("agent.sh");
+    std::fs::write(&agent, format!("#!/bin/sh\n{}\n", echo_agent(0))).unwrap();
+    std::fs::set_permissions(&agent, std::fs::Permissions::from_mode(0o755)).unwrap();
+    let mut d = dash_pty(&w, 120, 40);
+    d.wait_for("\x1b[?1049h", Duration::from_secs(10))?;
+    d.send(b"n");
+    d.wait_shown(|s| field_shown(s, "directory"), "the form")?;
+    d.send(DOWN);
+    d.send(&[0x7f; 10]);
+    d.send(b"my\t");
+    d.wait_shown(
+        |s| {
+            s.iter()
+                .any(|l| l.starts_with("> command") && l.contains("my\\ tools/"))
+        },
+        "my → my\\ tools/",
+    )?;
+    d.send(b"a\t");
+    d.wait_shown(
+        |s| {
+            s.iter()
+                .any(|l| l.starts_with("> command") && l.contains("my\\ tools/agent.sh"))
+        },
+        "a → agent.sh",
+    )?;
+    d.send(DOWN);
+    d.send(b"comp\r");
+    d.wait_shown(|s| s.iter().any(|l| l == "READY"), "the completed path ran")?;
+    d.wait_shown(
+        |s| s.last().is_some_and(|l| l.starts_with("comp·")),
+        "attached to it",
+    )?;
+    check(w.logs().len() == 1, "one session in this world")?;
+    let start = w.logs()[0]
+        .iter()
+        .find(|r| r["type"] == "session.start")
+        .cloned();
+    let argv = start.map(|r| r["data"]["argv"].clone()).unwrap_or_default();
+    check(
+        argv == json!(["my tools/agent.sh"]),
+        format!("one word, the path with its space: {argv}"),
+    )?;
+    d.send(b"quit\r");
+    d.wait_shown(|s| s.iter().any(|l| l == "Ended"), "ended")?;
+    d.send(b"q");
+    d.wait_exit(Duration::from_secs(10))?;
+    Ok(())
+}
+
+// @spec DASH-UI-007
+fn ui_007_real_arrows_and_hl_cycle_a_sessions_prompts() -> Result<(), Failed> {
+    let w = world();
+    let (id, _f) = started(
+        &w,
+        "two",
+        "until [ -e go ]; do sleep 0.1; done; \
+         /usr/bin/curl -s --max-time 60 https://one.example/ > /dev/null & \
+         /usr/bin/curl -s --max-time 60 https://two.example/ > /dev/null & \
+         wait; exec sleep 60",
+    )?;
+    let d = dash_pty(&w, 120, 40);
+    let log = w.state().join("sessions").join(format!("{id}.jsonl"));
+    eventually("the dash connected", || {
+        std::fs::read_to_string(&log).is_ok_and(|t| t.contains("\"dash.connected\""))
+    })?;
+    std::fs::write(w.file("go"), "").unwrap();
+    let sel = |s: &[String]| -> Option<String> {
+        s.iter().find(|l| l.starts_with("> prompt")).map(|l| {
+            if l.contains("one.example") {
+                "one".into()
+            } else {
+                "two".into()
+            }
+        })
+    };
+    let both = |s: &[String]| {
+        s.iter()
+            .filter(|l| l.contains("prompt") && l.contains(".example"))
+            .count()
+            == 2
+    };
+    d.wait_shown(both, "both prompts")?;
+    let first = sel(&d.shown()).ok_or("a selected prompt")?;
+    let other = if first == "one" { "two" } else { "one" };
+    for (key, want) in [
+        (&b"\x1b[C"[..], other),
+        (&b"\x1b[C"[..], first.as_str()),
+        (&b"\x1b[D"[..], other),
+        (&b"l"[..], first.as_str()),
+        (&b"h"[..], other),
+        (&b"\x1bOD"[..], first.as_str()),
+    ] {
+        d.send(key);
+        d.wait_shown(
+            |s| sel(s).as_deref() == Some(want),
+            &format!("{:?} selects {want}", String::from_utf8_lossy(key)),
+        )?;
+    }
+    check(
+        !w.log_text().contains("\"gate.decision\""),
+        "moving between prompts answers nothing",
+    )?;
     Ok(())
 }
 
@@ -2281,6 +2446,18 @@ fn main() {
         t(
             "att_016_while_attached_the_dash_keeps_watching_other_sessions",
             att_016_while_attached_the_dash_keeps_watching_other_sessions,
+        ),
+        t(
+            "det_004_real_arrow_keys_move_between_the_forms_fields",
+            det_004_real_arrow_keys_move_between_the_forms_fields,
+        ),
+        t(
+            "det_007_real_tab_completes_a_path_and_the_session_runs_it",
+            det_007_real_tab_completes_a_path_and_the_session_runs_it,
+        ),
+        t(
+            "ui_007_real_arrows_and_hl_cycle_a_sessions_prompts",
+            ui_007_real_arrows_and_hl_cycle_a_sessions_prompts,
         ),
         t(
             "att_016_the_session_ending_while_the_dash_is_attached_returns_to_the_list",

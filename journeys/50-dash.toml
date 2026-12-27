@@ -157,8 +157,8 @@ steps = [
   { expect = "no sessions", timeout = 10 },
   { send = "n" },
   { expect = "claude", timeout = 5 },
-  # Directory (~/w, the default) → command (claude, the default) → name.
-  { send = "\t\tformed\r" },
+  # Directory (~/w, the default) → command (claude, the default) → name, with ↓.
+  { send = "\u001b[B\u001b[Bformed\r" },
   # The status line is drawn with the first frame, before the agent's screen.
   { expect = "formed·", timeout = 30 },
   { expect = "claude>", timeout = 10 },
@@ -178,6 +178,40 @@ steps = [
   { exit = 0 },
   { sh = "grep -h '\"session.stopped\"' ~/.local/state/muzzle/sessions/*.jsonl", has = ["session.stopped"] },
   { sh = "muzzle sessions", has = ["formed"] },
+]
+
+[[journey]]
+name = "dash: the form completes a wrapper's path with Tab and the session gets the claude-code preset"
+platforms = ["macos", "linux"]
+env = { ANTHROPIC_API_KEY = "sk-ant-api03-JourneyFakeApiKey0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUV-0123456789AA" }
+# A wrapper named claude, as tinymetrics-bench's bench/dash/claude: the name picks the preset.
+setup = [
+  "mkdir -p ~/w/bench/dash ~/w/bench/prompts",
+  "printf '#!/bin/sh\nexec claude \"$@\"\n' > ~/w/bench/dash/claude && chmod +x ~/w/bench/dash/claude",
+]
+steps = [
+  { run = "cd ~/w && muzzle dash", cols = 120, rows = 40 },
+  { expect = "no sessions", timeout = 10 },
+  { send = "n" },
+  { expect = "claude", timeout = 5 },
+  # ↓ to the command, clear `claude`, then Tab twice: be → bench/, da → bench/dash/, c → claude.
+  { send = "\u001b[B\u007f\u007f\u007f\u007f\u007f\u007fbe\t" },
+  { expect = "bench/", timeout = 5 },
+  { send = "da\tc\t" },
+  { expect = "bench/dash/claude", timeout = 5 },
+  { send = "\u001b[Bwrapped\r" },
+  # The startup line, printed in the dash's terminal before it attaches.
+  { expect = "presets claude-code", timeout = 30 },
+  { expect = "wrapped·", timeout = 30 },
+  { expect = "claude>", timeout = 10 },
+  { send = "\u001d" },
+  { send = "X" },
+  { expect = "Stop wrapped? y/n", timeout = 5 },
+  { send = "y" },
+  { expect = "exit", timeout = 30 },
+  { send = "q" },
+  { exit = 0 },
+  { sh = "grep -h '\"session.start\"' ~/.local/state/muzzle/sessions/*.jsonl", has = ["bench/dash/claude"] },
 ]
 
 [[journey]]

@@ -1,6 +1,8 @@
 //! The dash's state and key handling, independent of the terminal (DASH-UI-004..007).
 
 use std::collections::{HashSet, VecDeque};
+
+use super::attach::CompleteIn;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use sandbox_core::dash::proto::{
@@ -17,7 +19,11 @@ pub enum Input {
     Char(char),
     Up,
     Down,
+    Left,
+    Right,
     Tab,
+    /// Shift-Tab (`ESC [ Z`).
+    BackTab,
     Enter,
     Esc,
     Backspace,
@@ -560,26 +566,8 @@ impl Model {
         match i {
             Input::Up | Input::Char('k') => self.move_sel(-1, now),
             Input::Down | Input::Char('j') => self.move_sel(1, now),
-            Input::Tab => {
-                let Some(id) = self.selected.clone() else {
-                    return vec![];
-                };
-                let mut moved = false;
-                if let Some(s) = self.find(&id)
-                    && !s.prompts.is_empty()
-                {
-                    let pos = s
-                        .sel_prompt
-                        .and_then(|p| s.prompts.iter().position(|h| h.info.id == p))
-                        .unwrap_or(0);
-                    let next = s.prompts[(pos + 1) % s.prompts.len()].info.id;
-                    moved = Some(next) != s.sel_prompt;
-                    s.sel_prompt = Some(next);
-                }
-                if moved {
-                    self.visible_since = Some(now);
-                }
-            }
+            Input::Tab | Input::Right | Input::Char('l') => self.cycle_prompt(1, now),
+            Input::Left | Input::Char('h') => self.cycle_prompt(-1, now),
             Input::Char(c @ ('o' | 's' | 'd')) => {
                 if !self.guard_ok(None, now) {
                     return vec![];
@@ -681,16 +669,55 @@ impl Model {
         vec![]
     }
 
-    /// A key in the new-session form (DASH-DET-004): text for the current field, Tab to the
-    /// next, Esc to cancel, Enter to start.
-    // @spec DASH-DET-004, DASH-DET-006
+    /// Tab, `→`/`l` forward and `←`/`h` back through the selected session's prompts, wrapping;
+    /// moving to another prompt restarts the answer guard (DASH-UI-007).
+    fn cycle_prompt(&mut self, step: isize, now: Instant) {
+        let Some(id) = self.selected.clone() else {
+            return;
+        };
+        let mut moved = false;
+        if let Some(s) = self.find(&id)
+            && !s.prompts.is_empty()
+        {
+            let n = s.prompts.len() as isize;
+            let pos = s
+                .sel_prompt
+                .and_then(|p| s.prompts.iter().position(|h| h.info.id == p))
+                .unwrap_or(0);
+            let next = s.prompts[(pos as isize + step).rem_euclid(n) as usize]
+                .info
+                .id;
+            moved = next != s.prompts[pos].info.id;
+            s.sel_prompt = Some(next);
+        }
+        if moved {
+            self.visible_since = Some(now);
+        }
+    }
+
+    /// A key in the new-session form (DASH-DET-004): text for the current field, `↓`/`↑` and
+    /// Shift-Tab between fields, Tab to complete a path (DASH-DET-007) or move on, Esc to
+    /// cancel, Enter to start.
+    // @spec DASH-DET-004, DASH-DET-006, DASH-DET-007
     fn form_input(&mut self, mut f: Form, i: Input, now: Instant) -> Vec<Out> {
         match i {
             Input::Char(c) => f.current().push(c),
             Input::Backspace => {
                 f.current().pop();
             }
-            Input::Tab => f.field = (f.field + 1) % 4,
+            // The directory and command fields complete; the others move on (DASH-DET-007).
+            Input::Tab if f.field == 0 => {
+                f.dir = super::attach::complete(&self.cwd, &f.dir, CompleteIn::Directory)
+            }
+            // With no directory there's nothing to complete against: submit refuses it too.
+            Input::Tab if f.field == 1 => {
+                if !f.dir.trim().is_empty() {
+                    let base = self.cwd.join(f.dir.trim());
+                    f.command = super::attach::complete(&base, &f.command, CompleteIn::Command)
+                }
+            }
+            Input::Tab | Input::Down => f.field = (f.field + 1) % 4,
+            Input::Up | Input::BackTab => f.field = (f.field + 3) % 4,
             Input::Esc => {
                 self.mode = None;
                 self.visible_since = Some(now);
@@ -705,7 +732,7 @@ impl Model {
                 }
                 Err(e) => f.error = Some(e),
             },
-            Input::Up | Input::Down => {}
+            Input::Left | Input::Right => {}
         }
         self.mode = Some(Mode::NewSession(f));
         vec![]
