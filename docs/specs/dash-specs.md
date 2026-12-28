@@ -106,7 +106,7 @@ Terms used throughout:
 ## Stop
 
 - [x] **DASH-STOP-001**: When a client sends `stop`, the system shall begin session shutdown (PROC-STOP-001) with reason `stopped`, record `session.stopped` with the client's pid, and send `ended` to every client once the agent's outcome is known.
-- [x] **DASH-STOP-002**: When `X` is pressed on a live session's row, the dash shall show `Stop <name>? y/n` and send `stop` only if the next key is `y`; any other key cancels. On an ended session's row, `X` shall do nothing.
+- [x] **DASH-STOP-002**: When `X` is pressed on a live session's row, the dash shall show `Stop <name>? Y/n` (placed as DASH-UI-014 says) and send `stop` only if the next key is `y`, `Y` or `Enter`; any other key cancels. On an ended session's row, `X` shall do nothing.
 
 ## Status
 
@@ -133,6 +133,8 @@ Terms used throughout:
 - [x] **DASH-UI-011**: For a session under Needs attention, the dash shall show as the row's status detail the reason (DASH-STAT-006) of its first visible attention item in DASH-UI-012's order, then ` (+<n>)` when `<n>` more items are visible, then ` · ` and the session's status detail (DASH-STAT-003) when that isn't empty and isn't the reason itself (an older muzzle's degraded detail), truncated at the row's end, the `[detached]` marker (DASH-UI-005) kept.
 - [x] **DASH-UI-012**: For the selected session, the dash shall show each visible attention item other than a prompt, ordered by kind (prompts, a degraded audit log, the flood guard, denial bursts, guard items) and by the order the session sent them within a kind, after its name and description and before its prompts, one per line: `! <reason>`, then ` — x clears` for a denial burst, ` — blocked; muzzle guard review after the session · x hides` for a guard item, ` — F ends it` for the flood guard, and nothing for a degraded audit log.
 - [x] **DASH-UI-013**: When every attention item of a live session is hidden in the dash (DASH-UI-007) and the session has sent an activity (DASH-STAT-007), the dash shall show it in Working or Idle as that activity says, entering that section at that moment for DASH-UI-004's order; when it has sent none, under Needs attention.
+- [x] **DASH-UI-014**: While a stop or quit confirmation is pending, the dash shall show it directly below its header line and any notice, before the session list, so it stays on screen however long the session list and the selected session's details are.
+- [x] **DASH-UI-015**: When the selected session ends, the dash shall select the row that is then at the selected row's position in the list (the last row if fewer rows remain), so the selection stays where it was instead of following the ended session to the Ended section.
 
 ## Event Stream
 

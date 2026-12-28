@@ -110,6 +110,29 @@ pub fn lines(m: &Model, width: u16, height: u16, now: Instant) -> Vec<String> {
             top.push(styled(part, BOLD));
         }
     }
+    // @spec DASH-UI-014, DASH-STOP-002
+    // A pending confirmation sits here, before the list, where nothing can push it off.
+    match m.mode() {
+        Mode::ConfirmStop(id) => {
+            let name = m
+                .session(&id)
+                .map(|s| esc(&s.facts.name))
+                .unwrap_or_default();
+            top.push(styled(format!("Stop {name}? Y/n"), BOLD));
+        }
+        Mode::ConfirmQuit => {
+            let n = m.open_prompts();
+            let text = format!(
+                "{n} prompt{} open: press y to quit anyway (a session without a terminal then denies {}), any other key to stay",
+                if n == 1 { " is" } else { "s are" },
+                if n == 1 { "it" } else { "them" }
+            );
+            for part in wrap(&text, w.max(1)) {
+                top.push(styled(part, BOLD));
+            }
+        }
+        _ => {}
+    }
     let mut body: Vec<L> = vec![];
     let mut sel_line = 0;
     match m.mode() {
@@ -324,27 +347,6 @@ pub fn lines(m: &Model, width: u16, height: u16, now: Instant) -> Vec<String> {
                         ),
                     }));
                 }
-            }
-            // @spec DASH-STOP-002
-            if let Mode::ConfirmStop(id) = &mode {
-                let name = m
-                    .session(id)
-                    .map(|s| esc(&s.facts.name))
-                    .unwrap_or_default();
-                body.push(l(""));
-                body.push(styled(format!("Stop {name}? y/n"), BOLD));
-            }
-            if mode == Mode::ConfirmQuit {
-                body.push(l(""));
-                body.push(styled(
-                    format!(
-                        "{} prompt{} open: press y to quit anyway (a session without a terminal then denies {}), any other key to stay",
-                        m.open_prompts(),
-                        if m.open_prompts() == 1 { " is" } else { "s are" },
-                        if m.open_prompts() == 1 { "it" } else { "them" }
-                    ),
-                    BOLD,
-                ));
             }
             // Scroll the list so the selected row stays on screen.
             let room = h.saturating_sub(top.len() + 1);

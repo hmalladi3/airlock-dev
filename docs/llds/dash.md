@@ -116,7 +116,7 @@ The same checks guard every message type. An attach is the strongest thing a cli
 
 ### Stop
 
-- `X` on a live session asks `Stop <name>? y/n`; `y` sends `stop`. The session runs PROC's normal shutdown (the process tree is signalled, then killed after the grace period) with reason `stopped`, seals its audit log, and sends `ended`. Any session can be stopped, detached or not; an interactive session's own terminal then shows the session-end summary as after any shutdown.
+- `X` on a live session asks `Stop <name>? Y/n` just below the header, where the session's details can't push it off screen (the quit confirmation sits there too); `y`, `Y` or `Enter` sends `stop`. When the selected session ends, the selection stays at the same place in the list, on the row that moved up into it, rather than following the ended session down to Ended. The session runs PROC's normal shutdown (the process tree is signalled, then killed after the grace period) with reason `stopped`, seals its audit log, and sends `ended`. Any session can be stopped, detached or not; an interactive session's own terminal then shows the session-end summary as after any shutdown.
 
 ## Status
 

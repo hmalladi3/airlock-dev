@@ -483,6 +483,11 @@ impl Model {
                 }
             }
             ServerMsg::Ended { exit, summary } => {
+                // @spec DASH-UI-015
+                // The selection keeps its place in the list, not the ended session.
+                let place = (self.selected.as_deref() == Some(id))
+                    .then(|| self.order().iter().position(|s| s.id == id))
+                    .flatten();
                 if let Some(s) = self.find(id) {
                     s.ended = Some((exit, summary));
                     s.ended_ns = now_ns();
@@ -490,6 +495,12 @@ impl Model {
                     s.prompts.clear();
                     s.attention.clear();
                     s.detail.clear();
+                }
+                if let Some(p) = place {
+                    let ids: Vec<String> = self.order().iter().map(|s| s.id.clone()).collect();
+                    if let Some(next) = ids.get(p.min(ids.len().saturating_sub(1))) {
+                        self.selected = Some(next.clone());
+                    }
                 }
                 self.fix_prompt(id, now);
             }
@@ -581,7 +592,8 @@ impl Model {
             Mode::ConfirmStop(id) => {
                 self.mode = None;
                 self.visible_since = Some(now);
-                if i == Input::Char('y') {
+                // Yes is the default: `y`, `Y` or Enter.
+                if matches!(i, Input::Char('y' | 'Y') | Input::Enter) {
                     return vec![Out::Send {
                         session: id,
                         msg: ClientMsg::Stop,

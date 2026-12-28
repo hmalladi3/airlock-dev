@@ -468,6 +468,17 @@ struct Pty {
     rows: u16,
 }
 
+/// A test that fails or returns early leaves no program behind: the pty's program is killed and
+/// reaped with it (the test holds the pty open, so the program would never be hung up on).
+impl Drop for Pty {
+    fn drop(&mut self) {
+        if let Ok(None) = self.child.try_wait() {
+            let _ = self.child.kill();
+            let _ = self.child.wait();
+        }
+    }
+}
+
 fn pty_spawn(cmd: &mut Command, cols: u16, rows: u16) -> Pty {
     let (mut m, mut s) = (0, 0);
     let ws = libc::winsize {
@@ -1797,7 +1808,7 @@ fn det_005_the_form_starts_a_session_and_attaches_then_detach_returns_to_the_lis
         "the list",
     )?;
     d.send(b"X");
-    d.wait_for("Stop formed? y/n", Duration::from_secs(5))?;
+    d.wait_for("Stop formed? Y/n", Duration::from_secs(5))?;
     d.send(b"y");
     eventually("stopped", || w.log_text().contains("session.stopped"))?;
     d.send(b"q");
@@ -1954,7 +1965,7 @@ fn att_016_while_attached_the_dash_keeps_watching_other_sessions() -> Result<(),
     d.wait_for("elsewhere.example", Duration::from_secs(10))?;
     // Quit while api's prompt is still open, so `q` asks first (DASH-UI-007).
     d.send(b"q");
-    d.wait_for("quit", Duration::from_secs(5))?;
+    d.wait_for("press y to quit anyway", Duration::from_secs(5))?;
     d.send(b"y");
     d.wait_exit(Duration::from_secs(10))?;
     kill_session(&me);
@@ -2718,17 +2729,40 @@ fn wait_sb(p: &Pty, want: &[String], what: &str) -> Result<(), Failed> {
                 .position(|(a, b)| a != b)
                 .unwrap_or(got.len().min(want.len()));
             return Err(format!(
-                "{what}: scrollback has {} rows, want {}; first difference at {diff}: got {:?}, want {:?}; screen {:#?}",
+                "{what}: scrollback has {} rows, want {}; first difference at {diff}: got {:?}, want {:?}; screen {:#?}; notices the program wrote: {:?}",
                 got.len(),
                 want.len(),
                 got.get(diff),
                 want.get(diff),
-                p.shown()
+                p.shown(),
+                notices(&p.text())
             )
             .into());
         }
         std::thread::sleep(Duration::from_millis(50));
     }
+}
+
+/// The dash's notices and errors anywhere in what it wrote: they expire from the screen.
+fn notices(t: &str) -> Vec<String> {
+    let mut v: Vec<String> = [
+        "can't",
+        "gone",
+        "error",
+        "refused",
+        "terminal: attach",
+        "failed",
+    ]
+    .iter()
+    .flat_map(|k| t.match_indices(k).map(|(i, _)| i))
+    .map(|i| {
+        let a = t.floor_char_boundary(i.saturating_sub(40));
+        let b = t.ceil_char_boundary((i + 80).min(t.len()));
+        t[a..b].chars().filter(|c| !c.is_control()).collect()
+    })
+    .collect();
+    v.dedup();
+    v
 }
 
 fn contains(hay: &[u8], n: &[u8]) -> bool {
@@ -4642,7 +4676,8 @@ fn att_021_an_erase_while_the_dash_was_detached_erases_its_scrollback_without_a_
     let rec = proxy(&w, &id, Mode::Pass);
     let sep = format!("── one·{} ──", f["sigil"].as_str().unwrap());
     let mut d = dash_pty(&w, 120, 41);
-    d.wait_for("one", Duration::from_secs(10))?;
+    // Its row, not the empty list drawn first: that one says "start one".
+    select(&d, "one")?;
     d.send(b"\r");
     let mut want = vec![sep];
     want.extend((0..61).map(l4));
@@ -4705,7 +4740,8 @@ fn att_022_the_dash_s_terminal_stays_on_main_while_the_agent_is_in_its_alternate
     settled(&w, &id, (120, 40), None, "L0099")?;
     let sep = format!("── one·{} ──", f["sigil"].as_str().unwrap());
     let mut d = dash_pty(&w, 120, 41);
-    d.wait_for("one", Duration::from_secs(10))?;
+    // Its row, not the empty list drawn first: that one says "start one".
+    select(&d, "one")?;
     let start = d.bytes().len();
     check(
         pty_term(&d).screen().alternate_screen(),

@@ -2504,7 +2504,7 @@ fn stop_002_x_asks_and_y_sends_stop() {
     assert_eq!(m.input(Input::Char('X'), b), vec![]);
     assert_eq!(m.mode(), Mode::ConfirmStop("A".into()));
     let text = strip_sgr(&lines(&m, 120, 30, b).join("\n"));
-    assert!(text.contains("Stop alpha? y/n"), "{text}");
+    assert!(text.contains("Stop alpha? Y/n"), "{text}");
     assert_eq!(
         sends(&m.input(Input::Char('y'), b)),
         vec![("A".to_string(), ClientMsg::Stop)]
@@ -2517,10 +2517,10 @@ fn stop_002_any_other_key_cancels() {
     let b = Instant::now();
     for k in [
         Input::Char('n'),
-        Input::Char('Y'),
+        Input::Char('N'),
         Input::Char('X'),
         Input::Char('q'),
-        Input::Enter,
+        Input::Char(' '),
         Input::Esc,
         Input::Tab,
         Input::Up,
@@ -2541,6 +2541,157 @@ fn stop_002_any_other_key_cancels() {
         assert_eq!(m.input(k.clone(), b), vec![], "{k:?}");
         assert_eq!(m.mode(), Mode::Normal, "{k:?}");
     }
+}
+
+// `Y` and `Enter` confirm like `y` (the default is yes).
+// @spec DASH-STOP-002
+#[test]
+fn stop_002_capital_y_and_enter_confirm() {
+    let b = Instant::now();
+    for k in [Input::Char('y'), Input::Char('Y'), Input::Enter] {
+        let mut m = Model::new();
+        m.message(
+            "A",
+            welcome(facts("A", "alpha"), Section::Idle, "", vec![], vec![]),
+            b,
+        );
+        m.input(Input::Char('X'), b);
+        assert_eq!(
+            sends(&m.input(k.clone(), b)),
+            vec![("A".to_string(), ClientMsg::Stop)],
+            "{k:?}"
+        );
+        assert_eq!(m.mode(), Mode::Normal, "{k:?}");
+    }
+}
+
+/// A session with 50 feed entries: details far longer than any screen.
+fn long_feed_session(m: &mut Model, id: &str, name: &str, b: Instant) {
+    let feed: Vec<FeedEntry> = (0..50)
+        .map(|n| FeedEntry {
+            time_ns: n,
+            kind: FeedKind::Denial {
+                host: format!("h{n:02}.example"),
+                rule: None,
+                reason: "not_allowlisted".into(),
+                plain: "the host isn't allowed in this session".into(),
+            },
+        })
+        .collect();
+    m.message(
+        id,
+        ServerMsg::Welcome {
+            version: VERSION,
+            facts: facts(id, name),
+            section: Section::Idle,
+            detail: "".into(),
+            activity: None,
+            prompts: vec![],
+            attention: vec![],
+            feed,
+        },
+        b,
+    );
+}
+
+// The confirmation sits right under the header, before the list: the selected session's long
+// details (here 50 feed entries on a 20-row screen) can't push it off.
+// @spec DASH-UI-014, DASH-STOP-002
+#[test]
+fn ui_014_the_stop_confirmation_stays_on_screen_under_the_header() {
+    let b = Instant::now();
+    let mut m = Model::new();
+    for i in 0..12 {
+        let id = format!("S{i:02}");
+        long_feed_session(&mut m, &id, &format!("sess{i:02}"), b);
+    }
+    select(&mut m, "S11", b);
+    m.input(Input::Char('X'), b);
+    for (w, h) in [(120u16, 20u16), (80, 12), (160, 50)] {
+        let rows: Vec<String> = lines(&m, w, h, b).iter().map(|l| strip_sgr(l)).collect();
+        assert!(rows.len() <= h as usize, "{w}x{h}: {} rows", rows.len());
+        let at = rows.iter().position(|r| r.contains("Stop sess11? Y/n"));
+        // Row 0 is the header; the confirmation comes next, before any session row.
+        assert_eq!(at, Some(1), "{w}x{h}: {rows:#?}");
+    }
+}
+
+// The quit confirmation is placed the same way.
+// @spec DASH-UI-014
+#[test]
+fn ui_014_the_quit_confirmation_stays_on_screen_under_the_header() {
+    let b = Instant::now();
+    let mut m = Model::new();
+    for i in 0..12 {
+        let id = format!("S{i:02}");
+        long_feed_session(&mut m, &id, &format!("sess{i:02}"), b);
+    }
+    m.message("S03", ServerMsg::PromptOpen(net_prompt(1, "p.example")), b);
+    m.input(Input::Char('q'), ms(b, 500));
+    assert_eq!(m.mode(), Mode::ConfirmQuit);
+    let rows: Vec<String> = lines(&m, 120, 20, b).iter().map(|l| strip_sgr(l)).collect();
+    let at = rows
+        .iter()
+        .position(|r| r.contains("press y to quit anyway"));
+    assert_eq!(at, Some(1), "{rows:#?}");
+}
+
+// With no confirmation pending, nothing is drawn there: the list follows the header as before.
+// @spec DASH-UI-014
+#[test]
+fn ui_014_no_confirmation_no_line() {
+    let b = Instant::now();
+    let mut m = Model::new();
+    long_feed_session(&mut m, "A", "alpha", b);
+    let rows: Vec<String> = lines(&m, 120, 20, b).iter().map(|l| strip_sgr(l)).collect();
+    assert!(
+        !rows
+            .iter()
+            .any(|r| r.contains("Y/n") || r.contains("quit anyway")),
+        "{rows:#?}"
+    );
+}
+
+// When the selected session ends, the selection stays at its place in the list: the row that
+// moved up into it, not the ended session down in Ended.
+// @spec DASH-UI-015
+#[test]
+fn ui_015_after_the_selected_session_ends_the_selection_stays_in_place() {
+    let b = Instant::now();
+    let mut m = Model::new();
+    for (id, n) in [("A", "alpha"), ("B", "beta"), ("C", "gamma")] {
+        m.message(
+            id,
+            welcome(facts(id, n), Section::Idle, "", vec![], vec![]),
+            b,
+        );
+    }
+    select(&mut m, "B", b);
+    m.input(Input::Char('X'), b);
+    m.input(Input::Char('y'), b);
+    ended(&mut m, "B", ms(b, 10));
+    assert_eq!(
+        m.selected().as_deref(),
+        Some("C"),
+        "the row now in B's place"
+    );
+    // The last live row ending: the row then at that position (B's ended row above it moved
+    // up), here the ended session itself, the list being A, B(ended), C(ended).
+    ended(&mut m, "C", ms(b, 20));
+    assert_eq!(m.selected().as_deref(), Some("B"));
+    // Another session ending doesn't move the selection (A is the top row).
+    for _ in 0..5 {
+        m.input(Input::Up, b);
+    }
+    assert_eq!(m.selected().as_deref(), Some("A"));
+    m.message(
+        "D",
+        welcome(facts("D", "delta"), Section::Idle, "", vec![], vec![]),
+        ms(b, 30),
+    );
+    let before = m.selected();
+    ended(&mut m, "D", ms(b, 40));
+    assert_eq!(m.selected(), before);
 }
 
 #[test]

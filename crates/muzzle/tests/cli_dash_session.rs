@@ -1155,6 +1155,17 @@ struct Pty {
     out: Arc<Mutex<Vec<u8>>>,
 }
 
+/// A test that fails or returns early leaves no program behind: the pty's program is killed and
+/// reaped with it (the test holds the pty open, so the program would never be hung up on).
+impl Drop for Pty {
+    fn drop(&mut self) {
+        if let Ok(None) = self.child.try_wait() {
+            let _ = self.child.kill();
+            let _ = self.child.wait();
+        }
+    }
+}
+
 fn pty_spawn(cmd: &mut Command, cols: u16, rows: u16) -> Pty {
     let (mut m, mut s) = (0, 0);
     let ws = libc::winsize {
