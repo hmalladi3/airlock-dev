@@ -100,7 +100,9 @@ allow = ["pypi.org", "files.pythonhosted.org"]
 
 // Package downloads, network only: no cache write grants (the toolchain presets add those).
 // Publishing stays gated (package-publish) and foreign tokens stay refused (CRED-CHK-002).
-// @spec CLI-PRE-009
+// The download hosts take no anonymous writes; `go.dev` does (playground pastes), so it and
+// `github.com` stay out (CLI-PRE-013). None of them is bound or gated, so they're tunneled.
+// @spec CLI-PRE-009, CLI-PRE-013, CLI-PRE-014
 const REGISTRIES: &str = r#"
 [network]
 allow = [
@@ -111,6 +113,8 @@ allow = [
     "repo.maven.apache.org", "repo1.maven.org",
     "plugins.gradle.org", "plugins-artifacts.gradle.org",
     "services.gradle.org", "downloads.gradle.org",
+    "vuln.go.dev", "dl.google.com",
+    "release-assets.githubusercontent.com", "objects.githubusercontent.com",
 ]
 "#;
 
@@ -126,18 +130,19 @@ write = ["~/.m2/repository", "~/.gradle/caches", "~/.gradle/wrapper"]
 allow = ["repo.maven.apache.org", "repo1.maven.org", "plugins.gradle.org", "plugins-artifacts.gradle.org", "services.gradle.org", "downloads.gradle.org"]
 "#;
 
+// @spec CLI-PRE-012
 const GO_MACOS: &str = r#"
 [filesystem]
 write = ["~/go/pkg/mod", "~/go/pkg/sumdb", "~/Library/Caches/go-build"]
 [network]
-allow = ["proxy.golang.org", "sum.golang.org"]
+allow = ["proxy.golang.org", "sum.golang.org", "vuln.go.dev", "dl.google.com"]
 "#;
 
 const GO_LINUX: &str = r#"
 [filesystem]
 write = ["~/go/pkg/mod", "~/go/pkg/sumdb", "{cache_home}/go-build"]
 [network]
-allow = ["proxy.golang.org", "sum.golang.org"]
+allow = ["proxy.golang.org", "sum.golang.org", "vuln.go.dev", "dl.google.com"]
 "#;
 
 /// The TOML source of a compiled-in preset.

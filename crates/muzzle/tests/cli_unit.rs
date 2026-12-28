@@ -945,7 +945,7 @@ fn pre_007_agent_presets_read_node_install_trees() {
     }
 }
 
-// @spec CLI-PRE-001, CLI-PRE-009, CLI-PRE-011
+// @spec CLI-PRE-001, CLI-PRE-009, CLI-PRE-011, CLI-PRE-012
 #[test]
 fn pre_001_presets() {
     let go_cache = if cfg!(target_os = "macos") {
@@ -1018,7 +1018,12 @@ fn pre_001_presets() {
             "go",
             &[],
             &["~/go/pkg/mod", "~/go/pkg/sumdb", go_cache],
-            &["proxy.golang.org", "sum.golang.org"],
+            &[
+                "proxy.golang.org",
+                "sum.golang.org",
+                "vuln.go.dev",
+                "dl.google.com",
+            ],
         ),
         (
             "java",
@@ -1061,6 +1066,10 @@ fn pre_001_presets() {
                 "plugins-artifacts.gradle.org",
                 "services.gradle.org",
                 "downloads.gradle.org",
+                "vuln.go.dev",
+                "dl.google.com",
+                "release-assets.githubusercontent.com",
+                "objects.githubusercontent.com",
             ],
         ),
     ];
@@ -1094,6 +1103,146 @@ fn pre_001_presets() {
             "registries"
         ]
     );
+}
+
+/// The download hosts CLI-PRE-009/012 add (CLI LLD § The `registries` preset).
+const DOWNLOAD_HOSTS: &[&str] = &[
+    "vuln.go.dev",
+    "dl.google.com",
+    "release-assets.githubusercontent.com",
+    "objects.githubusercontent.com",
+];
+
+/// Every catalog source variable, so `base_layer` activates the whole catalog (CRED-CAT-001).
+const ALL_CATALOG_VARS: &[&str] = &[
+    "ANTHROPIC_API_KEY",
+    "ANTHROPIC_AUTH_TOKEN",
+    "CLAUDE_CODE_OAUTH_TOKEN",
+    "OPENAI_API_KEY",
+    "GITHUB_TOKEN",
+    "GITLAB_TOKEN",
+    "NPM_TOKEN",
+    "HF_TOKEN",
+];
+
+fn pattern(text: &str) -> sandbox_core::policy::DomainPattern {
+    let (wildcard, rest) = match text.strip_prefix("*.") {
+        Some(r) => (true, r),
+        None => (false, text),
+    };
+    let (host, port) = match rest.rsplit_once(':') {
+        Some((h, p)) => (h, Some(p.parse().unwrap())),
+        None => (rest, None),
+    };
+    sandbox_core::policy::DomainPattern {
+        host: host.to_string(),
+        wildcard,
+        port,
+    }
+}
+
+// The go preset is compiled per target OS: this checks the host's variant; the Linux variant is
+// checked by the same test on the Linux VM.
+// @spec CLI-PRE-012
+#[test]
+fn pre_012_go_hosts_exact() {
+    let (_, _, n) = preset_lists("go");
+    assert_eq!(
+        n,
+        [
+            "proxy.golang.org",
+            "sum.golang.org",
+            "vuln.go.dev",
+            "dl.google.com"
+        ],
+        "go network"
+    );
+}
+
+// @spec CLI-PRE-013
+#[test]
+fn pre_013_no_preset_allows_go_dev_or_github() {
+    let banned = ["go.dev", "github.com"];
+    for name in builtin::PRESET_NAMES {
+        let (_, _, n) = preset_lists(name);
+        for allow in &n {
+            for host in banned {
+                assert!(
+                    !pattern(allow).matches(host, 443),
+                    "preset {name} allows {host} through {allow:?}"
+                );
+            }
+        }
+    }
+    // The base layer, with every catalog credential active and with each preset hint, lists
+    // neither (the github credential's implicit allows are CRED's, not `network.allow`).
+    let d = tempfile::tempdir().unwrap();
+    let pairs: Vec<(&str, &str)> = ALL_CATALOG_VARS.iter().map(|v| (*v, "x")).collect();
+    let mut hints: Vec<Option<&str>> = vec![None];
+    hints.extend(builtin::PRESET_NAMES.iter().map(|p| Some(*p)));
+    for hint in hints {
+        let l = builtin::base_layer(&locs(d.path()), Platform::host(), &env(&pairs), hint).unwrap();
+        for r in &l.network.allow {
+            for host in banned {
+                assert!(
+                    !r.value.matches(host, 443),
+                    "base layer (hint {hint:?}) allows {host}"
+                );
+            }
+        }
+    }
+}
+
+// @spec CLI-PRE-014
+#[test]
+fn pre_014_download_hosts_are_tunneled() {
+    use egress::mode::{CODE_AND_PACKAGE_HOSTS, Mode, choose};
+    // Every catalog destination, all entries active.
+    let d = tempfile::tempdir().unwrap();
+    let pairs: Vec<(&str, &str)> = ALL_CATALOG_VARS.iter().map(|v| (*v, "x")).collect();
+    let l = builtin::base_layer(&locs(d.path()), Platform::host(), &env(&pairs), None).unwrap();
+    let cred: Vec<_> = l
+        .credentials
+        .iter()
+        .flat_map(|c| c.value.destinations.clone())
+        .collect();
+    assert_eq!(
+        l.credentials.len(),
+        ALL_CATALOG_VARS.len(),
+        "every catalog entry active"
+    );
+    assert!(
+        cred.contains(&pattern("raw.githubusercontent.com")),
+        "{cred:?}"
+    );
+    // Every host a built-in gate rule matches, with the default git hosts.
+    let git: Vec<_> = ["github.com", "gitlab.com", "bitbucket.org"]
+        .iter()
+        .map(|h| pattern(h))
+        .collect();
+    let gate: Vec<_> = sandbox_core::gate::builtin_rules(&git)
+        .into_iter()
+        .flat_map(|r| r.matches.into_iter().flat_map(|m| m.hosts))
+        .collect();
+    assert!(gate.contains(&pattern("api.github.com")), "{gate:?}");
+    for host in DOWNLOAD_HOSTS {
+        assert!(
+            !cred.iter().any(|p| p.matches(host, 443)),
+            "{host} is a catalog destination"
+        );
+        assert!(
+            !gate.iter().any(|p| p.matches(host, 443)),
+            "{host} is a built-in gate rule target"
+        );
+        assert!(
+            !CODE_AND_PACKAGE_HOSTS.contains(host),
+            "{host} is a code-and-package host"
+        );
+        assert_eq!(choose(host, 443, &cred, &gate), Mode::Tunnel, "{host}");
+        // And each is actually allowed by `registries` (CLI-PRE-009).
+        let (_, _, n) = preset_lists("registries");
+        assert!(n.iter().any(|a| a == host), "registries lacks {host}");
+    }
 }
 
 // @spec CLI-PRE-002, CLI-PRE-004, CLI-PRE-006

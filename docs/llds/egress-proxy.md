@@ -228,7 +228,7 @@ For every `CONNECT`, muzzle first reads the client's opening bytes, with a **10 
 
 The SNI check on tunnels stops one allowed name from fronting for another at the TLS layer.
 - A client using Encrypted Client Hello presents an outer SNI for the provider's public name, so ECH to tunneled hosts is refused with `sni_mismatch`. Clients fall back to plain TLS when ECH fails.
-- **Residual:** domain fronting by `Host` header *inside* a tunneled TLS session is invisible to muzzle. This is documented. A host where it matters can be intercepted by adding a gate rule for it.
+- **Residual:** domain fronting by `Host` header *inside* a tunneled TLS session is invisible to muzzle. This is documented. A host where it matters can be intercepted by adding a gate rule for it. It can't carry a real credential: a tunnel only ever sees the agent's placeholders, so fronting reaches only what the front serves anonymously. That is why a host is allowed by default only when anonymous requests to it, and to the sites behind the same front, can't store data (CLI LLD § The `registries` preset, *What may be allowed by default*).
 
 ## TLS Interception
 
