@@ -945,6 +945,66 @@ fn grd_025_project_without_git_still_starts() -> Result<(), Failed> {
 // All 16 slots held by other sessions: sessions run on the fallback, record the warning in
 // `sandbox.applied` exactly once each, and print nothing about slots, two of them at once too.
 // With a free slot, before and after, no such warning. Linux has no slots: never a warning.
+// A real session takes the per-user temp folder snapshot at start: a file there before the
+// session stays unreadable, and `/usr/bin/mktemp -d` (which ignores TMPDIR) works.
+// @spec MAC-FS-009
+fn fs_009_user_temp_snapshot_in_session() -> Result<(), Failed> {
+    if !cfg!(target_os = "macos") {
+        return Ok(());
+    }
+    let mut buf = [0u8; 1024];
+    // SAFETY: valid buffer and length.
+    let n = unsafe {
+        libc::confstr(
+            libc::_CS_DARWIN_USER_TEMP_DIR,
+            buf.as_mut_ptr().cast(),
+            buf.len(),
+        )
+    };
+    check(n > 0 && n <= buf.len(), "confstr")?;
+    let t = std::fs::canonicalize(std::str::from_utf8(&buf[..n - 1]).unwrap()).unwrap();
+    let tag = format!("mz-e2e-fs009-{}", std::process::id());
+    let host = t.join(format!("{tag}-host"));
+    std::fs::write(&host, "host").unwrap();
+    let w = world();
+    let r = session(
+        &w,
+        &[],
+        &["--non-interactive"],
+        &format!(
+            "read {} ; exec /usr/bin/mktemp -d -t {tag}-agent",
+            host.display()
+        ),
+    );
+    let made: Vec<PathBuf> = std::fs::read_dir(&t)
+        .unwrap()
+        .filter_map(|e| e.ok().map(|e| e.path()))
+        .filter(|p| {
+            p.file_name()
+                .unwrap()
+                .to_string_lossy()
+                .starts_with(&format!("{tag}-agent"))
+        })
+        .collect();
+    for p in &made {
+        let _ = std::fs::remove_dir(p);
+    }
+    let _ = std::fs::remove_file(&host);
+    let lines = probe_lines(&w);
+    check(
+        lines.first().is_some_and(|l| l == "errno 1"),
+        format!("a file in T before the start stays unreadable: {lines:?}"),
+    )?;
+    check(
+        r.code == 0,
+        format!("mktemp -d exit {}: {}", r.code, r.stderr),
+    )?;
+    check(
+        made.len() == 1 && made[0].is_absolute(),
+        format!("one dir made in T: {made:?}"),
+    )
+}
+
 // @spec MAC-SLOT-004
 fn slot_004_fallback_recorded_not_printed() -> Result<(), Failed> {
     let w = world();
@@ -1542,6 +1602,10 @@ fn main() {
         t(
             "spawn_013_agent_may_raise_its_own_limit",
             spawn_013_agent_may_raise_its_own_limit,
+        ),
+        t(
+            "fs_009_user_temp_snapshot_in_session",
+            fs_009_user_temp_snapshot_in_session,
         ),
         t(
             "slot_004_fallback_recorded_not_printed",

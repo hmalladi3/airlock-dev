@@ -48,6 +48,9 @@
 //! | `status_field NAME` | Linux: the value of `NAME:` in `/proc/self/status` |
 //! | `thread_signal` | Linux: `tgkill` a second thread with `SIGUSR1`; `ok same-thread` if that thread received it |
 //! | `sysctl NAME` | macOS: `sysctlbyname` |
+//! | `sysctl_mib N…` | macOS: size probe `sysctl(mib, n, NULL, &len)` on the numeric MIB |
+//! | `setpriority WHO PRIO` | `setpriority(PRIO_PROCESS, …)`; `WHO` is `self` (0), `ppid` or `last` (the last `spawn_sleep` child) |
+//! | `unlink P` / `rmdir P` | |
 
 use std::ffi::{CStr, CString, OsString};
 use std::io::Write;
@@ -766,6 +769,31 @@ fn run_op(w: &[&str], sock: &mut libc::c_int) -> String {
                     0,
                 ) as _)
             }
+            #[cfg(target_os = "macos")]
+            "sysctl_mib" => {
+                let mut mib: Vec<libc::c_int> =
+                    w[1..].iter().map(|n| num(n) as libc::c_int).collect();
+                let mut len: libc::size_t = 0;
+                res(libc::sysctl(
+                    mib.as_mut_ptr(),
+                    mib.len() as libc::c_uint,
+                    std::ptr::null_mut(),
+                    &mut len,
+                    std::ptr::null_mut(),
+                    0,
+                ) as _)
+            }
+            "setpriority" => {
+                let who = match w[1] {
+                    "self" => 0,
+                    "ppid" => libc::getppid(),
+                    "last" => LAST_CHILD.load(std::sync::atomic::Ordering::SeqCst),
+                    n => num(n) as libc::pid_t,
+                };
+                res(libc::setpriority(libc::PRIO_PROCESS, who as _, num(w[2]) as libc::c_int) as _)
+            }
+            "unlink" => res(libc::unlink(cs(w[1]).as_ptr()) as _),
+            "rmdir" => res(libc::rmdir(cs(w[1]).as_ptr()) as _),
             other => format!("bad op {other}"),
         }
     }

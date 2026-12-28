@@ -27,6 +27,9 @@ pub struct SandboxSpec {
     /// macOS: the top-level entries of `/private/tmp` at session start (MAC-FS-008); `None`
     /// keeps `/tmp` sealed.
     pub tmp_existing: Option<Vec<PathBuf>>,
+    /// macOS: the top-level entries of the Darwin per-user temp dir at session start
+    /// (MAC-FS-009); `None` keeps it sealed, apart from xcrun's cache (MAC-BASE-015).
+    pub user_temp_existing: Option<Vec<PathBuf>>,
     /// Linux: give the session a private `/tmp` in a user namespace (LNX-TMP-002).
     pub private_tmp: bool,
     pub unix_sockets: Vec<PathBuf>,
@@ -82,6 +85,7 @@ impl SandboxSpec {
             loopback_ports: p.network.loopback_ports.iter().map(|r| r.value).collect(),
             loopback_closed: None,
             tmp_existing: None,
+            user_temp_existing: None,
             private_tmp: false,
             deny_connect: vec![],
             unix_sockets: p

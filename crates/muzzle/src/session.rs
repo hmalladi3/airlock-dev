@@ -1221,15 +1221,21 @@ fn run_session(args: RunArgs, env: SessionEnv) -> i32 {
         eprint(&format!("muzzle: cannot block signals: {e}\n"));
         return exit::PRESPAWN;
     }
-    // The loopback and /tmp snapshots (MAC-NET-007, MAC-FS-008), taken on a thread while the
-    // rest of setup runs, before anything of the session exists.
+    // The loopback, /tmp and per-user temp dir snapshots (MAC-NET-007, MAC-FS-008, MAC-FS-009),
+    // taken on a thread while the rest of setup runs, before anything of the session exists.
+    // @spec MAC-FS-009
     #[cfg(target_os = "macos")]
-    let snapshots = std::thread::spawn(|| {
-        (
-            sandbox_macos::loopback::closed_ports().ok(),
-            sandbox_macos::tmp::existing(),
-        )
-    });
+    let snapshots = {
+        let state_dir = Locations::resolve(&home, &snapshot).state_dir;
+        std::thread::spawn(move || {
+            (
+                sandbox_macos::loopback::closed_ports().ok(),
+                sandbox_macos::tmp::existing(),
+                sandbox_macos::profile::user_temp_cached(&state_dir)
+                    .and_then(|t| sandbox_macos::tmp::existing_in(&t)),
+            )
+        })
+    };
     let interactive = interactive::interactive(terminal.as_ref(), args.non_interactive);
     let session_id = ulid::Ulid::new().to_string();
     let sigil = match crate::random::sigil_from(crate::random::os_random) {
@@ -1803,7 +1809,11 @@ fn run_session(args: RunArgs, env: SessionEnv) -> i32 {
     spec.unsafe_no_kernel_sandbox = args.unsafe_no_kernel_sandbox;
     #[cfg(target_os = "macos")]
     {
-        (spec.loopback_closed, spec.tmp_existing) = snapshots.join().unwrap_or((None, None));
+        (
+            spec.loopback_closed,
+            spec.tmp_existing,
+            spec.user_temp_existing,
+        ) = snapshots.join().unwrap_or((None, None, None));
     }
     // A private /tmp where user namespaces work, unless a grant already covers /tmp.
     // @spec LNX-TMP-001

@@ -184,10 +184,11 @@ against processes outside the session. See [SECURITY.md](SECURITY.md).
   is fixed at start, so it closes the loopback ports in use then and the sensitive service ports
   (databases, caches, Docker); a service that starts later on another port is open to the agent.
   Linux checks every connect.
-- **macOS: a file a host program creates in `/tmp` during a session is readable by the agent.**
-  The agent can create and use its own files in `/tmp`; everything that was there when the
-  session started stays sealed, and nothing in `/tmp` it didn't create can be changed. Your
-  per-user temp folder stays sealed. On Linux a session gets a private `/tmp` instead, where
+- **macOS: a file a host program creates in `/tmp` or your per-user temp folder during a session
+  is readable by the agent, if the agent can guess its name.** The agent can create and use its
+  own files in both (`mktemp` and Foundation always use the per-user temp folder
+  `/var/folders/…/T`); it can't list either folder, everything that was there when the session
+  started stays sealed, and nothing there it didn't create can be changed. On Linux a session gets a private `/tmp` instead, where
   unprivileged user namespaces are allowed (on Ubuntu 23.10+ that needs muzzle's AppArmor
   profile, which the `.deb` installs; `muzzle doctor` shows how otherwise).
 - **macOS: sandboxed processes can listen on all interfaces.** Seatbelt can't limit the bind

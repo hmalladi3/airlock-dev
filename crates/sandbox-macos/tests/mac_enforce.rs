@@ -104,7 +104,10 @@ mod mac {
             }
         }
         fn prepare(&self, spec: &SandboxSpec, backend: Backend) -> MacSandbox {
-            let p = generate(spec, &self.slot_values(), &Host::detect());
+            self.prepare_on(spec, backend, &Host::detect())
+        }
+        fn prepare_on(&self, spec: &SandboxSpec, backend: Backend, host: &Host) -> MacSandbox {
+            let p = generate(spec, &self.slot_values(), host);
             let (prep, _w) = cache::prepare(
                 backend,
                 &self.state_dir,
@@ -121,6 +124,15 @@ mod mac {
         /// Run `script` sandboxed under `spec`; returns (status, results).
         fn run(&self, spec: &SandboxSpec, script: &str) -> (i32, Vec<String>) {
             let mut sb = self.prepare(spec, Backend::System);
+            let out = self.out();
+            let s =
+                spawn(&probe_cmd(script, &out), SpawnOptions::default(), &mut sb).expect("spawn");
+            let st = wait(s.pid);
+            (st, read_results(&out))
+        }
+        /// [`Session::run`] with explicit host facts (a stand-in user temp dir).
+        fn run_on(&self, spec: &SandboxSpec, host: &Host, script: &str) -> (i32, Vec<String>) {
+            let mut sb = self.prepare_on(spec, Backend::System, host);
             let out = self.out();
             let s =
                 spawn(&probe_cmd(script, &out), SpawnOptions::default(), &mut sb).expect("spawn");
@@ -1383,6 +1395,336 @@ mod mac {
         assert!(r.signalled.iter().all(|x| x.pid != dev.id() as Pid));
     }
 
+    // -----------------------------------------------------------------------------------------
+    // False-denials batch (2026-12-28)
+
+    /// The real Darwin per-user temp dir.
+    fn real_user_temp() -> PathBuf {
+        Host::detect()
+            .user_temp
+            .expect("confstr(_CS_DARWIN_USER_TEMP_DIR)")
+    }
+
+    /// A stand-in user temp dir: a fresh dir inside the real one (so it sits under the
+    /// `/private/var/folders` deny like the real one), removed on drop.
+    struct FakeUt(PathBuf);
+    impl FakeUt {
+        fn new(tag: &str) -> FakeUt {
+            let p = real_user_temp().join(format!("mz-{tag}-{}", rand_suffix()));
+            std::fs::create_dir(&p).unwrap();
+            FakeUt(p)
+        }
+        fn host(&self) -> Host {
+            Host {
+                user_temp: Some(self.0.clone()),
+                ..Host::detect()
+            }
+        }
+    }
+    impl Drop for FakeUt {
+        fn drop(&mut self) {
+            let _ = std::process::Command::new("/bin/chmod")
+                .args(["-R", "u+rwx"])
+                .arg(&self.0)
+                .status();
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
+
+    // What was in T at the start stays sealed, T can't be listed, and the agent's own entries
+    // are its own; a host file created after the snapshot at a known name is readable (the
+    // documented residual, MAC-GAP-002).
+    // @spec MAC-FS-009, MAC-ESC-007
+    pub fn fs_009_esc_007_user_temp_new_entries_only() {
+        let s = session();
+        let ut = FakeUt::new("fs009");
+        let t = ut.0.clone();
+        std::fs::write(t.join("f"), "host").unwrap();
+        std::fs::create_dir(t.join("d")).unwrap();
+        std::fs::write(t.join("d/inner"), "host").unwrap();
+        let mut spec = s.spec();
+        // The snapshot as the listing gives it (fs_009_listing_and_cap tests the listing).
+        spec.user_temp_existing = Some(vec![t.join("d"), t.join("f")]);
+        std::fs::write(t.join("late"), "late").unwrap();
+        let (_st, r) = s.run_on(
+            &spec,
+            &ut.host(),
+            &format!(
+                "create {t}/mine; write {t}/mine; read {t}/mine; mkdir {t}/mined; create {t}/mined/f; unlink {t}/mined/f; rmdir {t}/mined; unlink {t}/mine; \
+                 ls {t}; read {t}/f; write {t}/f; create {t}/d/planted; rename {t}/f {t}/stolen; unlink {t}/f; unlink {t}/d/inner; rmdir {t}/d; symlink /etc/hosts {t}/lnk; link {t}/f {t}/hl; read {t}/d/inner; \
+                 read {t}/late",
+                t = t.display()
+            ),
+        );
+        assert_eq!(&r[0..8], &["ok"; 8], "own entries: {r:?}");
+        for (i, what) in [
+            (8, "list T"),
+            (9, "read a host file"),
+            (10, "write a host file"),
+            (11, "plant in a host dir"),
+            (12, "rename a host file"),
+            (13, "remove a host file"),
+            (14, "remove inside a host dir"),
+            (15, "remove a host dir"),
+            (16, "symlink"),
+            (17, "hard link a host file"),
+            (18, "read inside a host dir"),
+        ] {
+            assert!(denied(&r[i]), "{what}: {r:?}");
+        }
+        assert_eq!(
+            r[19], "ok",
+            "residual: a later host file at a known name: {r:?}"
+        );
+        assert_eq!(std::fs::read_to_string(t.join("f")).unwrap(), "host");
+        assert_eq!(std::fs::read_to_string(t.join("d/inner")).unwrap(), "host");
+        assert!(!t.join("mine").exists() && !t.join("stolen").exists() && !t.join("lnk").exists());
+    }
+
+    // The listing: names only, symlinks included, None past 4096 or when it can't be read.
+    // @spec MAC-FS-009
+    pub fn fs_009_listing_and_cap() {
+        let ut = FakeUt::new("fs009cap");
+        let t = ut.0.clone();
+        std::fs::write(t.join("a"), "").unwrap();
+        std::os::unix::fs::symlink("/nonexistent", t.join("b")).unwrap();
+        assert_eq!(
+            sandbox_macos::tmp::existing_in(&t),
+            Some(vec![t.join("a"), t.join("b")]),
+            "names, sorted, the symlink not followed"
+        );
+        for i in 2..4096 {
+            std::fs::write(t.join(format!("f{i}")), "").unwrap();
+        }
+        assert_eq!(
+            sandbox_macos::tmp::existing_in(&t).map(|v| v.len()),
+            Some(4096),
+            "exactly the cap"
+        );
+        std::fs::write(t.join("one-more"), "").unwrap();
+        assert_eq!(sandbox_macos::tmp::existing_in(&t), None, "4097: sealed");
+        assert_eq!(sandbox_macos::tmp::existing_in(&t.join("missing")), None);
+    }
+
+    // The real thing: `/usr/bin/mktemp` ignores TMPDIR and creates in the real T.
+    // @spec MAC-FS-009
+    pub fn fs_009_bare_mktemp_works() {
+        let s = session();
+        let real = real_user_temp();
+        let mut spec = s.spec();
+        spec.user_temp_existing = sandbox_macos::tmp::existing_in(&real);
+        assert!(
+            spec.user_temp_existing.is_some(),
+            "the real T can be listed"
+        );
+        let tag = format!("mzfs009{}", rand_suffix());
+        let made = || -> Vec<PathBuf> {
+            std::fs::read_dir(&real)
+                .unwrap()
+                .filter_map(|e| e.ok().map(|e| e.path()))
+                .filter(|p| p.file_name().unwrap().to_string_lossy().starts_with(&tag))
+                .collect()
+        };
+        let (st, _) = s.run(&spec, &format!("exec /usr/bin/mktemp -d -t {tag}d"));
+        let (st2, _) = s.run(&spec, &format!("exec /usr/bin/mktemp -t {tag}f"));
+        let got = made();
+        for p in &got {
+            let _ = std::fs::remove_dir(p).or_else(|_| std::fs::remove_file(p));
+        }
+        assert_eq!(exited(st), Some(0), "mktemp -d -t");
+        assert_eq!(exited(st2), Some(0), "mktemp -t");
+        assert_eq!(got.len(), 2, "one dir and one file in T: {got:?}");
+    }
+
+    // xcrun's cache: never writable or creatable, while the rest of T is.
+    // @spec MAC-FS-010, MAC-BASE-015
+    pub fn fs_010_xcrun_db_never_writable() {
+        let s = session();
+        // Absent at the start.
+        let ut = FakeUt::new("fs010a");
+        let t = ut.0.clone();
+        let mut spec = s.spec();
+        spec.user_temp_existing = Some(vec![]);
+        let (_st, r) = s.run_on(
+            &spec,
+            &ut.host(),
+            &format!("create {t}/other; create {t}/xcrun_db", t = t.display()),
+        );
+        assert_eq!(r[0], "ok", "T is writable: {r:?}");
+        assert!(denied(&r[1]), "absent xcrun_db can't be planted: {r:?}");
+        assert!(!t.join("xcrun_db").exists());
+        // Present at the start, and not in the snapshot (a stale listing): still read-only.
+        let ut2 = FakeUt::new("fs010b");
+        let t2 = ut2.0.clone();
+        std::fs::write(t2.join("xcrun_db"), "db").unwrap();
+        spec.user_temp_existing = Some(vec![]);
+        let (_st, r) = s.run_on(
+            &spec,
+            &ut2.host(),
+            &format!(
+                "create {t}/other; read {t}/xcrun_db; write {t}/xcrun_db; trunc_ro {t}/xcrun_db; unlink {t}/xcrun_db",
+                t = t2.display()
+            ),
+        );
+        assert_eq!(
+            &r[0..2],
+            &["ok", "ok"],
+            "T writable, xcrun_db readable: {r:?}"
+        );
+        assert!(denied(&r[2]) && denied(&r[3]) && denied(&r[4]), "{r:?}");
+        assert_eq!(std::fs::read_to_string(t2.join("xcrun_db")).unwrap(), "db");
+    }
+
+    // System Ruby starts: RubyGems reads /Library/Ruby/Gems at load.
+    // @spec MAC-FS-011
+    pub fn fs_011_system_ruby_starts() {
+        assert!(
+            Path::new("/Library/Ruby/Gems").is_dir(),
+            "macOS ships /Library/Ruby/Gems; this host lacks it"
+        );
+        let s = session();
+        let spec = s.spec();
+        let (_st, r) = s.run(&spec, "ls /Library/Ruby/Gems; ls /Library/Ruby/Site");
+        assert_eq!(r, ["ok", "ok"]);
+        let (st, _) = s.run(&spec, "exec /usr/bin/ruby -e1");
+        assert_eq!(exited(st), Some(0), "ruby with RubyGems loaded");
+    }
+
+    // The interface list is readable, by family and index; routes and ARP stay closed.
+    // @spec MAC-BASE-018, MAC-ESC-008
+    pub fn base_018_esc_008_interface_list_only() {
+        let s = session();
+        let spec = s.spec();
+        // CTL_NET = 4, PF_ROUTE = 17; [4, 17, 0, af, op, arg].
+        let (_st, r) = s.run(
+            &spec,
+            "sysctl_mib 4 17 0 0 3 0; sysctl_mib 4 17 0 2 3 0; sysctl_mib 4 17 0 0 3 1; sysctl_mib 4 17 0 0 6 0; sysctl_mib 4 17 0 0 6 1; \
+             sysctl_mib 4 17 0 0 1 0; sysctl_mib 4 17 0 0 7 0; sysctl_mib 4 17 0 0 2 1024; sysctl_mib 4 17 0 2 1 0",
+        );
+        assert_eq!(&r[0..5], &["ok"; 5], "IFLIST and IFLIST2: {r:?}");
+        for (i, what) in [
+            (5, "NET_RT_DUMP"),
+            (6, "NET_RT_DUMP2"),
+            (7, "NET_RT_FLAGS (ARP cache)"),
+            (8, "NET_RT_DUMP, AF_INET"),
+        ] {
+            assert!(denied(&r[i]), "{what}: {r:?}");
+        }
+        // A real getifaddrs(3) consumer.
+        let (st, _) = s.run(&spec, "exec /sbin/ifconfig lo0");
+        assert_eq!(exited(st), Some(0), "ifconfig lo0");
+    }
+
+    // Own priority only: not a child's, not the supervisor's.
+    // @spec MAC-BASE-019, MAC-ESC-008
+    pub fn base_019_esc_008_priority_self_only() {
+        let s = session();
+        let spec = s.spec();
+        let before = unsafe { libc::getpriority(libc::PRIO_PROCESS, 0) };
+        let (_st, r) = s.run(
+            &spec,
+            "setpriority self 5; spawn_sleep 2000; setpriority last 10; setpriority ppid 10; kill_last 9",
+        );
+        assert_eq!(r[0], "ok", "nice(5) on itself: {r:?}");
+        assert!(denied(&r[2]), "a child: {r:?}");
+        assert!(denied(&r[3]), "the supervisor: {r:?}");
+        assert_eq!(unsafe { libc::getpriority(libc::PRIO_PROCESS, 0) }, before);
+    }
+
+    // No power assertions: the service lookup fails and caffeinate's timed form exits 1.
+    // @spec MAC-ESC-006
+    pub fn esc_006_no_power_assertions() {
+        let s = session();
+        let spec = s.spec();
+        let (_st, r) = s.run(
+            &spec,
+            "mach com.apple.PowerManagement.control; mach com.apple.FSEvents",
+        );
+        assert_ne!(r[0], "ok", "{r:?}");
+        assert_eq!(r[1], "ok", "control: an allowed service resolves: {r:?}");
+        let (st, _) = s.run(&spec, "exec /usr/bin/caffeinate -t 1");
+        assert_eq!(exited(st), Some(1));
+    }
+
+    // The warm path with 4096 recorded user temp dir entries: at most 2.5 ms, median of 100.
+    // @spec MAC-PERF-002
+    pub fn perf_002_warm_cache_with_4096_user_temp_entries() {
+        let s = session();
+        let host = Host::detect();
+        let t = host.user_temp.clone().unwrap();
+        let mut spec = s.spec();
+        spec.user_temp_existing = Some(
+            (0..4096)
+                .map(|i| t.join(format!("com.example.host-entry-{i:05}")))
+                .collect(),
+        );
+        let build = os_build();
+        let text = generate(&spec, &s.slot_values(), &host).text;
+        assert!(
+            text.contains(&format!(
+                "(subpath {})",
+                sandbox_macos::profile::sbpl_string(
+                    t.join("com.example.host-entry-04095").to_str().unwrap()
+                )
+            )),
+            "the profile carries every recorded entry"
+        );
+        cache::prepare(Backend::System, &s.state_dir, Some(0), &build, &text).unwrap();
+        let truec = Command {
+            program: c("/usr/bin/true"),
+            argv: vec![c("true")],
+            env: vec![],
+            cwd: None,
+        };
+        let (mut prep_t, mut spawn_sb, mut spawn_plain) = (vec![], vec![], vec![]);
+        for _ in 0..100 {
+            let t0 = Instant::now();
+            let text = generate(&spec, &s.slot_values(), &host).text;
+            let (p, _) =
+                cache::prepare(Backend::System, &s.state_dir, Some(0), &build, &text).unwrap();
+            prep_t.push(t0.elapsed());
+            let mut sb = MacSandbox::new(p, Backend::System);
+            let t1 = Instant::now();
+            let sp = spawn(&truec, SpawnOptions::default(), &mut sb).unwrap();
+            spawn_sb.push(t1.elapsed());
+            wait(sp.pid);
+            let t2 = Instant::now();
+            let sp = spawn(&truec, SpawnOptions::default(), &mut NoSandbox).unwrap();
+            spawn_plain.push(t2.elapsed());
+            wait(sp.pid);
+        }
+        let med = |v: &mut Vec<Duration>| {
+            v.sort();
+            v[v.len() / 2]
+        };
+        let total = med(&mut prep_t) + med(&mut spawn_sb).saturating_sub(med(&mut spawn_plain));
+        eprintln!("4096 entries: generate + lookup + apply (median) = {total:?}");
+        assert!(
+            total <= Duration::from_micros(2500) * super::relax(),
+            "{total:?}"
+        );
+    }
+
+    // Listing 4096 entries of a per-user temp dir: at most 2 ms, median of 50.
+    // @spec MAC-PERF-002
+    pub fn perf_002_listing_4096_entries_under_2_ms() {
+        let ut = FakeUt::new("perf002");
+        for i in 0..4096 {
+            std::fs::write(ut.0.join(format!("com.example.host-entry-{i:05}")), "").unwrap();
+        }
+        let mut v = vec![];
+        for _ in 0..50 {
+            let t0 = Instant::now();
+            let got = sandbox_macos::tmp::existing_in(&ut.0);
+            v.push(t0.elapsed());
+            assert_eq!(got.map(|g| g.len()), Some(4096), "the listing is complete");
+        }
+        v.sort();
+        let med = v[v.len() / 2];
+        eprintln!("listing 4096 entries (median) = {med:?}");
+        assert!(med <= Duration::from_millis(2) * super::relax(), "{med:?}");
+    }
+
     // @spec MAC-PERF-001
     pub fn perf_001_warm_cache_under_500_us() {
         let s = session();
@@ -1478,7 +1820,17 @@ mod mac {
             t!(net_008_proxy_peer_in_session),
             t!(stop_006_verify_start_time_or_marker),
             t!(stop_007_sweep_kills_marked_escapes_only),
+            t!(fs_009_esc_007_user_temp_new_entries_only),
+            t!(fs_009_listing_and_cap),
+            t!(fs_009_bare_mktemp_works),
+            t!(fs_010_xcrun_db_never_writable),
+            t!(fs_011_system_ruby_starts),
+            t!(base_018_esc_008_interface_list_only),
+            t!(base_019_esc_008_priority_self_only),
+            t!(esc_006_no_power_assertions),
             t!(perf_001_warm_cache_under_500_us).with_ignored_flag(true),
+            t!(perf_002_warm_cache_with_4096_user_temp_entries).with_ignored_flag(true),
+            t!(perf_002_listing_4096_entries_under_2_ms).with_ignored_flag(true),
         ]
     }
 
