@@ -7,7 +7,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use muzzle_cli::args::{self, Cmd};
 use muzzle_cli::dash::discover::{Backoff, RESCAN};
 use muzzle_cli::dash::model::*;
-use muzzle_cli::dash::render::{TerminalGuard, lines};
+use muzzle_cli::dash::render::{TerminalGuard, ago, lines};
 use sandbox_core::dash::proto::*;
 
 fn ms(base: Instant, n: u64) -> Instant {
@@ -550,7 +550,7 @@ fn ui_005_unselected_sessions_prompts_are_not_expanded() {
 }
 
 #[test]
-fn ui_005_the_last_50_feed_entries_of_the_selected_session() {
+fn ui_005_017_the_feed_is_closed_and_grouped_over_the_last_50() {
     let b = Instant::now();
     let mut m = Model::new();
     let feed: Vec<FeedEntry> = (0..60)
@@ -581,11 +581,20 @@ fn ui_005_the_last_50_feed_entries_of_the_selected_session() {
     for e in &feed[40..] {
         m.message("A", ServerMsg::Feed(e.clone()), b);
     }
+    // Closed, none of the feed is shown (DASH-UI-005); open, the dropdown groups the last 50
+    // and names only those hosts' newest 5 groups (DASH-UI-017).
+    let text = lines(&m, 160, 200, b).join("\n");
+    assert!(!text.contains(".example"), "{text}");
+    m.input(Input::Char(' '), b);
     let text = lines(&m, 160, 200, b).join("\n");
     assert!(!text.contains("h09.example"), "older than the last 50");
-    for n in 10..60 {
-        assert!(text.contains(&format!("h{n:02}.example")), "h{n:02}");
+    for n in 55..60 {
+        assert!(
+            text.contains(&format!("denied h{n:02}.example")),
+            "h{n:02}: {text}"
+        );
     }
+    assert!(text.contains("… 45 more"), "{text}");
 }
 
 #[test]
@@ -4717,7 +4726,7 @@ mod attention_reasons {
     pub fn bangs(m: &Model, now: Instant) -> Vec<String> {
         screen(m, 400, 80, now)
             .into_iter()
-            .filter(|l| l.starts_with("  ! "))
+            .filter(|l| l.starts_with("    ! "))
             .map(|l| l.trim_end().to_string())
             .collect()
     }
@@ -4991,11 +5000,11 @@ mod attention_reasons {
         assert_eq!(
             bangs(&m, b),
             vec![
-                "  ! audit log failing".to_string(),
-                "  ! flood guard denying prompts — F ends it".to_string(),
-                "  ! 52 denials of example.org — x clears".to_string(),
-                format!("  ! {HOOK}{GUARD_HINT}"),
-                format!("  ! {CFG}{GUARD_HINT}"),
+                "    ! audit log failing".to_string(),
+                "    ! flood guard denying prompts — F ends it".to_string(),
+                "    ! 52 denials of example.org — x clears".to_string(),
+                format!("    ! {HOOK}{GUARD_HINT}"),
+                format!("    ! {CFG}{GUARD_HINT}"),
             ]
         );
     }
@@ -5034,19 +5043,19 @@ mod attention_reasons {
         assert_eq!(
             got,
             vec![
-                "  ! audit log failing",
-                "  ! flood guard denying prompts",
-                "  ! 3 denials of b.example",
-                "  ! 3 denials by rule git-push-force",
-                "  ! quarantined: two",
-                "  ! quarantined: one",
+                "    ! audit log failing",
+                "    ! flood guard denying prompts",
+                "    ! 3 denials of b.example",
+                "    ! 3 denials by rule git-push-force",
+                "    ! quarantined: two",
+                "    ! quarantined: one",
             ]
         );
     }
 
     // @spec DASH-UI-012
     #[test]
-    fn ui_012_items_sit_above_the_prompts_below_the_description() {
+    fn ui_012_items_sit_under_the_row_above_the_prompts() {
         let b = Instant::now();
         let mut m = Model::new();
         m.message(
@@ -5066,20 +5075,20 @@ mod attention_reasons {
                 .position(|l| f(l))
                 .unwrap_or_else(|| panic!("{s:#?}"))
         };
-        let desc = pos(&|l| l.trim() == "sa desc");
-        let bang = pos(&|l| l.starts_with("  ! quarantined"));
+        // Under the selected row, before the prompts; the description is in the closed
+        // dropdown, not shown (DASH-UI-005).
+        let row = pos(&|l| l.starts_with('>'));
+        let bang = pos(&|l| l.starts_with("    ! quarantined"));
         let prompt = pos(&|l| l.contains("prompt 3: reach p.example"));
-        assert!(
-            desc < bang && bang < prompt,
-            "{desc} {bang} {prompt}: {s:#?}"
-        );
+        assert!(row < bang && bang < prompt, "{row} {bang} {prompt}: {s:#?}");
+        assert!(!s.iter().any(|l| l.trim() == "sa desc"), "{s:#?}");
         // The prompt itself isn't repeated as an item.
-        assert!(!s.iter().any(|l| l.starts_with("  ! prompt")), "{s:#?}");
+        assert!(!s.iter().any(|l| l.starts_with("    ! prompt")), "{s:#?}");
     }
 
     // @spec DASH-UI-012
     #[test]
-    fn ui_012_without_a_description_items_follow_the_title() {
+    fn ui_012_items_follow_the_selected_row() {
         let b = Instant::now();
         let mut m = Model::new();
         let mut f = facts("A", "sa");
@@ -5099,13 +5108,10 @@ mod attention_reasons {
             b,
         );
         let s = screen(&m, 200, 60, b);
-        let title = s
-            .iter()
-            .position(|l| l.starts_with("sa · claude"))
-            .expect("title");
+        let row = s.iter().position(|l| l.starts_with('>')).expect("row");
         assert_eq!(
-            s[title + 1].trim_end(),
-            format!("  ! {HOOK}{GUARD_HINT}"),
+            s[row + 1].trim_end(),
+            format!("    ! {HOOK}{GUARD_HINT}"),
             "{s:#?}"
         );
     }
@@ -5140,7 +5146,7 @@ mod attention_reasons {
         assert_eq!(m.selected().as_deref(), Some("A"));
         assert_eq!(
             bangs(&m, b),
-            vec![format!("  ! quarantined: mine{GUARD_HINT}")]
+            vec![format!("    ! quarantined: mine{GUARD_HINT}")]
         );
         // Hidden items are per session: hiding A's guard:1 leaves B's.
         m.input(Input::Char('x'), ms(b, 1));
@@ -5155,7 +5161,7 @@ mod attention_reasons {
         assert_eq!(m.selected().as_deref(), Some("B"));
         assert_eq!(
             bangs(&m, ms(b, 2)),
-            vec![format!("  ! quarantined: theirs{GUARD_HINT}")]
+            vec![format!("    ! quarantined: theirs{GUARD_HINT}")]
         );
     }
 
@@ -5175,7 +5181,7 @@ mod attention_reasons {
         assert_eq!(sends(&m.input(Input::Char('x'), ms(b, 1))), vec![]);
         let got = bangs(&m, ms(b, 1));
         assert_eq!(got.len(), 1, "{got:?}");
-        assert!(got[0].starts_with("  ! quarantined: two"), "{got:?}");
+        assert!(got[0].starts_with("    ! quarantined: two"), "{got:?}");
         assert_eq!(
             row(&m, "A", ms(b, 1)).detail,
             "quarantined: two",
@@ -5196,7 +5202,7 @@ mod attention_reasons {
             vec![it("future:1", "something new"), it("guard:1", HOOK)],
         );
         let got = bangs(&m, b);
-        assert_eq!(got.last().unwrap(), "  ! something new");
+        assert_eq!(got.last().unwrap(), "    ! something new");
         assert_eq!(row(&m, "A", b).detail, format!("{HOOK} (+1)"));
     }
 
@@ -7477,5 +7483,888 @@ mod scrollback {
         let (m, last, want) = median_batch_ms(5);
         check_last(&last, &want);
         assert!(m <= 500.0 * relax, "median {m:.1} ms");
+    }
+}
+
+// =============================================================================================
+// Session details as a dropdown under the selected row (DASH-UI-005, -007, -012, -016..-018)
+
+mod details {
+    use super::*;
+
+    const MIN: u64 = 60_000_000_000;
+    const SEC: u64 = 1_000_000_000;
+
+    fn screen(m: &Model, w: u16, h: u16, b: Instant) -> Vec<String> {
+        lines(m, w, h, b).iter().map(|l| strip_sgr(l)).collect()
+    }
+
+    fn denial(at: u64, host: &str, plain: &str) -> FeedEntry {
+        FeedEntry {
+            time_ns: at,
+            kind: FeedKind::Denial {
+                host: host.into(),
+                rule: Some("some.rule".into()),
+                reason: "not_allowlisted".into(),
+                plain: plain.into(),
+            },
+        }
+    }
+
+    fn guard(at: u64, kind: &str, path: &str) -> FeedEntry {
+        FeedEntry {
+            time_ns: at,
+            kind: FeedKind::Guard {
+                kind: kind.into(),
+                path: path.into(),
+                shared: false,
+            },
+        }
+    }
+
+    fn with_feed(
+        m: &mut Model,
+        f: Facts,
+        attention: Vec<AttentionItem>,
+        prompts: Vec<PromptInfo>,
+        feed: Vec<FeedEntry>,
+        b: Instant,
+    ) {
+        let id = f.session.clone();
+        m.message(
+            &id,
+            ServerMsg::Welcome {
+                version: VERSION,
+                facts: f,
+                section: Section::Working,
+                detail: "busy".into(),
+                activity: None,
+                prompts,
+                attention,
+                feed,
+            },
+            b,
+        );
+    }
+
+    /// The trimmed lines after the selected row (`> …`), up to the next session row or the end.
+    fn under_selected(rows: &[String]) -> Vec<String> {
+        let i = rows
+            .iter()
+            .position(|r| r.starts_with('>'))
+            .expect("a selected row");
+        rows[i + 1..]
+            .iter()
+            .take_while(|r| r.starts_with("    "))
+            .map(|r| r.trim().to_string())
+            .filter(|r| !r.is_empty())
+            .collect()
+    }
+
+    fn group_lines(rows: &[String]) -> Vec<String> {
+        rows.iter()
+            .map(|r| r.trim().to_string())
+            .filter(|r| r.starts_with("denied ") || r.starts_with("guard ") || r.starts_with("… "))
+            .collect()
+    }
+
+    // Closed (the default): only the rows, plus the selected row's attention lines and prompts.
+    // @spec DASH-UI-005, DASH-UI-012
+    #[test]
+    fn ui_005_closed_shows_rows_attention_and_prompts_only() {
+        let b = Instant::now();
+        let now = now_ns();
+        let mut m = Model::new();
+        with_feed(
+            &mut m,
+            facts("A", "alpha"),
+            vec![item("burst")],
+            vec![net_prompt(7, "ask.example")],
+            vec![denial(now - MIN, "d.example", "the host isn't allowed")],
+            b,
+        );
+        let rows = screen(&m, 160, 40, b);
+        let all = rows.join("\n");
+        assert!(all.contains("! text of burst"), "{all}");
+        assert!(all.contains("prompt 7: reach ask.example:443"), "{all}");
+        // Nothing of the old detail pane, nothing of the dropdown.
+        for gone in [
+            "dir /r/alpha",
+            "desc alpha desc",
+            "alpha · claude · /r/alpha",
+            "recent",
+            "denied d.example",
+            "d.example",
+        ] {
+            assert!(!all.contains(gone), "{gone:?} shown while closed:\n{all}");
+        }
+        // The attention line comes before the prompt, both after the selected row.
+        let under = under_selected(&rows);
+        let a = under.iter().position(|l| l.contains("text of burst"));
+        let p = under.iter().position(|l| l.contains("prompt 7"));
+        assert!(a.is_some() && p.is_some() && a < p, "{under:#?}");
+    }
+
+    // Space opens, Space closes; Esc closes too.
+    // @spec DASH-UI-016, DASH-UI-007
+    #[test]
+    fn ui_016_space_opens_and_closes() {
+        let b = Instant::now();
+        let mut m = Model::new();
+        with_feed(&mut m, facts("A", "alpha"), vec![], vec![], vec![], b);
+        let shown = |m: &Model| screen(m, 120, 30, b).join("\n").contains("dir /r/alpha");
+        assert!(!shown(&m));
+        assert_eq!(m.input(Input::Char(' '), b), vec![]);
+        assert!(shown(&m));
+        m.input(Input::Char(' '), b);
+        assert!(!shown(&m));
+        m.input(Input::Char(' '), b);
+        assert!(shown(&m));
+        m.input(Input::Esc, b);
+        assert!(!shown(&m));
+        assert_eq!(m.mode(), Mode::Normal);
+    }
+
+    // At most one open; moving to another session closes it, and the new one starts closed.
+    // @spec DASH-UI-016
+    #[test]
+    fn ui_016_one_open_and_moving_closes() {
+        let b = Instant::now();
+        let mut m = Model::new();
+        with_feed(&mut m, facts("A", "alpha"), vec![], vec![], vec![], b);
+        with_feed(&mut m, facts("B", "beta"), vec![], vec![], vec![], b);
+        assert_eq!(m.selected().as_deref(), Some("A"));
+        m.input(Input::Char(' '), b);
+        m.input(Input::Down, b);
+        let all = screen(&m, 120, 30, b).join("\n");
+        assert!(
+            !all.contains("dir /r/alpha") && !all.contains("dir /r/beta"),
+            "{all}"
+        );
+        m.input(Input::Char(' '), b);
+        m.input(Input::Up, b);
+        let all = screen(&m, 120, 30, b).join("\n");
+        assert!(!all.contains("dir /r/"), "{all}");
+        m.input(Input::Char(' '), b);
+        let all = screen(&m, 120, 30, b).join("\n");
+        assert!(
+            all.contains("dir /r/alpha") && !all.contains("dir /r/beta"),
+            "{all}"
+        );
+    }
+
+    // Everything else that closes it: a prompt elsewhere taking the selection, the selected
+    // session ending, attaching, help, a stop or quit confirmation, the new-session form.
+    // @spec DASH-UI-016
+    #[test]
+    fn ui_016_closes_on_selection_moves_attach_help_confirmations_and_form() {
+        let b = Instant::now();
+        let open = |m: &mut Model| {
+            m.input(Input::Char(' '), b);
+            assert!(screen(m, 120, 30, b).join("\n").contains("dir /r/alpha"));
+        };
+        let closed = |m: &Model, why: &str| {
+            assert!(
+                !screen(m, 120, 30, b).join("\n").contains("dir /r/"),
+                "{why}: still open"
+            );
+        };
+        let fresh = || {
+            let mut m = Model::new();
+            with_feed(&mut m, detached("A", "alpha"), vec![], vec![], vec![], b);
+            with_feed(&mut m, facts("B", "beta"), vec![], vec![], vec![], b);
+            m
+        };
+        // A prompt elsewhere takes the selection (DASH-UI-010).
+        let mut m = fresh();
+        open(&mut m);
+        m.message(
+            "B",
+            ServerMsg::PromptOpen(net_prompt(3, "p.example")),
+            ms(b, 5),
+        );
+        assert_eq!(m.selected().as_deref(), Some("B"));
+        closed(&m, "prompt elsewhere");
+        // The selected session ends (DASH-UI-015 moves the selection).
+        let mut m = fresh();
+        open(&mut m);
+        ended(&mut m, "A", ms(b, 5));
+        closed(&m, "ended");
+        // Attaching.
+        let mut m = fresh();
+        open(&mut m);
+        assert_eq!(m.input(Input::Enter, b), vec![Out::Attach("A".into())]);
+        closed(&m, "attach");
+        // Help, stop confirmation, new-session form: closed while shown, and still closed after.
+        for (k, back) in [
+            (Input::Char('?'), Input::Esc),
+            (Input::Char('X'), Input::Char('n')),
+            (Input::Char('n'), Input::Esc),
+        ] {
+            let mut m = fresh();
+            open(&mut m);
+            m.input(k.clone(), b);
+            m.input(back, b);
+            assert_eq!(m.mode(), Mode::Normal, "{k:?}");
+            closed(&m, &format!("{k:?}"));
+        }
+        // The quit confirmation (a prompt is open, so `q` asks).
+        let mut m = fresh();
+        m.message("A", ServerMsg::PromptOpen(net_prompt(4, "q.example")), b);
+        open(&mut m);
+        m.input(Input::Char('q'), ms(b, 500));
+        assert_eq!(m.mode(), Mode::ConfirmQuit);
+        m.input(Input::Char('n'), ms(b, 600));
+        closed(&m, "quit confirmation");
+    }
+
+    // A rename or description being typed leaves it open, and Space there is typed, not a toggle.
+    // @spec DASH-UI-016
+    #[test]
+    fn ui_016_typing_leaves_it_open_and_space_is_typed() {
+        let b = Instant::now();
+        let mut m = Model::new();
+        with_feed(&mut m, facts("A", "alpha"), vec![], vec![], vec![], b);
+        m.input(Input::Char(' '), b);
+        m.input(Input::Char('r'), b);
+        m.input(Input::Char('a'), b);
+        m.input(Input::Char(' '), b);
+        m.input(Input::Char('b'), b);
+        assert!(
+            matches!(m.mode(), Mode::Rename(ref t) if t.ends_with("a b")),
+            "{:?}",
+            m.mode()
+        );
+        assert!(screen(&m, 120, 30, b).join("\n").contains("dir /r/alpha"));
+    }
+
+    // The exact lines, in order: dir, desc, groups (denials, then guard), each kind newest first.
+    // @spec DASH-UI-017
+    #[test]
+    fn ui_017_exact_lines_grouped_and_ordered() {
+        let b = Instant::now();
+        let now = now_ns();
+        let mut m = Model::new();
+        let feed = vec![
+            denial(now - 50 * MIN, "a.example", "the host isn't allowed"),
+            denial(now - 40 * MIN, "a.example", "the host isn't allowed"),
+            denial(
+                now - 3 * MIN - 30 * SEC,
+                "a.example",
+                "the host isn't allowed",
+            ),
+            // Same host, another reason: its own group.
+            denial(
+                now - 2 * 60 * MIN - 5 * MIN,
+                "a.example",
+                "nobody answered in time",
+            ),
+            denial(
+                now - 5 * MIN - 10 * SEC,
+                "b.example",
+                "the host isn't allowed",
+            ),
+            guard(now - 25 * 60 * MIN, "hooks", ".git/hooks/pre-commit"),
+            guard(now - 26 * 60 * MIN, "hooks", ".git/hooks/pre-commit"),
+            guard(now - 10 * MIN, "config", ".git/config"),
+        ];
+        with_feed(&mut m, facts("A", "alpha"), vec![], vec![], feed, b);
+        m.input(Input::Char(' '), b);
+        let rows = screen(&m, 160, 40, b);
+        let under = under_selected(&rows);
+        assert_eq!(
+            under,
+            vec![
+                "dir /r/alpha",
+                "desc alpha desc",
+                "denied a.example ×3 · the host isn't allowed · 3m ago",
+                "denied b.example ×1 · the host isn't allowed · 5m ago",
+                "denied a.example ×1 · nobody answered in time · 2h ago",
+                "guard config .git/config ×1 · 10m ago",
+                "guard hooks .git/hooks/pre-commit ×2 · 1d ago",
+            ],
+            "{rows:#?}"
+        );
+    }
+
+    // No description: no desc line. No feed: no group lines. Ended: its summary line after desc.
+    // @spec DASH-UI-017
+    #[test]
+    fn ui_017_optional_lines() {
+        let b = Instant::now();
+        let mut m = Model::new();
+        let mut f = facts("A", "alpha");
+        f.desc = String::new();
+        with_feed(&mut m, f, vec![], vec![], vec![], b);
+        m.input(Input::Char(' '), b);
+        assert_eq!(
+            under_selected(&screen(&m, 120, 30, b)),
+            vec!["dir /r/alpha"]
+        );
+
+        let mut m = Model::new();
+        with_feed(&mut m, facts("A", "alpha"), vec![], vec![], vec![], b);
+        ended(&mut m, "A", ms(b, 1));
+        m.input(Input::Char(' '), b);
+        let rows = screen(&m, 160, 30, b);
+        assert_eq!(
+            under_selected(&rows),
+            vec![
+                "dir /r/alpha",
+                "desc alpha desc",
+                "ended · exit 0 · 0 allowed, 0 denied, 0 prompts",
+            ],
+            "{rows:#?}"
+        );
+    }
+
+    // At most 5 groups of each kind; the rest counted on one last line.
+    // @spec DASH-UI-017
+    #[test]
+    fn ui_017_five_groups_per_kind_then_more() {
+        let b = Instant::now();
+        let now = now_ns();
+        let mut m = Model::new();
+        let mut feed = vec![];
+        for i in 0..7u64 {
+            feed.push(denial(
+                now - (10 + i) * MIN,
+                &format!("h{i}.example"),
+                "the host isn't allowed",
+            ));
+        }
+        for i in 0..6u64 {
+            feed.push(guard(
+                now - (20 + i) * MIN,
+                "hooks",
+                &format!(".git/hooks/h{i}"),
+            ));
+        }
+        with_feed(&mut m, facts("A", "alpha"), vec![], vec![], feed, b);
+        m.input(Input::Char(' '), b);
+        let g = group_lines(&screen(&m, 160, 60, b));
+        let want: Vec<String> = (0..5)
+            .map(|i| {
+                format!(
+                    "denied h{i}.example ×1 · the host isn't allowed · {}m ago",
+                    10 + i
+                )
+            })
+            .chain((0..5).map(|i| format!("guard hooks .git/hooks/h{i} ×1 · {}m ago", 20 + i)))
+            .chain(["… 3 more".to_string()])
+            .collect();
+        assert_eq!(g, want);
+        // Exactly 5 of each: no "more" line.
+        let mut m = Model::new();
+        let feed: Vec<FeedEntry> = (0..5u64)
+            .map(|i| denial(now - (i + 1) * MIN, &format!("h{i}.example"), "x"))
+            .collect();
+        with_feed(&mut m, facts("A", "alpha"), vec![], vec![], feed, b);
+        m.input(Input::Char(' '), b);
+        let g = group_lines(&screen(&m, 160, 60, b));
+        assert_eq!(g.len(), 5, "{g:#?}");
+        assert!(!g.iter().any(|l| l.starts_with("…")));
+    }
+
+    // Counted over the kept feed only (the last 50 entries).
+    // @spec DASH-UI-017
+    #[test]
+    fn ui_017_counts_over_the_last_50_entries() {
+        let b = Instant::now();
+        let now = now_ns();
+        let mut m = Model::new();
+        with_feed(&mut m, facts("A", "alpha"), vec![], vec![], vec![], b);
+        for i in 0..60u64 {
+            m.message(
+                "A",
+                ServerMsg::Feed(denial(now - (120 - i) * SEC, "a.example", "x")),
+                b,
+            );
+        }
+        m.input(Input::Char(' '), b);
+        let g = group_lines(&screen(&m, 160, 60, b));
+        assert_eq!(g, vec!["denied a.example ×50 · x · 1m ago"]);
+    }
+
+    // Lines are cut to the screen width; a session's text can't inject escapes.
+    // @spec DASH-UI-017
+    #[test]
+    fn ui_017_lines_fit_the_width_and_are_escaped() {
+        let b = Instant::now();
+        let now = now_ns();
+        let mut m = Model::new();
+        let mut f = facts("A", "alpha");
+        f.project = format!("/r/{}", "p".repeat(300));
+        f.desc = "evil\x1b[2Jdesc".into();
+        with_feed(
+            &mut m,
+            f,
+            vec![],
+            vec![],
+            vec![denial(now - MIN, &"h".repeat(300), "x")],
+            b,
+        );
+        m.input(Input::Char(' '), b);
+        let raw = lines(&m, 60, 30, b);
+        for l in &raw {
+            assert!(strip_sgr(l).chars().count() <= 60, "{l:?}");
+            assert!(!l.contains("\x1b[2J"), "{l:?}");
+        }
+    }
+
+    // Taller than the screen: the selected row and all its lines stay on screen.
+    // @spec DASH-UI-018
+    #[test]
+    fn ui_018_scrolls_to_keep_the_selected_row_and_its_lines() {
+        let b = Instant::now();
+        let now = now_ns();
+        let mut m = Model::new();
+        for i in 0..40 {
+            let id = format!("S{i:02}");
+            let feed = if i == 39 {
+                (0..5u64)
+                    .map(|k| denial(now - (k + 1) * MIN, &format!("h{k}.example"), "x"))
+                    .collect()
+            } else {
+                vec![]
+            };
+            with_feed(
+                &mut m,
+                facts(&id, &format!("sess{i:02}")),
+                vec![],
+                vec![],
+                feed,
+                b,
+            );
+        }
+        while m.selected().as_deref() != Some("S39") {
+            m.input(Input::Down, b);
+        }
+        m.input(Input::Char(' '), b);
+        for h in [20u16, 14, 12] {
+            let rows = screen(&m, 120, h, b);
+            assert!(rows.len() <= h as usize);
+            let all = rows.join("\n");
+            assert!(all.contains("sess39"), "{h}: {all}");
+            assert!(all.contains("dir /r/sess39"), "{h}: {all}");
+            assert!(all.contains("denied h4.example"), "{h}: {all}");
+        }
+        // Too tall for the room: the selected row first, then as many lines as fit.
+        let rows = screen(&m, 120, 6, b);
+        let all = rows.join("\n");
+        assert!(
+            all.contains("sess39") && all.contains("dir /r/sess39"),
+            "{all}"
+        );
+    }
+
+    // The help screen documents Space.
+    // @spec DASH-UI-007
+    #[test]
+    fn ui_007_help_lists_space() {
+        let b = Instant::now();
+        let mut m = Model::new();
+        m.input(Input::Char('?'), b);
+        let all = screen(&m, 120, 40, b).join("\n");
+        assert!(
+            all.lines()
+                .any(|l| l.trim_start().starts_with("Space") && l.contains("details")),
+            "{all}"
+        );
+    }
+
+    // Nothing that isn't in DASH-UI-016's list closes it: messages for the selected or another
+    // session, prompt cycling, dismissing an item, a move that doesn't change the selection.
+    // @spec DASH-UI-016
+    #[test]
+    fn ui_016_stays_open_for_everything_else() {
+        let b = Instant::now();
+        let now = now_ns();
+        let mut m = Model::new();
+        with_feed(
+            &mut m,
+            facts("A", "alpha"),
+            vec![item("burst:host:x.example")],
+            vec![net_prompt(1, "one.example"), net_prompt(2, "two.example")],
+            vec![],
+            b,
+        );
+        m.input(Input::Char(' '), b);
+        let open = |m: &Model, why: &str| {
+            assert!(
+                under_selected(&screen(m, 160, 60, b))
+                    .iter()
+                    .any(|l| l == "dir /r/alpha"),
+                "{why}: closed"
+            );
+        };
+        m.message("A", ServerMsg::Feed(denial(now - MIN, "d.example", "x")), b);
+        open(&m, "feed");
+        m.message(
+            "A",
+            ServerMsg::Status {
+                section: Section::Attention,
+                detail: "d".into(),
+                activity: None,
+                attention: vec![item("burst:host:x.example")],
+            },
+            b,
+        );
+        open(&m, "status");
+        with_feed(&mut m, facts("C", "gamma"), vec![], vec![], vec![], b);
+        open(&m, "another session's welcome");
+        m.message("C", ServerMsg::PromptOpen(net_prompt(9, "c.example")), b);
+        assert_eq!(m.selected().as_deref(), Some("A"));
+        open(&m, "a prompt elsewhere while this one has prompts");
+        for k in [
+            Input::Tab,
+            Input::Char('l'),
+            Input::Char('h'),
+            Input::Left,
+            Input::Right,
+        ] {
+            m.input(k.clone(), b);
+            open(&m, &format!("{k:?}"));
+        }
+        m.input(Input::Up, b);
+        assert_eq!(m.selected().as_deref(), Some("A"));
+        open(&m, "Up on the top row");
+        m.input(Input::Char('x'), b);
+        open(&m, "x on a burst");
+    }
+
+    // Space and Esc elsewhere: no session, ConfirmAllow, the new-session form, a cancelled rename.
+    // @spec DASH-UI-016
+    #[test]
+    fn ui_016_space_and_esc_in_other_modes() {
+        let b = Instant::now();
+        let mut m = Model::new();
+        assert_eq!(m.input(Input::Char(' '), b), vec![]);
+        assert_eq!(m.mode(), Mode::Normal);
+
+        let mut m = Model::new();
+        with_feed(
+            &mut m,
+            facts("A", "alpha"),
+            vec![],
+            vec![net_prompt(1, "a.example")],
+            vec![],
+            b,
+        );
+        let shown = |m: &Model| screen(m, 160, 60, b).join("\n").contains("dir /r/alpha");
+        // ConfirmAllow: Space only goes back; the dropdown is left as it was (closed here).
+        m.input(Input::Char('a'), ms(b, 500));
+        assert_eq!(m.mode(), Mode::ConfirmAllow);
+        m.input(Input::Char(' '), ms(b, 600));
+        assert_eq!(m.mode(), Mode::Normal);
+        assert!(!shown(&m));
+        // Open, then ConfirmAllow + Space: still open.
+        m.input(Input::Char(' '), ms(b, 700));
+        m.input(Input::Char('a'), ms(b, 1200));
+        m.input(Input::Char(' '), ms(b, 1300));
+        assert!(shown(&m));
+        // Rename cancelled with Esc: the Esc cancels the rename, the dropdown stays open.
+        m.input(Input::Char('r'), b);
+        m.input(Input::Esc, b);
+        assert_eq!(m.mode(), Mode::Normal);
+        assert!(shown(&m));
+        // The new-session form: Space is typed into the field.
+        m.input(Input::Char('n'), b);
+        m.input(Input::Char(' '), b);
+        match m.mode() {
+            Mode::NewSession(f) => assert!(f.dir.ends_with(' '), "{:?}", f.dir),
+            o => panic!("{o:?}"),
+        }
+    }
+
+    // Dismissing the selected ended session: the next selection starts closed.
+    // @spec DASH-UI-016
+    #[test]
+    fn ui_016_dismissing_the_ended_session_leaves_nothing_open() {
+        let b = Instant::now();
+        let mut m = Model::new();
+        with_feed(&mut m, facts("A", "alpha"), vec![], vec![], vec![], b);
+        with_feed(&mut m, facts("B", "beta"), vec![], vec![], vec![], b);
+        ended(&mut m, "B", b);
+        while m.selected().as_deref() != Some("B") {
+            m.input(Input::Down, b);
+        }
+        m.input(Input::Char(' '), b);
+        assert!(screen(&m, 120, 30, b).join("\n").contains("dir /r/beta"));
+        m.input(Input::Char('x'), b);
+        assert_eq!(m.selected().as_deref(), Some("A"));
+        assert!(!screen(&m, 120, 30, b).join("\n").contains("dir /r/"));
+    }
+
+    // `… k more` counts groups, not entries.
+    // @spec DASH-UI-017
+    #[test]
+    fn ui_017_more_counts_groups_not_entries() {
+        let b = Instant::now();
+        let now = now_ns();
+        let mut m = Model::new();
+        let mut feed = vec![];
+        for _ in 0..4 {
+            feed.push(denial(now - 60 * MIN, "old.example", "x"));
+        }
+        for i in 0..5u64 {
+            feed.push(denial(now - (i + 1) * MIN, &format!("h{i}.example"), "x"));
+        }
+        with_feed(&mut m, facts("A", "alpha"), vec![], vec![], feed, b);
+        m.input(Input::Char(' '), b);
+        let g = group_lines(&screen(&m, 160, 60, b));
+        assert_eq!(g.last().map(String::as_str), Some("… 1 more"), "{g:#?}");
+    }
+
+    // Guard groups are keyed by kind and path; denial groups by host and reason.
+    // @spec DASH-UI-017
+    #[test]
+    fn ui_017_group_keys() {
+        let b = Instant::now();
+        let now = now_ns();
+        let mut m = Model::new();
+        let feed = vec![
+            guard(now - 2 * MIN, "hooks", ".git/x"),
+            guard(now - 3 * MIN, "config", ".git/x"),
+            denial(now - 4 * MIN, "a.example", "r1"),
+            denial(now - 5 * MIN, "b.example", "r1"),
+        ];
+        with_feed(&mut m, facts("A", "alpha"), vec![], vec![], feed, b);
+        m.input(Input::Char(' '), b);
+        assert_eq!(
+            group_lines(&screen(&m, 160, 60, b)),
+            vec![
+                "denied a.example ×1 · r1 · 4m ago",
+                "denied b.example ×1 · r1 · 5m ago",
+                "guard hooks .git/x ×1 · 2m ago",
+                "guard config .git/x ×1 · 3m ago",
+            ]
+        );
+    }
+
+    // Ages: whole units, rounded down, at every boundary; a future time is 0s.
+    // @spec DASH-UI-017
+    #[test]
+    fn ui_017_age_boundaries() {
+        for (s, want) in [
+            (0u64, "0s"),
+            (59, "59s"),
+            (60, "1m"),
+            (3599, "59m"),
+            (3600, "1h"),
+            (86_399, "23h"),
+            (86_400, "1d"),
+            (10 * 86_400 + 5, "10d"),
+        ] {
+            assert_eq!(ago(s * SEC), want, "{s}");
+            assert_eq!(ago(s * SEC + SEC - 1), want, "{s}+0.999");
+        }
+        let b = Instant::now();
+        let mut m = Model::new();
+        with_feed(
+            &mut m,
+            facts("A", "alpha"),
+            vec![],
+            vec![],
+            vec![denial(now_ns() + 60 * MIN, "f.example", "x")],
+            b,
+        );
+        m.input(Input::Char(' '), b);
+        assert_eq!(
+            group_lines(&screen(&m, 160, 60, b)),
+            vec!["denied f.example ×1 · x · 0s ago"]
+        );
+    }
+
+    // The ended line is the row's summary, whatever the exit and counts.
+    // @spec DASH-UI-017
+    #[test]
+    fn ui_017_ended_line_is_the_rows_summary() {
+        let b = Instant::now();
+        let mut m = Model::new();
+        with_feed(&mut m, facts("A", "alpha"), vec![], vec![], vec![], b);
+        m.message(
+            "A",
+            ServerMsg::Ended {
+                exit: 3,
+                summary: Summary {
+                    allowed: 12,
+                    denied: 4,
+                    prompts: 1,
+                    ..Default::default()
+                },
+            },
+            b,
+        );
+        m.input(Input::Char(' '), b);
+        let rows = screen(&m, 200, 30, b);
+        let row = rows.iter().find(|r| r.starts_with('>')).unwrap();
+        let summary = "exit 3 · 12 allowed, 4 denied, 1 prompt";
+        assert!(row.contains(summary), "{row}");
+        assert!(
+            under_selected(&rows).contains(&format!("ended · {summary}")),
+            "{rows:#?}"
+        );
+    }
+
+    // Every dropdown line is cut to the width, not dropped: the exact cut text is shown.
+    // @spec DASH-UI-017
+    #[test]
+    fn ui_017_long_lines_are_cut_exactly() {
+        let b = Instant::now();
+        let now = now_ns();
+        let mut m = Model::new();
+        let mut f = facts("A", "alpha");
+        f.project = format!("/r/{}", "p".repeat(300));
+        f.desc = "d".repeat(300);
+        with_feed(
+            &mut m,
+            f,
+            vec![],
+            vec![],
+            vec![guard(now - MIN, "hooks", &"g".repeat(300))],
+            b,
+        );
+        ended(&mut m, "A", b);
+        m.input(Input::Char(' '), b);
+        let rows = screen(&m, 60, 30, b);
+        let cut = |t: String| -> String { format!("    {t}").chars().take(60).collect() };
+        for want in [
+            cut(format!("dir /r/{}", "p".repeat(300))),
+            cut(format!("desc {}", "d".repeat(300))),
+            cut("ended · exit 0 · 0 allowed, 0 denied, 0 prompts".into()),
+            cut(format!("guard hooks {}", "g".repeat(300))),
+        ] {
+            assert!(
+                rows.iter().any(|r| r.trim_end() == want.trim_end()),
+                "{want:?} in {rows:#?}"
+            );
+        }
+    }
+
+    // The exact under-row lines while closed: attention item, then each prompt with its lines.
+    // @spec DASH-UI-005, DASH-UI-012
+    #[test]
+    fn ui_005_exact_under_row_lines() {
+        let b = Instant::now();
+        let mut m = Model::new();
+        with_feed(
+            &mut m,
+            facts("A", "alpha"),
+            vec![item("burst:host:x.example")],
+            vec![net_prompt(7, "ask.example")],
+            vec![],
+            b,
+        );
+        let rows = screen(&m, 160, 40, b);
+        let i = rows.iter().position(|r| r.starts_with('>')).unwrap();
+        assert_eq!(
+            rows[i + 1].trim_end(),
+            "    ! text of burst:host:x.example — x clears",
+            "{rows:#?}"
+        );
+        assert!(
+            rows[i + 2].starts_with("    > prompt 7: reach ask.example:443 ("),
+            "{rows:#?}"
+        );
+        assert_eq!(
+            rows[i + 3].trim_end(),
+            "        [builtin] domain not in allowlist",
+            "{rows:#?}"
+        );
+    }
+
+    // Scrolling for a row at the top, in the middle, and for prompts (not only the dropdown);
+    // the row comes first when its lines don't fit; tiny heights don't panic.
+    // @spec DASH-UI-018
+    #[test]
+    fn ui_018_scroll_top_middle_prompts_and_tiny() {
+        let b = Instant::now();
+        let mut m = Model::new();
+        for i in 0..40 {
+            with_feed(
+                &mut m,
+                facts(&format!("S{i:02}"), &format!("sess{i:02}")),
+                vec![],
+                vec![],
+                vec![],
+                b,
+            );
+        }
+        // Top row, open.
+        m.input(Input::Char(' '), b);
+        let all = screen(&m, 120, 12, b).join("\n");
+        assert!(
+            all.contains("sess00")
+                && all.contains("dir /r/sess00")
+                && all.contains("desc sess00 desc"),
+            "{all}"
+        );
+        // Middle row, open: the row, then exactly its lines right after it.
+        while m.selected().as_deref() != Some("S20") {
+            m.input(Input::Down, b);
+        }
+        m.input(Input::Char(' '), b);
+        let rows = screen(&m, 120, 12, b);
+        let i = rows
+            .iter()
+            .position(|r| r.starts_with('>') && r.contains("sess20"))
+            .expect("row");
+        assert_eq!(rows[i + 1].trim(), "dir /r/sess20");
+        assert_eq!(rows[i + 2].trim(), "desc sess20 desc");
+        // The last row, closed, with 3 prompts: every prompt line is on screen.
+        let mut m = Model::new();
+        for i in 0..40 {
+            let p = if i == 39 {
+                (1..=3)
+                    .map(|k| net_prompt(k, &format!("p{k}.example")))
+                    .collect()
+            } else {
+                vec![]
+            };
+            with_feed(
+                &mut m,
+                facts(&format!("S{i:02}"), &format!("sess{i:02}")),
+                vec![],
+                p,
+                vec![],
+                b,
+            );
+        }
+        while m.selected().as_deref() != Some("S39") {
+            m.input(Input::Down, b);
+        }
+        let rows = screen(&m, 120, 10, b);
+        let all = rows.join("\n");
+        for k in 1..=3 {
+            assert!(
+                all.contains(&format!("prompt {k}: reach p{k}.example")),
+                "{all}"
+            );
+        }
+        assert_eq!(
+            all.matches("[builtin] domain not in allowlist").count(),
+            3,
+            "{all}"
+        );
+        // Too tall: the selected row is the first body line after the header.
+        m.input(Input::Char(' '), b);
+        let rows = screen(&m, 120, 5, b);
+        let first = rows.iter().position(|r| r.starts_with('>'));
+        let header = lines(&m, 120, 5, b).len()
+            - rows
+                .iter()
+                .filter(|r| r.starts_with('>') || r.starts_with("    "))
+                .count();
+        assert!(first.is_some(), "{rows:#?}");
+        assert!(
+            rows[first.unwrap() + 1..rows.len() - 1]
+                .iter()
+                .all(|r| r.starts_with("    ") || r.is_empty()),
+            "{rows:#?} {header}"
+        );
+        for h in 0..3u16 {
+            assert_eq!(lines(&m, 120, h, b).len(), h as usize);
+        }
     }
 }

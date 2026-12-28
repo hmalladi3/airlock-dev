@@ -243,7 +243,7 @@ fn section_of(s: Section) -> RowSection {
     }
 }
 
-fn now_ns() -> u64 {
+pub(crate) fn now_ns() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map(|d| d.as_nanos() as u64)
@@ -265,6 +265,8 @@ pub struct Model {
     sessions: Vec<Session>,
     next_seq: u64,
     selected: Option<String>,
+    /// The session whose details dropdown is open: only ever the selected one (DASH-UI-016).
+    open: Option<String>,
     mode: Option<Mode>,
     /// When the selected prompt (or the flood item) became visible and selected.
     visible_since: Option<Instant>,
@@ -363,6 +365,11 @@ impl Model {
 
     /// A message from session `id`.
     pub fn message(&mut self, id: &str, m: ServerMsg, now: Instant) {
+        self.message_inner(id, m, now);
+        self.close_details(false);
+    }
+
+    fn message_inner(&mut self, id: &str, m: ServerMsg, now: Instant) {
         match m {
             ServerMsg::Welcome {
                 facts,
@@ -585,6 +592,33 @@ impl Model {
     /// A key; what to send or do.
     // @spec DASH-UI-006, DASH-UI-007
     pub fn input(&mut self, i: Input, now: Instant) -> Vec<Out> {
+        let out = self.input_inner(i, now);
+        self.close_details(out.iter().any(|o| matches!(o, Out::Attach(_))));
+        out
+    }
+
+    /// The selected session's details, if its dropdown is open (DASH-UI-016).
+    pub fn details_open(&self) -> Option<&Session> {
+        self.open
+            .as_deref()
+            .filter(|id| self.selected.as_deref() == Some(id))
+            .and_then(|id| self.session(id))
+    }
+
+    /// The dropdown closes when the selection moved to another session, the dash attaches, or
+    /// help, a stop or quit confirmation or the new-session form opens (DASH-UI-016).
+    // @spec DASH-UI-016
+    fn close_details(&mut self, attaching: bool) {
+        let covered = matches!(
+            self.mode,
+            Some(Mode::Help | Mode::ConfirmStop(_) | Mode::ConfirmQuit | Mode::NewSession(_))
+        );
+        if attaching || covered || self.open != self.selected {
+            self.open = None;
+        }
+    }
+
+    fn input_inner(&mut self, i: Input, now: Instant) -> Vec<Out> {
         let mode = self.mode.clone().unwrap_or(Mode::Normal);
         match mode {
             Mode::NewSession(f) => return self.form_input(f, i, now),
@@ -721,6 +755,15 @@ impl Model {
                 }
             }
             Input::Char('x') => return self.dismiss(now),
+            // @spec DASH-UI-016
+            Input::Char(' ') => {
+                self.open = if self.open.is_some() && self.open == self.selected {
+                    None
+                } else {
+                    self.selected.clone()
+                };
+            }
+            Input::Esc => self.open = None,
             Input::Char('F') => {
                 let Some(id) = self.selected.clone() else {
                     return vec![];

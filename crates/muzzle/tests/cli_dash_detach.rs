@@ -1617,6 +1617,50 @@ fn q_012_detached_with_nothing_attached_denies_at_once() -> Result<(), Failed> {
     Ok(())
 }
 
+// A real dash: Space opens the selected session's details with its real denial grouped,
+// Esc closes them, and closed shows none of it.
+// @spec DASH-UI-016, DASH-UI-017
+fn ui_016_017_space_opens_the_details_in_a_real_dash() -> Result<(), Failed> {
+    let w = world();
+    let (_, f) = started(
+        &w,
+        "dropper",
+        "/usr/bin/curl -s --max-time 20 https://dropped.example/ ; /usr/bin/curl -s --max-time 20 https://dropped.example/ ; echo done > curl.done; exec sleep 60",
+    )?;
+    eventually("curl finished", || !w.read("curl.done").is_empty())?;
+    eventually("both denied", || {
+        w.log_text().matches("denied_noninteractive").count() >= 2
+    })?;
+    let mut d = dash_pty(&w, 140, 30);
+    select(&d, "dropper")?;
+    let opened = |s: &[String]| s.iter().any(|l| l.trim_start().starts_with("dir "));
+    check(
+        !opened(&d.shown()),
+        format!("open before Space: {:#?}", d.shown()),
+    )?;
+    check(
+        !d.shown().iter().any(|l| l.contains("dropped.example")),
+        "no feed while closed",
+    )?;
+    d.send(b" ");
+    d.wait_shown(
+        |s| {
+            opened(s)
+                && s.iter().any(|l| {
+                    let t = l.trim();
+                    t.starts_with("denied dropped.example ×2 · ") && t.ends_with(" ago")
+                })
+        },
+        "the dropdown with the grouped denial",
+    )?;
+    d.send(b"\x1b");
+    d.wait_shown(|s| !opened(s), "closed by Esc")?;
+    d.send(b"q");
+    check(d.wait_exit(Duration::from_secs(10))? == 0, "quit")?;
+    kill_session(&f);
+    Ok(())
+}
+
 // @spec GATE-Q-012, GATE-UI-011
 fn q_012_a_prompt_is_drawn_on_the_attached_terminal_and_answered_there() -> Result<(), Failed> {
     let w = world();
@@ -2119,13 +2163,15 @@ fn ui_007_real_arrows_and_hl_cycle_a_sessions_prompts() -> Result<(), Failed> {
     })?;
     std::fs::write(w.file("go"), "").unwrap();
     let sel = |s: &[String]| -> Option<String> {
-        s.iter().find(|l| l.starts_with("> prompt")).map(|l| {
-            if l.contains("one.example") {
-                "one".into()
-            } else {
-                "two".into()
-            }
-        })
+        s.iter()
+            .find(|l| l.trim_start().starts_with("> prompt"))
+            .map(|l| {
+                if l.contains("one.example") {
+                    "one".into()
+                } else {
+                    "two".into()
+                }
+            })
     };
     let both = |s: &[String]| {
         s.iter()
@@ -5142,6 +5188,10 @@ fn main() {
         Trial::test(name, f).with_ignored_flag(true)
     };
     muzzle_testkit::main(vec![
+        t(
+            "ui_016_017_space_opens_the_details_in_a_real_dash",
+            ui_016_017_space_opens_the_details_in_a_real_dash,
+        ),
         t(
             "det_001_002_run_detach_returns_with_the_attach_line",
             det_001_002_run_detach_returns_with_the_attach_line,

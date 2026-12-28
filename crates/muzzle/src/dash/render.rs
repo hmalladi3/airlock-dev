@@ -10,7 +10,7 @@ use sandbox_core::dash::proto::FeedKind;
 use sandbox_core::dash::status::fmt_age;
 use sandbox_core::gate::ui::sanitize;
 
-use super::model::{Mode, Model, RowSection};
+use super::model::{Mode, Model, RowSection, Session, now_ns, summary_text};
 
 const DIM: &str = "\x1b[2m";
 const BOLD: &str = "\x1b[1m";
@@ -66,6 +66,156 @@ fn fit(s: &str, w: usize) -> String {
     s.chars().take(w).collect()
 }
 
+/// The lines under the selected session's row: its attention items and prompts, always, then
+/// its details when their dropdown is open (DASH-UI-005, DASH-UI-012, DASH-UI-016/017).
+// @spec DASH-UI-005, DASH-UI-012, DASH-UI-017
+fn under_row(m: &Model, s: &Session, mode: &Mode, now: Instant) -> Vec<L> {
+    let mut u: Vec<L> = vec![];
+    // What needs attention and what clears it, above the prompts (DASH-UI-012).
+    // @spec DASH-UI-012
+    for a in s.visible_attention() {
+        if a.id.starts_with("prompt:") {
+            continue;
+        }
+        u.push(l(format!(
+            "    ! {}{}",
+            esc(&a.text),
+            super::model::clear_hint(&a.id)
+        )));
+    }
+    let selp = m.selected_prompt();
+    for p in &s.prompts {
+        let i = &p.info;
+        let mark = if Some(i.id) == selp { ">" } else { " " };
+        let left = p.remaining(now).as_secs();
+        let head = if i.kind == "network" {
+            format!(
+                "    {mark} prompt {}: reach {}:{} ({}s left)",
+                i.id,
+                esc(&i.host),
+                i.port,
+                left
+            )
+        } else {
+            format!(
+                "    {mark} prompt {}: {} {} {}{} ({}s left)",
+                i.id,
+                esc(i.class.as_deref().unwrap_or("")),
+                esc(i.method.as_deref().unwrap_or("")),
+                esc(&i.host),
+                esc(i.path.as_deref().unwrap_or("")),
+                left
+            )
+        };
+        u.push(if Some(i.id) == selp {
+            styled(head, REV)
+        } else {
+            l(head)
+        });
+        if !i.rules.is_empty() {
+            u.push(l(format!(
+                "        rules: {}",
+                i.rules
+                    .iter()
+                    .map(|r| esc(r))
+                    .collect::<Vec<_>>()
+                    .join(", ")
+            )));
+        }
+        for r in &i.reasons {
+            u.push(l(format!("        {}", esc(r))));
+        }
+        for d in &i.details {
+            u.push(l(format!("        {}", esc(d))));
+        }
+    }
+    match &mode {
+        Mode::ConfirmAllow => {
+            if let Some(p) = s.prompts.iter().find(|p| Some(p.info.id) == selp) {
+                u.push(styled(
+                    format!(
+                        "    press Enter to always allow {}, any other key to go back",
+                        esc(&p.info.host)
+                    ),
+                    BOLD,
+                ));
+            }
+        }
+        Mode::Rename(t) => u.push(styled(
+            format!("    new name: {}_   (Enter to save, Esc to cancel)", esc(t)),
+            BOLD,
+        )),
+        Mode::Describe(t) => u.push(styled(
+            format!(
+                "    description: {}_   (Enter to save, Esc to cancel)",
+                esc(t)
+            ),
+            BOLD,
+        )),
+        _ => {}
+    }
+    if m.details_open().is_some_and(|o| o.id == s.id) {
+        u.extend(details(s).into_iter().map(|t| l(format!("    {t}"))));
+    }
+    u
+}
+
+/// An open dropdown's lines, exactly as DASH-UI-017 lists them.
+fn details(s: &Session) -> Vec<String> {
+    let mut d = vec![format!("dir {}", esc(&s.facts.project))];
+    if !s.facts.desc.is_empty() {
+        d.push(format!("desc {}", esc(&s.facts.desc)));
+    }
+    if let Some((exit, sum)) = &s.ended {
+        d.push(format!("ended · {}", esc(&summary_text(*exit, sum))));
+    }
+    let now = now_ns();
+    // Groups in order of first appearance, then sorted by their latest entry, newest first.
+    let mut denied: Vec<(String, String, usize, u64)> = vec![];
+    let mut guarded: Vec<(String, String, usize, u64)> = vec![];
+    for e in &s.feed {
+        let (list, a, b) = match &e.kind {
+            FeedKind::Denial { host, plain, .. } => (&mut denied, host, plain),
+            FeedKind::Guard { kind, path, .. } => (&mut guarded, kind, path),
+        };
+        match list.iter_mut().find(|g| &g.0 == a && &g.1 == b) {
+            Some(g) => {
+                g.2 += 1;
+                g.3 = g.3.max(e.time_ns);
+            }
+            None => list.push((a.clone(), b.clone(), 1, e.time_ns)),
+        }
+    }
+    let mut more = 0;
+    for (list, kind) in [(&mut denied, 0), (&mut guarded, 1)] {
+        list.sort_by_key(|x| std::cmp::Reverse(x.3));
+        more += list.len().saturating_sub(5);
+        for (a, b, n, at) in list.iter().take(5) {
+            let age = ago(now.saturating_sub(*at));
+            d.push(if kind == 0 {
+                format!("denied {} ×{n} · {} · {age} ago", esc(a), esc(b))
+            } else {
+                format!("guard {} {} ×{n} · {age} ago", esc(a), esc(b))
+            });
+        }
+    }
+    if more > 0 {
+        d.push(format!("… {more} more"));
+    }
+    d
+}
+
+/// Whole seconds, minutes, hours or days, rounded down (DASH-UI-017).
+pub fn ago(ns: u64) -> String {
+    let s = ns / 1_000_000_000;
+    match s {
+        0..60 => format!("{s}s"),
+        60..3600 => format!("{}m", s / 60),
+        3600..86400 => format!("{}h", s / 3600),
+        _ => format!("{}d", s / 86400),
+    }
+}
+
 fn help_lines() -> Vec<L> {
     vec![
         styled("keys", BOLD),
@@ -79,6 +229,7 @@ fn help_lines() -> Vec<L> {
         l("  e            edit its description"),
         l("  x            acknowledge a burst, hide a guard item, dismiss an ended session"),
         l("  F            end the flood guard's auto-deny"),
+        l("  Space        open or close the selected session's details (Esc closes)"),
         l("  n            new session (started detached, then attached)"),
         l("  Enter        attach to the selected detached session"),
         l("  X            stop the selected session (asks first)"),
@@ -135,6 +286,7 @@ pub fn lines(m: &Model, width: u16, height: u16, now: Instant) -> Vec<String> {
     }
     let mut body: Vec<L> = vec![];
     let mut sel_line = 0;
+    let mut under_len = 0;
     match m.mode() {
         Mode::Help => body.extend(help_lines()),
         // @spec DASH-DET-004
@@ -224,134 +376,24 @@ pub fn lines(m: &Model, width: u16, height: u16, now: Instant) -> Vec<String> {
                     (_, true) => styled(text, REV),
                     _ => l(text),
                 });
-            }
-            let list_len = body.len();
-            if let Some(s) = m.selected_session() {
-                body.push(l(""));
-                body.push(styled(
-                    format!(
-                        "{} · {} · {}",
-                        esc(&s.facts.name),
-                        esc(&s.facts.agent),
-                        esc(&s.facts.project)
-                    ),
-                    BOLD,
-                ));
-                if !s.facts.desc.is_empty() {
-                    body.push(l(format!("  {}", esc(&s.facts.desc))));
-                }
-                // What needs attention and what clears it, above the prompts (DASH-UI-012).
-                // @spec DASH-UI-012
-                for a in s.visible_attention() {
-                    if a.id.starts_with("prompt:") {
-                        continue;
-                    }
-                    body.push(l(format!(
-                        "  ! {}{}",
-                        esc(&a.text),
-                        super::model::clear_hint(&a.id)
-                    )));
-                }
-                let selp = m.selected_prompt();
-                for p in &s.prompts {
-                    let i = &p.info;
-                    let mark = if Some(i.id) == selp { ">" } else { " " };
-                    let left = p.remaining(now).as_secs();
-                    let head = if i.kind == "network" {
-                        format!(
-                            "{mark} prompt {}: reach {}:{} ({}s left)",
-                            i.id,
-                            esc(&i.host),
-                            i.port,
-                            left
-                        )
-                    } else {
-                        format!(
-                            "{mark} prompt {}: {} {} {}{} ({}s left)",
-                            i.id,
-                            esc(i.class.as_deref().unwrap_or("")),
-                            esc(i.method.as_deref().unwrap_or("")),
-                            esc(&i.host),
-                            esc(i.path.as_deref().unwrap_or("")),
-                            left
-                        )
-                    };
-                    body.push(if Some(i.id) == selp {
-                        styled(head, REV)
-                    } else {
-                        l(head)
-                    });
-                    if !i.rules.is_empty() {
-                        body.push(l(format!(
-                            "    rules: {}",
-                            i.rules
-                                .iter()
-                                .map(|r| esc(r))
-                                .collect::<Vec<_>>()
-                                .join(", ")
-                        )));
-                    }
-                    for r in &i.reasons {
-                        body.push(l(format!("    {}", esc(r))));
-                    }
-                    for d in &i.details {
-                        body.push(l(format!("    {}", esc(d))));
-                    }
-                }
-                match &mode {
-                    Mode::ConfirmAllow => {
-                        if let Some(p) = s.prompts.iter().find(|p| Some(p.info.id) == selp) {
-                            body.push(styled(
-                                format!(
-                                    "press Enter to always allow {}, any other key to go back",
-                                    esc(&p.info.host)
-                                ),
-                                BOLD,
-                            ));
-                        }
-                    }
-                    Mode::Rename(t) => body.push(styled(
-                        format!("new name: {}_   (Enter to save, Esc to cancel)", esc(t)),
-                        BOLD,
-                    )),
-                    Mode::Describe(t) => body.push(styled(
-                        format!("description: {}_   (Enter to save, Esc to cancel)", esc(t)),
-                        BOLD,
-                    )),
-                    _ => {}
-                }
-                if !s.feed.is_empty() {
-                    body.push(styled("recent", BOLD));
-                }
-                for e in s.feed.iter().rev() {
-                    body.push(l(match &e.kind {
-                        FeedKind::Denial {
-                            host,
-                            rule,
-                            reason,
-                            plain,
-                        } => format!(
-                            "  denied {}{}: {} ({})",
-                            esc(host),
-                            rule.as_deref()
-                                .map(|r| format!(" by {}", esc(r)))
-                                .unwrap_or_default(),
-                            esc(plain),
-                            esc(reason)
-                        ),
-                        FeedKind::Guard { kind, path, shared } => format!(
-                            "  guard {} {}{}",
-                            esc(kind),
-                            esc(path),
-                            if *shared { " (shared git dir)" } else { "" }
-                        ),
-                    }));
+                if sel && let Some(ss) = m.session(&r.id) {
+                    let u = under_row(m, ss, &mode, now);
+                    under_len = u.len();
+                    body.extend(u);
                 }
             }
             // Scroll the list so the selected row stays on screen.
+            // @spec DASH-UI-018
+            // Scroll so the selected row and every line under it are on screen; when those alone
+            // don't fit, the row comes first.
             let room = h.saturating_sub(top.len() + 1);
-            if body.len() > room && sel_line >= room / 2 && list_len > room / 2 {
-                let skip = (sel_line + 1).saturating_sub(room / 2).min(list_len);
+            if body.len() > room {
+                let end = sel_line + 1 + under_len;
+                let centred = (sel_line + 1).saturating_sub(room / 2);
+                let skip = centred
+                    .max(end.saturating_sub(room))
+                    .min(body.len().saturating_sub(room))
+                    .min(sel_line);
                 body.drain(..skip);
             }
         }
