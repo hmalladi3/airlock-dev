@@ -177,6 +177,10 @@ fn run(
     // The attach in progress (DASH-ATT-016), its number, and its raw mode.
     let mut att: Option<(client::Attachment, u64, client::Raw)> = None;
     let mut att_n = 0u64;
+    // Per session ID, the history line to ask from next (DASH-ATT-023), and the session whose
+    // history lines the terminal got last.
+    let mut hist_next: HashMap<String, u64> = HashMap::new();
+    let mut hist_last: Option<String> = None;
     let mut conns: HashMap<String, Conn> = HashMap::new();
     let mut dirs: HashMap<String, std::path::PathBuf> = HashMap::new();
     let mut retry = Retry::default();
@@ -188,7 +192,9 @@ fn run(
     loop {
         let now = Instant::now();
         if now >= next_scan || retry.soonest().is_some_and(|t| now >= t) {
-            for f in discover::scan(state_dir) {
+            let found = discover::scan(state_dir);
+            retry.keep_only(&found);
+            for f in found {
                 dirs.insert(f.id.clone(), f.dir.clone());
                 if conns.contains_key(&f.id) || !retry.due(&f.id, now) {
                     continue;
@@ -330,18 +336,24 @@ fn run(
                                 continue;
                             }
                         };
+                        // Off the dash's alternate screen first, so history goes into the
+                        // terminal's scrollback (DASH-ATT-022).
                         let _ = guard.out.write_all(LEAVE);
+                        let _ = guard.out.flush();
                         let raw = match client::Raw::enter() {
                             Ok(r) => r,
                             Err(_) => continue,
                         };
+                        // @spec DASH-ATT-022, DASH-ATT-023
+                        let sep = (hist_last.as_deref() != Some(id.as_str()))
+                            .then(|| format!("── {}·{} ──", f.name, f.sigil));
                         let a = client::Attachment::start(
                             stream,
-                            &id,
-                            &f.name,
-                            &f.sigil,
+                            (&id, &f.name, &f.sigil),
                             ctx.key.0,
                             term_size(),
+                            hist_next.get(&id).copied().unwrap_or(0),
+                            sep,
                         );
                         att = Some((a, att_n, raw));
                     }
@@ -352,6 +364,10 @@ fn run(
         if let Some(fin) = att_done
             && let Some((a, _, raw)) = att.take()
         {
+            hist_next.insert(a.id.clone(), a.history_next());
+            if a.wrote_lines {
+                hist_last = Some(a.id.clone());
+            }
             let _ = guard.out.write_all(client::RESET);
             a.close();
             drop(raw);

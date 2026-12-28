@@ -94,10 +94,11 @@ Terms used throughout:
   - the same command under Docker, and under a Lima VM (macOS) or Firecracker (Linux) when available;
   - added per-request latency (p50, p99) through a tunnel, interception, and interception with substitution and scrubbing, against a local TLS fixture;
   - idle RSS of the muzzle process;
+  - idle CPU (share of one CPU over 10 s) of a session, a detached supervisor with a full history, the dash after a session it couldn't connect to vanished, `muzzle attach` to an idle session and that supervisor while attached, and the RSS of the detached supervisor, the dash and `muzzle attach` (DASH-PERF-012, -013);
   - `cargo build` and `npm ci` of fixed offline fixtures with and without muzzle;
   - on macOS, process-tracking cost and escape window under a fork storm.
 - [x] **REL-BENCH-005**: The README's benchmark table shall show the values of a `make bench` result committed as `bench/results/published/macos-arm64.json`: pre-spawn setup p50 and p95, the delta to the agent's `exec` at p50, the three added-latency p99s, and idle RSS.
-- [x] **REL-BENCH-003**: `make bench-check` shall exit non-zero when a result misses the HLD bars (pre-spawn setup p50 < 5 ms, added p99 latency < 1 ms, idle RSS < 15 MB), with bars relaxable by a factor given on the command line.
+- [x] **REL-BENCH-003**: `make bench-check` shall exit non-zero when a result misses the HLD bars (pre-spawn setup p50 < 5 ms, added p99 latency < 1 ms, idle RSS < 15 MB; idle CPU < 1 % for each process `make bench` measures, RSS < 15 MB for a detached supervisor with a full history and for `muzzle attach`, < 30 MB for the dash), with bars relaxable by a factor given on the command line.
 - [x] **REL-BENCH-004**: CI shall run `make bench-check` with bars relaxed 3×, and the release checklist shall require a full-bar pass on the reference benchmark hardware.
 
 ## Network Behavior

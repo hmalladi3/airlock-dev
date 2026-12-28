@@ -89,4 +89,11 @@ impl Retry {
     pub fn forget(&mut self, id: &str) {
         self.by_id.remove(id);
     }
+    /// Forget every session not in `listed`: a retry for a session that's gone would stay due
+    /// forever, and the dash would rescan with no wait (DASH-UI-003, DASH-PERF-012).
+    // @spec DASH-UI-003, DASH-PERF-012
+    pub fn keep_only(&mut self, listed: &[Found]) {
+        self.by_id
+            .retain(|id, _| listed.iter().any(|f| &f.id == id));
+    }
 }

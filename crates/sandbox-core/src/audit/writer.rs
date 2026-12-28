@@ -176,6 +176,8 @@ struct Watch {
     busy: Mutex<Option<Instant>>,
     fired: AtomicBool,
     stop: AtomicBool,
+    /// The watchdog thread, unparked when a call starts so it sleeps only while idle.
+    thread: Mutex<Option<thread::Thread>>,
 }
 
 struct Slot {
@@ -419,6 +421,9 @@ impl State {
         let required = self.sinks[i].sink.required();
         if required {
             *self.watch.busy.lock().unwrap() = Some(Instant::now());
+            if let Some(t) = &*self.watch.thread.lock().unwrap() {
+                t.unpark();
+            }
         }
         let r = f(self.sinks[i].sink.as_mut());
         *self.watch.busy.lock().unwrap() = None;
@@ -594,7 +599,9 @@ impl State {
 
     fn run(mut self, rx: Receiver<Msg>) {
         const BATCH_WINDOW: Duration = Duration::from_millis(1);
-        const TICK: Duration = Duration::from_millis(25);
+        // Every message wakes the writer; the tick only bounds how late a producer's enqueue
+        // timeout (AUD-WR-003) is recorded when no message follows it.
+        const TICK: Duration = Duration::from_secs(1);
         loop {
             let wait = match &self.run {
                 Some(r) => r
@@ -752,20 +759,24 @@ impl AuditWriter {
             let watch = watch.clone();
             let shared = shared.clone();
             let limit = cfg.watchdog;
-            let poll = (limit / 8).clamp(Duration::from_millis(1), Duration::from_millis(25));
             thread::Builder::new()
                 .name("muzzle-audit-watchdog".into())
                 .spawn(move || {
+                    // Parked rather than asleep: a call starting unparks it, so it sleeps while no
+                    // call runs and wakes once at a running call's limit; stopping unparks it too,
+                    // so the seal never waits on it.
                     while !watch.stop.load(Ordering::SeqCst) {
-                        // Parked rather than asleep, so stopping unparks it at once and the
-                        // seal doesn't wait out a poll interval.
-                        thread::park_timeout(poll);
                         let busy = *watch.busy.lock().unwrap();
-                        if let Some(t) = busy
-                            && t.elapsed() > limit
-                        {
-                            watch.fired.store(true, Ordering::SeqCst);
-                            shared.degraded.store(true, Ordering::SeqCst);
+                        match busy {
+                            None => thread::park(),
+                            Some(t) if t.elapsed() > limit => {
+                                watch.fired.store(true, Ordering::SeqCst);
+                                shared.degraded.store(true, Ordering::SeqCst);
+                                thread::park();
+                            }
+                            Some(t) => thread::park_timeout(
+                                limit.saturating_sub(t.elapsed()) + Duration::from_millis(1),
+                            ),
                         }
                     }
                 })
@@ -773,6 +784,7 @@ impl AuditWriter {
                     message: e.to_string(),
                 })?
         };
+        *watch.thread.lock().unwrap() = Some(wd.thread().clone());
         let thread = thread::Builder::new()
             .name("muzzle-audit-writer".into())
             .spawn(move || st.run(rx))

@@ -16,12 +16,13 @@ use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
+use sandbox_core::dash::proto::{HistRange, History};
 use sandbox_core::dash::screen::Screen;
 use sandbox_core::gate::engine::{Gate, Overlay};
 use sandbox_core::policy::EnvSnapshot;
 
 use crate::args::RunArgs;
-use crate::control::AttachPort;
+use crate::control::{AttachPort, Fed};
 use crate::dashlink::DashLink;
 
 /// How long the caller waits for the supervisor's report (DASH-DET-002).
@@ -400,6 +401,10 @@ impl DetachedPty {
         let _ = self.gate.set(g);
     }
 
+    fn screen(&self) -> std::sync::MutexGuard<'_, Screen> {
+        self.screen.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
     fn held_full(&self) -> bool {
         let h = self.held.lock().unwrap_or_else(|e| e.into_inner());
         h.open && h.bytes.len() >= HOLD_MAX
@@ -414,13 +419,73 @@ impl DetachedPty {
             h.bytes.extend_from_slice(b);
             return;
         }
-        self.dash.output_fed(b, |b| {
-            self.screen
-                .lock()
-                .unwrap_or_else(|e| e.into_inner())
-                .feed(b)
-        });
+        self.dash.output_fed(b, |b| fed(&mut self.screen(), b));
     }
+}
+
+/// Feed `b` to the screen model and say what it made of it, in stream order (DASH-ATT-020): the
+/// bytes are cut after each `CSI 3 J` (parameter 3, leading zeros allowed), so the lines kept
+/// before an erase go out before it and the ones after after it. The history is taken with
+/// the bytes, attached or not, so it never queues up (DASH-ATT-018).
+// @spec DASH-ATT-020
+fn fed(s: &mut Screen, b: &[u8]) -> Vec<Fed> {
+    let whole = s.complete(b);
+    let b = whole.as_slice();
+    let mut out = Vec::new();
+    let mut start = 0;
+    while start < b.len() {
+        // A piece ends after an erase, and the erases right after it (one feed for a flood).
+        let (end, erase) = match next_erase(&b[start..]) {
+            Some((at, len)) => {
+                let mut end = start + at + len;
+                while let Some((0, n)) = next_erase(&b[end..]) {
+                    end += n;
+                }
+                (end, end - start - at)
+            }
+            None => (b.len(), 0),
+        };
+        let piece = &b[start..end];
+        s.feed(piece);
+        let mut ev = s.take_history();
+        // The screen model erased at the cut: the erases are the `CSI 3 J`s that end the piece.
+        let erased = erase > 0 && matches!(ev.last(), Some(History::Cleared));
+        while matches!(ev.last(), Some(History::Cleared)) && erased {
+            ev.pop();
+        }
+        out.extend(ev.into_iter().map(Fed::History));
+        let keep = if erased {
+            piece.len() - erase
+        } else {
+            piece.len()
+        };
+        if keep > 0 {
+            out.push(Fed::Out(piece[..keep].to_vec()));
+        }
+        if erased {
+            out.push(Fed::Erase(piece[keep..].to_vec()));
+        }
+        start = end;
+    }
+    out
+}
+
+/// The first `ESC [ 0* 3 J` in `b`: where it starts and its length.
+fn next_erase(b: &[u8]) -> Option<(usize, usize)> {
+    let mut i = 0;
+    while i + 4 <= b.len() {
+        if b[i] == 0x1b && b[i + 1] == b'[' {
+            let mut j = i + 2;
+            while j < b.len() && b[j] == b'0' {
+                j += 1;
+            }
+            if b.get(j) == Some(&b'3') && b.get(j + 1) == Some(&b'J') {
+                return Some((i, j + 2 - i));
+            }
+        }
+        i += 1;
+    }
+    None
 }
 
 pub fn dup(fd: RawFd) -> std::io::Result<OwnedFd> {
@@ -457,6 +522,18 @@ impl AttachPort for DetachedPty {
             .unwrap_or_else(|e| e.into_inner())
             .resize(cols, rows);
         set_size(self.master.as_raw_fd(), cols, rows);
+    }
+    fn take_history(&self) -> Vec<History> {
+        self.screen().take_history()
+    }
+    fn history_range(&self) -> HistRange {
+        self.screen().history_range()
+    }
+    fn history_since(&self, from: u64) -> (u64, Vec<Vec<u8>>) {
+        self.screen().history_since(from)
+    }
+    fn last_clear(&self) -> Option<u64> {
+        self.screen().last_clear()
     }
     // @spec DASH-ATT-001, GATE-UI-011
     fn repaint(&self) -> Vec<u8> {

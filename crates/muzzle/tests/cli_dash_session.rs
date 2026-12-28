@@ -1849,6 +1849,78 @@ fn perf_004_idle_session_rss_without_a_dash() -> Result<(), Failed> {
     check(rss < 15 * 1024 * relax() as u64, format!("RSS {rss} KiB"))
 }
 
+/// CPU used by `pid` over `secs` seconds, as a share of one CPU, and its RSS (KiB) at the end.
+fn cpu_over(pid: u32, secs: u64) -> (f64, u64) {
+    let (c0, _) = ps(pid);
+    std::thread::sleep(Duration::from_secs(secs));
+    let (c1, rss) = ps(pid);
+    ((c1 - c0).as_secs_f64() / secs as f64, rss)
+}
+
+// @spec DASH-UI-003, DASH-PERF-012
+fn perf_012_a_session_that_failed_to_connect_and_vanished_leaves_the_dash_idle()
+-> Result<(), Failed> {
+    // Found in the user's dash: a session it couldn't connect to, then gone from the run dir,
+    // kept a retry time in the past, and the dash rescanned with no wait at 100 % CPU.
+    let w = world();
+    let dir = w.run_dir();
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::set_permissions(&dir, std::os::unix::fs::PermissionsExt::from_mode(0o700)).unwrap();
+    let mut d = pty_spawn(&mut dash_cmd(&w), 120, 30);
+    d.wait_for("muzzle dash", Duration::from_secs(10))?;
+    let (idle, _) = cpu_over(d.child.id(), 4);
+    // Listed, but nothing listens: every connect fails.
+    let sock = dir.join("0123456789abcdef0123456789abcdef.sock");
+    std::fs::write(&sock, b"").unwrap();
+    std::thread::sleep(Duration::from_secs(5));
+    std::fs::remove_file(&sock).unwrap();
+    std::thread::sleep(Duration::from_secs(3));
+    let (after, rss) = cpu_over(d.child.id(), 10);
+    println!(
+        "dash idle {:.2} %, after a vanished session {:.2} %, {rss} KiB",
+        idle * 100.0,
+        after * 100.0
+    );
+    let _ = d.child.kill();
+    check(
+        idle < 0.01 * relax() as f64,
+        format!("idle CPU {:.2} %", idle * 100.0),
+    )?;
+    check(
+        after < 0.01 * relax() as f64,
+        format!("CPU after a vanished session {:.2} %", after * 100.0),
+    )?;
+    check(rss < 30 * 1024 * relax() as u64, format!("RSS {rss} KiB"))
+}
+
+// @spec DASH-PERF-012
+fn perf_012_sessions_that_ended_leave_the_dash_idle() -> Result<(), Failed> {
+    let w = world();
+    let mut d = pty_spawn(&mut dash_cmd(&w), 120, 30);
+    d.wait_for("muzzle dash", Duration::from_secs(10))?;
+    for i in 0..3 {
+        let mut c = spawn(
+            &w,
+            &[],
+            &["--non-interactive", "--name", &format!("e{i}")],
+            "sleep 1",
+        );
+        let _ = c.wait();
+    }
+    std::thread::sleep(Duration::from_secs(3));
+    let (cpu, rss) = cpu_over(d.child.id(), 10);
+    println!(
+        "dash after 3 ended sessions {:.2} %, {rss} KiB",
+        cpu * 100.0
+    );
+    let _ = d.child.kill();
+    check(
+        cpu < 0.01 * relax() as f64,
+        format!("CPU {:.2} %", cpu * 100.0),
+    )?;
+    check(rss < 30 * 1024 * relax() as u64, format!("RSS {rss} KiB"))
+}
+
 fn main() {
     unsafe { libc::umask(0o022) };
     let argv: Vec<String> = std::env::args().collect();
@@ -1975,6 +2047,14 @@ fn main() {
         slow(
             "perf_002_dash_with_100_idle_sessions",
             perf_002_dash_with_100_idle_sessions,
+        ),
+        t(
+            "perf_012_a_session_that_failed_to_connect_and_vanished_leaves_the_dash_idle",
+            perf_012_a_session_that_failed_to_connect_and_vanished_leaves_the_dash_idle,
+        ),
+        t(
+            "perf_012_sessions_that_ended_leave_the_dash_idle",
+            perf_012_sessions_that_ended_leave_the_dash_idle,
         ),
         slow(
             "perf_004_idle_session_rss_without_a_dash",

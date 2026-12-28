@@ -2193,6 +2193,7 @@ dependencies = [
  "sha2",
  "tempfile",
  "toml",
+ "vt100",
 ]
 
 [[package]]

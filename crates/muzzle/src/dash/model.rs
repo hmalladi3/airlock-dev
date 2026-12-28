@@ -494,7 +494,10 @@ impl Model {
                 self.fix_prompt(id, now);
             }
             // Attach messages arrive on attach connections only (not built yet).
-            ServerMsg::Attached { .. } | ServerMsg::Out(_) | ServerMsg::Detached { .. } => {}
+            ServerMsg::Attached { .. }
+            | ServerMsg::Out(_)
+            | ServerMsg::History(_)
+            | ServerMsg::Detached { .. } => {}
             // @spec DASH-SEC-003
             ServerMsg::Error { code, .. } => {
                 if code == "sandboxed" {

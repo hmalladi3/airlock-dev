@@ -1103,7 +1103,8 @@ fn watcher(
         lock(&st).rescan(hooks.as_ref());
         match &armed {
             Some(w) => {
-                while !stop.load(Ordering::SeqCst) && !w.wait(Duration::from_millis(200), wake) {}
+                // Halting writes to `wake`, which ends the wait: the timeout is only a fallback.
+                while !stop.load(Ordering::SeqCst) && !w.wait(Duration::from_secs(5), wake) {}
             }
             None => {
                 {
@@ -1113,12 +1114,11 @@ fn watcher(
                         hooks.notice(WATCH_NOTICE);
                     }
                 }
-                for _ in 0..10 {
-                    if stop.load(Ordering::SeqCst) {
-                        return;
-                    }
-                    let _ = watch::poll_pair(wake, -1, Duration::from_millis(100));
+                // Rescan once a second; halting ends the wait early through `wake`.
+                if stop.load(Ordering::SeqCst) {
+                    return;
                 }
+                let _ = watch::poll_pair(wake, -1, Duration::from_secs(1));
             }
         }
     }

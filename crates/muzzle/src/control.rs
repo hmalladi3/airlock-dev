@@ -21,8 +21,8 @@ use sandbox_core::audit::{Event, EventType, time};
 use sandbox_core::dash::names;
 use sandbox_core::dash::peer::{self, Peer, PeerRefusal};
 use sandbox_core::dash::proto::{
-    self, AttentionItem, ClientMsg, Facts, FeedEntry, PromptInfo, ProtoError, Role, Section,
-    ServerMsg, Summary, VERSION, Via,
+    self, AttentionItem, ClientMsg, Facts, FeedEntry, HistRange, History, PromptInfo, ProtoError,
+    Role, Section, ServerMsg, Summary, VERSION, Via,
 };
 use sandbox_core::dash::screen;
 use sandbox_core::dash::status::{DenialKey, Tracker};
@@ -101,6 +101,32 @@ pub trait AttachPort: Send + Sync {
     fn resize(&self, cols: u16, rows: u16);
     /// The screen model's repaint, plus any prompt overlay drawn again (GATE-UI-011).
     fn repaint(&self) -> Vec<u8>;
+    /// History kept since the last call, in stream order (DASH-ATT-020): what a resize pushed
+    /// off. Output's history comes back from `output_fed`'s feed.
+    fn take_history(&self) -> Vec<History> {
+        Vec::new()
+    }
+    /// The kept history's range (DASH-ATT-019).
+    fn history_range(&self) -> HistRange {
+        HistRange { oldest: 0, next: 0 }
+    }
+    /// The kept lines from `max(from, oldest)`, and the first one's number (DASH-ATT-019).
+    fn history_since(&self, from: u64) -> (u64, Vec<Vec<u8>>) {
+        (from, Vec::new())
+    }
+    /// `next` at the agent's last `CSI 3 J`, if any (DASH-ATT-019).
+    fn last_clear(&self) -> Option<u64> {
+        None
+    }
+}
+
+/// The agent's output as the screen model took it, in stream order (DASH-ATT-020): history it
+/// kept, its bytes, and each `CSI 3 J` that erased the history (its bytes), which a connection
+/// with history gets as `cleared` in its place.
+pub enum Fed {
+    History(History),
+    Out(Vec<u8>),
+    Erase(Vec<u8>),
 }
 
 /// The agent's model hosts, from its preset (DASH-STAT-002).
@@ -149,14 +175,33 @@ enum WMsg {
 
 enum Item {
     Out(Vec<u8>),
+    /// Output that waited for the terminal, gathered (DASH-PERF-011).
+    Block(Block),
     Line(Line),
+    /// A `history` line: lines from `Some(from)`, or `cleared` (DASH-ATT-020).
+    Hist {
+        from: Option<u64>,
+        line: Line,
+    },
+    /// Kept lines numbered from `from`, sent as `history` batches as the writer gets to them,
+    /// after `cleared` when set (DASH-ATT-019, -020). Outside the 1 MiB count: it replaces what
+    /// an overflow dropped, so a stopped terminal can't overflow again on it alone.
+    Backlog {
+        from: u64,
+        lines: Vec<Vec<u8>>,
+        cleared: bool,
+    },
 }
 
 #[derive(Default)]
 struct AttQ {
     items: VecDeque<Item>,
-    /// `Out` bytes queued.
+    /// `Out` and `Hist` bytes queued.
     bytes: usize,
+    /// When the attach asked for history: the number of the next line not yet queued.
+    hist: Option<u64>,
+    /// The last history queued was a `cleared` (erasures with no line between are one).
+    cleared_last: bool,
     /// No more items: the writer closes the connection once they are written.
     closed: bool,
 }
@@ -178,10 +223,7 @@ impl AttConn {
         if q.closed {
             return;
         }
-        if let Item::Out(b) = &it {
-            q.bytes += b.len();
-        }
-        q.items.push_back(it);
+        q.push(it);
         self.cv.notify_all();
     }
     /// The last item: the connection closes after it.
@@ -197,6 +239,187 @@ impl AttConn {
         q.closed = true;
         self.cv.notify_all();
     }
+}
+
+impl AttQ {
+    fn push(&mut self, it: Item) {
+        match it {
+            Item::Out(b) => {
+                // Output that waits for the terminal waits in blocks mapped for it alone: they
+                // go back to the system once written or dropped, where freed heap would stay
+                // in the supervisor's RSS (DASH-PERF-011).
+                let waits = self.bytes > WRITE_AT;
+                self.bytes += b.len();
+                if let Some(Item::Block(last)) = self.items.back_mut()
+                    && last.push(&b)
+                {
+                    return;
+                }
+                if waits && let Some(mut blk) = Block::new(BLOCK.max(b.len())) {
+                    blk.push(&b);
+                    self.items.push_back(Item::Block(blk));
+                } else {
+                    self.items.push_back(Item::Out(b));
+                }
+            }
+            Item::Hist { from, line } => {
+                self.bytes += line.len();
+                self.items.push_back(Item::Hist { from, line });
+            }
+            it @ (Item::Block(_) | Item::Line(_) | Item::Backlog { .. }) => {
+                self.items.push_back(it)
+            }
+        }
+    }
+
+    /// Queue history events for an attach that asked for history (DASH-ATT-020).
+    fn history(&mut self, events: Vec<History>) {
+        let Some(mut next) = self.hist else { return };
+        for e in events {
+            match e {
+                History::Cleared => {
+                    if !self.cleared_last {
+                        self.push(Item::Hist {
+                            from: None,
+                            line: cleared_line(),
+                        });
+                        self.cleared_last = true;
+                    }
+                }
+                History::Lines { from, lines } => {
+                    // A line already queued (in the attach's first batch) isn't sent twice.
+                    let skip = next.saturating_sub(from).min(lines.len() as u64) as usize;
+                    let from = from + skip as u64;
+                    if skip == lines.len() {
+                        continue;
+                    }
+                    for (f, line) in batches(from, &lines[skip..]) {
+                        self.push(Item::Hist {
+                            from: Some(f),
+                            line,
+                        });
+                    }
+                    next = from + (lines.len() - skip) as u64;
+                    self.cleared_last = false;
+                }
+            }
+        }
+        self.hist = Some(next);
+    }
+}
+
+/// A block of queued output's capacity, at least (DASH-PERF-011).
+const BLOCK: usize = 128 * 1024;
+
+/// Bytes in an anonymous mapping of their own, unmapped on drop: the system gets the pages back
+/// at once, where the allocator would keep a freed block of this size resident.
+struct Block {
+    ptr: std::ptr::NonNull<u8>,
+    len: usize,
+    cap: usize,
+}
+
+// SAFETY: a `Block` owns its mapping alone, as a `Vec<u8>` owns its buffer.
+unsafe impl Send for Block {}
+
+impl Block {
+    /// A mapping of `cap` bytes, or `None` if the system refused one.
+    fn new(cap: usize) -> Option<Block> {
+        // SAFETY: a new private anonymous mapping; no existing memory is touched.
+        let p = unsafe {
+            libc::mmap(
+                std::ptr::null_mut(),
+                cap,
+                libc::PROT_READ | libc::PROT_WRITE,
+                libc::MAP_PRIVATE | libc::MAP_ANONYMOUS,
+                -1,
+                0,
+            )
+        };
+        if p == libc::MAP_FAILED {
+            return None;
+        }
+        Some(Block {
+            ptr: std::ptr::NonNull::new(p.cast())?,
+            len: 0,
+            cap,
+        })
+    }
+
+    /// Append `b` if it fits; false (and nothing appended) if it doesn't.
+    fn push(&mut self, b: &[u8]) -> bool {
+        if self.cap - self.len < b.len() {
+            return false;
+        }
+        // SAFETY: `len + b.len() <= cap`, inside the mapping; `b` is not in it (the mapping is
+        // reachable only through `&mut self`).
+        unsafe {
+            std::ptr::copy_nonoverlapping(b.as_ptr(), self.ptr.as_ptr().add(self.len), b.len())
+        };
+        self.len += b.len();
+        true
+    }
+}
+
+impl std::ops::Deref for Block {
+    type Target = [u8];
+    fn deref(&self) -> &[u8] {
+        // SAFETY: the first `len` bytes of the mapping were written by `push`.
+        unsafe { std::slice::from_raw_parts(self.ptr.as_ptr(), self.len) }
+    }
+}
+
+impl Drop for Block {
+    fn drop(&mut self) {
+        // SAFETY: the mapping made in `new`, unmapped once; nothing borrows it past `self`.
+        unsafe { libc::munmap(self.ptr.as_ptr().cast(), self.cap) };
+    }
+}
+
+fn cleared_line() -> Line {
+    proto::encode_server(&ServerMsg::History(History::Cleared)).into()
+}
+
+/// The encoded size of one line in a `history` message: base64, quotes, comma.
+fn b64_cost(n: usize) -> usize {
+    n.div_ceil(3) * 4 + 3
+}
+
+/// Lines numbered from `from` as `history` messages of whole lines, each within the 64 KiB
+/// line limit (DASH-ATT-019): each message's first number and its encoded line.
+fn batches(from: u64, lines: &[Vec<u8>]) -> Vec<(u64, Line)> {
+    let mut out = Vec::new();
+    let mut i = 0;
+    while i < lines.len() {
+        let (f, n) = batch_len(from + i as u64, &lines[i..]);
+        out.push((f, encode_batch(f, &lines[i..i + n])));
+        i += n;
+    }
+    out
+}
+
+/// How many of `lines` (numbered from `from`) fit one message: at least one.
+fn batch_len(from: u64, lines: &[Vec<u8>]) -> (u64, usize) {
+    // `{"type":"history","from":N,"lines":[...]}` and the newline.
+    let mut size = 40 + from.to_string().len();
+    let mut n = 0;
+    for l in lines {
+        let c = b64_cost(l.len());
+        if n > 0 && size + c > proto::MAX_LINE {
+            break;
+        }
+        size += c;
+        n += 1;
+    }
+    (from, n)
+}
+
+fn encode_batch(from: u64, lines: &[Vec<u8>]) -> Line {
+    proto::encode_server(&ServerMsg::History(History::Lines {
+        from,
+        lines: lines.to_vec(),
+    }))
+    .into()
 }
 
 #[derive(Default)]
@@ -590,6 +813,8 @@ fn writer(sh: Arc<Shared>, mut s: UnixStream, rx: Receiver<WMsg>, queued: Arc<At
             }
             WMsg::Attach(c) => {
                 failed = !attached_writer(&mut s, &c);
+                drop(c);
+                release_heap();
                 // Whatever is left was for the events connection it no longer is.
                 break;
             }
@@ -605,10 +830,38 @@ fn writer(sh: Arc<Shared>, mut s: UnixStream, rx: Receiver<WMsg>, queued: Arc<At
     sh.writers.fetch_sub(1, Ordering::SeqCst);
 }
 
+/// Give the heap an attach used back to the system: a stalled terminal's 1 MiB of output and
+/// its repaints are freed when the attach ends, but the allocator would keep them resident
+/// (DASH-PERF-011).
+// @spec DASH-PERF-011
+fn release_heap() {
+    #[cfg(target_os = "macos")]
+    {
+        unsafe extern "C" {
+            fn malloc_zone_pressure_relief(
+                zone: *mut libc::c_void,
+                goal: libc::size_t,
+            ) -> libc::size_t;
+        }
+        // SAFETY: a null zone means every zone; goal 0 means as much as possible.
+        unsafe { malloc_zone_pressure_relief(std::ptr::null_mut(), 0) };
+    }
+    #[cfg(all(target_os = "linux", target_env = "gnu"))]
+    // SAFETY: trims free memory at the top of the heap and in its arenas.
+    unsafe {
+        libc::malloc_trim(0);
+    }
+}
+
 /// Write the attached connection's queue until it is closed and empty. Output goes out as
 /// `out` messages of at most 16 KiB. Returns false if a write failed.
 // @spec DASH-ATT-003
 fn attached_writer(s: &mut UnixStream, c: &AttConn) -> bool {
+    let mut w = AttWriter {
+        s,
+        buf: Vec::new(),
+        pending: Vec::with_capacity(OUT_MAX),
+    };
     loop {
         let batch: Vec<Item> = {
             let mut q = c.lock();
@@ -618,31 +871,137 @@ fn attached_writer(s: &mut UnixStream, c: &AttConn) -> bool {
             if q.items.is_empty() {
                 return true;
             }
-            q.bytes = 0;
-            q.items.drain(..).collect()
-        };
-        let mut buf: Vec<u8> = Vec::new();
-        let mut pending: Vec<u8> = Vec::new();
-        let flush = |pending: &mut Vec<u8>, buf: &mut Vec<u8>| {
-            for chunk in pending.chunks(OUT_MAX) {
-                buf.extend(proto::encode_server(&ServerMsg::Out(chunk.to_vec())));
+            // At most about one write's worth: what waits for a stalled terminal stays in the
+            // queue, where an overflow can drop it, and isn't held here too (DASH-PERF-011).
+            let mut taken = Vec::new();
+            let mut size = 0;
+            while size < WRITE_AT
+                && let Some(it) = q.items.pop_front()
+            {
+                let n = match &it {
+                    Item::Out(b) => b.len(),
+                    Item::Block(b) => b.len(),
+                    Item::Hist { line, .. } => line.len(),
+                    Item::Line(l) => {
+                        size += l.len();
+                        0
+                    }
+                    Item::Backlog { .. } => {
+                        size = WRITE_AT;
+                        0
+                    }
+                };
+                q.bytes = q.bytes.saturating_sub(n);
+                size += n;
+                taken.push(it);
             }
-            pending.clear();
+            taken
         };
+        let mut ok = true;
         for it in batch {
+            if !ok {
+                break;
+            }
             match it {
-                Item::Out(b) => pending.extend(b),
-                Item::Line(l) => {
-                    flush(&mut pending, &mut buf);
-                    buf.extend_from_slice(&l);
+                Item::Out(b) => ok = w.out(&b),
+                Item::Block(b) => ok = w.out(&b),
+                Item::Line(l) | Item::Hist { line: l, .. } => {
+                    w.flush_out();
+                    w.buf.extend_from_slice(&l);
+                }
+                Item::Backlog {
+                    from,
+                    lines,
+                    cleared,
+                } => {
+                    w.flush_out();
+                    if cleared {
+                        w.buf.extend_from_slice(&cleared_line());
+                    }
+                    let mut i = 0;
+                    while ok && i < lines.len() {
+                        let (f, n) = batch_len(from + i as u64, &lines[i..]);
+                        w.buf.extend_from_slice(&encode_batch(f, &lines[i..i + n]));
+                        i += n;
+                        if w.buf.len() >= WRITE_AT {
+                            ok = w.write();
+                        }
+                    }
                 }
             }
+            if ok && w.buf.len() >= WRITE_AT {
+                ok = w.write();
+            }
         }
-        flush(&mut pending, &mut buf);
-        if s.write_all(&buf).is_err() {
+        if ok {
+            ok = w.write();
+        }
+        if !ok {
             c.close(None);
             return false;
         }
+        // Out bytes short of a whole message wait for the next batch, unless nothing follows.
+        if c.lock().items.is_empty() {
+            w.flush_out();
+            if !w.write() {
+                c.close(None);
+                return false;
+            }
+        }
+        if w.buf.capacity() > 2 * WRITE_AT {
+            w.buf = Vec::new();
+        }
+    }
+}
+
+struct AttWriter<'a> {
+    s: &'a mut UnixStream,
+    /// Encoded messages not yet written.
+    buf: Vec<u8>,
+    /// `out` bytes not yet encoded.
+    pending: Vec<u8>,
+}
+
+/// The attached writer writes once this much is encoded: a batch or a repaint is never encoded
+/// whole (DASH-PERF-011).
+const WRITE_AT: usize = 4 * OUT_MAX;
+
+impl AttWriter<'_> {
+    /// Output bytes: whole 16 KiB messages out of the stream so far, encoded straight from `b`
+    /// and written as they reach [`WRITE_AT`]; the rest waits in `pending`. False if a write
+    /// failed.
+    fn out(&mut self, mut b: &[u8]) -> bool {
+        if !self.pending.is_empty() {
+            let n = (OUT_MAX - self.pending.len()).min(b.len());
+            self.pending.extend_from_slice(&b[..n]);
+            b = &b[n..];
+            if self.pending.len() < OUT_MAX {
+                return true;
+            }
+            self.flush_out();
+        }
+        while b.len() >= OUT_MAX {
+            self.buf
+                .extend(proto::encode_server(&ServerMsg::Out(b[..OUT_MAX].to_vec())));
+            b = &b[OUT_MAX..];
+            if self.buf.len() >= WRITE_AT && !self.write() {
+                return false;
+            }
+        }
+        self.pending.extend_from_slice(b);
+        true
+    }
+    fn flush_out(&mut self) {
+        for chunk in self.pending.chunks(OUT_MAX) {
+            self.buf
+                .extend(proto::encode_server(&ServerMsg::Out(chunk.to_vec())));
+        }
+        self.pending.clear();
+    }
+    fn write(&mut self) -> bool {
+        let ok = self.s.write_all(&self.buf).is_ok();
+        self.buf.clear();
+        ok
     }
 }
 
@@ -847,7 +1206,13 @@ fn holds(sh: &Shared, id: u64) -> bool {
 /// Make connection `id` the attached terminal (DASH-ATT-001, -002, -004). Returns false when the
 /// connection is to close.
 // @spec DASH-ATT-001, DASH-ATT-002, DASH-ATT-004, DASH-ATT-009
-fn attach(sh: &Arc<Shared>, id: u64, pid: i32, cols: u16, rows: u16) -> bool {
+fn attach(
+    sh: &Arc<Shared>,
+    id: u64,
+    pid: i32,
+    (cols, rows): (u16, u16),
+    history_from: Option<u64>,
+) -> bool {
     let detached = sh.lock().facts.detached;
     let mut a = sh.att();
     let Some(port) = a.port.clone().filter(|_| detached) else {
@@ -862,22 +1227,51 @@ fn attach(sh: &Arc<Shared>, id: u64, pid: i32, cols: u16, rows: u16) -> bool {
         return false;
     };
     if a.cur.as_ref().is_some_and(|c| c.id == id) {
-        // A second attach on the same connection.
+        // A second attach on the same connection (DASH-ATT-003).
         drop(a);
-        sh.detach(id, "closed", None);
+        sh.detach(
+            id,
+            "closed",
+            Some(&error("protocol", "this connection is already attached")),
+        );
         return false;
     }
     let (cols, rows) = screen::clamp_size(cols, rows);
     port.resize(cols, rows);
+    // What the resize pushed off is in the kept history the attach starts from.
+    let _ = port.take_history();
     let conn = Arc::new(AttConn {
         id,
         pid,
         q: Mutex::new(AttQ::default()),
         cv: Condvar::new(),
     });
+    // @spec DASH-ATT-019
+    let range = history_from.map(|_| port.history_range());
     conn.push(Item::Line(
-        proto::encode_server(&ServerMsg::Attached { cols, rows }).into(),
+        proto::encode_server(&ServerMsg::Attached {
+            cols,
+            rows,
+            history: range,
+        })
+        .into(),
     ));
+    if let (Some(hf), Some(r)) = (history_from, range) {
+        // A number above `next` is from another session or an earlier run: all of it.
+        let want = if hf > r.next { 0 } else { hf };
+        let cleared = hf > 0 && hf <= r.next && port.last_clear().is_some_and(|c| c >= hf);
+        let (first, mut lines) = port.history_since(want);
+        let first = first.max(want);
+        lines.truncate(r.next.saturating_sub(first) as usize);
+        let mut q = conn.lock();
+        q.cleared_last = cleared && lines.is_empty();
+        q.push(Item::Backlog {
+            from: first,
+            lines,
+            cleared,
+        });
+        q.hist = Some(r.next);
+    }
     conn.push(Item::Out(port.repaint()));
     let old = a.cur.replace(conn.clone());
     // The connection leaves the events and the dash count, then its writer switches.
@@ -941,7 +1335,11 @@ fn handle(sh: &Arc<Shared>, id: u64, pid: i32, role: Role, m: ClientMsg) -> bool
             sh.record(EventType::SessionStopped, json!({"pid": pid}));
             sh.hooks.stop(pid);
         }
-        ClientMsg::Attach { cols, rows } => return attach(sh, id, pid, cols, rows),
+        ClientMsg::Attach {
+            cols,
+            rows,
+            history_from,
+        } => return attach(sh, id, pid, (cols, rows), history_from),
         // @spec DASH-ATT-003
         ClientMsg::In(bytes) => {
             let port = {
@@ -956,20 +1354,25 @@ fn handle(sh: &Arc<Shared>, id: u64, pid: i32, role: Role, m: ClientMsg) -> bool
                 None => return not_attached(sh, id),
             }
         }
+        // @spec DASH-ATT-020
         ClientMsg::Resize { cols, rows } => {
-            let port = {
-                let a = sh.att();
-                match &a.cur {
-                    Some(c) if c.id == id => a.port.clone(),
-                    _ => None,
+            // Under the attach lock, so the rows a shrink pushes off come before later output.
+            let a = sh.att();
+            match (&a.cur, &a.port) {
+                (Some(c), Some(p)) if c.id == id => {
+                    let (cols, rows) = screen::clamp_size(cols, rows);
+                    p.resize(cols, rows);
+                    let ev = p.take_history();
+                    let mut q = c.lock();
+                    if !q.closed && !ev.is_empty() {
+                        q.history(ev);
+                        c.cv.notify_all();
+                    }
                 }
-            };
-            match port {
-                Some(p) => {
-                    let (c, r) = screen::clamp_size(cols, rows);
-                    p.resize(c, r);
+                _ => {
+                    drop(a);
+                    return not_attached(sh, id);
                 }
-                None => return not_attached(sh, id),
             }
         }
         // @spec DASH-ATT-007
@@ -1268,34 +1671,117 @@ impl Control {
 
     /// Bytes for the attached terminal (an overlay), not the agent's output.
     pub fn output(&self, bytes: &[u8]) {
-        self.output_fed(bytes, |_| {});
+        self.output_fed(bytes, |b| vec![Fed::Out(b.to_vec())]);
     }
 
     /// The agent's output: `feed` (the screen model) and the attached connection's queue see it
     /// in the same order, so a repaint never misses or repeats output. A queue over 1 MiB is
-    /// replaced by a repaint (DASH-ATT-005). Never blocks on the connection.
-    // @spec DASH-ATT-003, DASH-ATT-005
-    pub fn output_fed(&self, bytes: &[u8], feed: impl FnOnce(&[u8])) {
+    /// replaced by a repaint (DASH-ATT-005). `feed` returns what the screen model made of the
+    /// bytes, in stream order: each line kept goes out before the bytes that scrolled it, each
+    /// erase as `cleared` in its place (DASH-ATT-020). Never blocks on the connection.
+    // @spec DASH-ATT-003, DASH-ATT-005, DASH-ATT-020
+    pub fn output_fed(&self, bytes: &[u8], feed: impl FnOnce(&[u8]) -> Vec<Fed>) {
         let a = self.sh.att();
-        feed(bytes);
+        let fed = feed(bytes);
         let Some(c) = &a.cur else { return };
-        if bytes.is_empty() {
+        if fed.is_empty() {
             return;
         }
-        let over = c.lock().bytes + bytes.len() > ATTACH_BUFFER;
-        if over {
-            let paint = a.port.as_ref().map(|p| p.repaint()).unwrap_or_default();
+        let over = {
+            let q = c.lock();
+            let with_hist = q.hist.is_some();
+            let size: usize = fed
+                .iter()
+                .map(|f| match f {
+                    Fed::Out(b) => b.len(),
+                    Fed::Erase(b) if !with_hist => b.len(),
+                    Fed::Erase(_) | Fed::History(History::Cleared) => 32,
+                    Fed::History(History::Lines { lines, .. }) if with_hist => {
+                        lines.iter().map(|l| b64_cost(l.len())).sum::<usize>() + 64
+                    }
+                    Fed::History(_) => 0,
+                })
+                .sum();
+            q.bytes + size > ATTACH_BUFFER
+        };
+        let ev: Vec<History> = if over {
+            fed.into_iter()
+                .filter_map(|f| match f {
+                    Fed::History(h) => Some(h),
+                    Fed::Erase(_) => Some(History::Cleared),
+                    Fed::Out(_) => None,
+                })
+                .collect()
+        } else {
             let mut q = c.lock();
             if q.closed {
                 return;
             }
-            q.items.retain(|i| matches!(i, Item::Line(_)));
-            q.bytes = paint.len();
-            q.items.push_back(Item::Out(paint));
+            for f in fed {
+                match f {
+                    Fed::History(h) => q.history(vec![h]),
+                    Fed::Out(b) if !b.is_empty() => q.push(Item::Out(b)),
+                    Fed::Out(_) => {}
+                    Fed::Erase(_) if q.hist.is_some() => q.history(vec![History::Cleared]),
+                    Fed::Erase(b) => q.push(Item::Out(b)),
+                }
+            }
             c.cv.notify_all();
-        } else {
-            c.push(Item::Out(bytes.to_vec()));
+            return;
+        };
+        let Some(port) = a.port.as_ref() else { return };
+        // What the repaint replaces is freed before it is made, so the two are never held at
+        // once (DASH-PERF-011). Nothing else queues output meanwhile: the attach lock is held.
+        let mut q = c.lock();
+        if q.closed {
+            return;
         }
+        // The history dropped: from its first line on, and whether it erased (DASH-ATT-020).
+        let mut cursor = None;
+        let mut cleared = ev.iter().any(|e| matches!(e, History::Cleared));
+        q.items.retain(|i| match i {
+            Item::Line(_) => true,
+            Item::Out(_) | Item::Block(_) => false,
+            Item::Hist { from, .. } => {
+                match from {
+                    Some(f) => {
+                        cursor.get_or_insert(*f);
+                    }
+                    None => cleared = true,
+                }
+                false
+            }
+            Item::Backlog {
+                from, cleared: e, ..
+            } => {
+                cursor.get_or_insert(*from);
+                cleared |= *e;
+                false
+            }
+        });
+        q.bytes = 0;
+        drop(q);
+        let paint = port.repaint();
+        let mut q = c.lock();
+        if q.closed {
+            return;
+        }
+        if let Some(h) = q.hist {
+            let want = cursor.unwrap_or(h);
+            let r = port.history_range();
+            let (first, mut lines) = port.history_since(want.min(r.next));
+            let first = first.max(want.min(r.next));
+            lines.truncate(r.next.saturating_sub(first) as usize);
+            q.cleared_last = cleared && lines.is_empty();
+            q.push(Item::Backlog {
+                from: first,
+                lines,
+                cleared,
+            });
+            q.hist = Some(r.next.max(want));
+        }
+        q.push(Item::Out(paint));
+        c.cv.notify_all();
     }
 
     /// Whether a terminal is attached.

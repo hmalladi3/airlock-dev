@@ -563,6 +563,10 @@ impl MacTracker {
         }
         Ok(())
     }
+    /// Time left until [`MacTracker::poll`] takes the next periodic ledger sample.
+    pub fn until_sample(&self) -> std::time::Duration {
+        LEDGER_INTERVAL.saturating_sub(self.last_sample.elapsed())
+    }
     /// Tracked, live pids.
     pub fn tracked(&self) -> Vec<Pid> {
         self.tracked

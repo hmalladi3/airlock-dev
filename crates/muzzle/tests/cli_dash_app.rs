@@ -5755,3 +5755,1576 @@ mod attention_reasons {
         }
     }
 }
+
+// ---------------------------------------------------------------------------------------------
+// Attach scrollback on the client's side: the view writes `history` into the attached
+// terminal's own scrollback (DASH-ATT-021), keeps the terminal on its main screen
+// (DASH-ATT-022), never waits for history (DASH-ATT-024), and writes a batch fast
+// (DASH-PERF-010). The terminal is an independent emulator with a scrollback, as xterm keeps one.
+
+mod scrollback {
+    use super::*;
+
+    const STATUS: &str = "STATUS-LINE";
+
+    fn nz(n: u16) -> std::num::NonZeroU16 {
+        std::num::NonZeroU16::new(n).unwrap()
+    }
+
+    /// The developer's terminal, with 10 000 rows of scrollback.
+    fn term(cols: u16, rows: u16) -> vt100::Parser<TitleCb> {
+        vt100::Parser::new_with_callbacks(nz(rows), nz(cols), 10_000, TitleCb::default())
+    }
+
+    fn has(hay: &[u8], needle: &[u8]) -> bool {
+        hay.windows(needle.len()).any(|w| w == needle)
+    }
+
+    fn pos(hay: &[u8], needle: &[u8]) -> Option<usize> {
+        hay.windows(needle.len()).position(|w| w == needle)
+    }
+
+    fn rpos(hay: &[u8], needle: &[u8]) -> Option<usize> {
+        hay.windows(needle.len()).rposition(|w| w == needle)
+    }
+
+    /// What the attach view never writes to its terminal (DASH-ATT-021, -022).
+    const NEVER: &[&[u8]] = &[b"\x1b[2J", b"\x1b[?1049h", b"\x1b[?47h", b"\x1b[?1047h"];
+
+    fn feed(t: &mut vt100::Parser<TitleCb>, f: &[u8]) {
+        for n in NEVER {
+            assert!(
+                !has(f, n),
+                "{:?} written: {:?}",
+                String::from_utf8_lossy(n),
+                String::from_utf8_lossy(f)
+            );
+        }
+        t.process(f);
+    }
+
+    /// The next frame, drawn into `t`.
+    fn draw(v: &mut View, t: &mut vt100::Parser<TitleCb>) -> Vec<u8> {
+        let f = v.frame(STATUS);
+        feed(t, &f);
+        f
+    }
+
+    /// The terminal's scrollback, oldest first, each row's text with trailing blanks trimmed.
+    /// Also asserts no scrollback row is marked as wrapping onto the next.
+    fn sb(t: &mut vt100::Parser<TitleCb>) -> Vec<String> {
+        let n = t.screen().scrollback_len();
+        let cols = t.screen().size().1.get();
+        let mut out = vec![];
+        for k in (1..=n).rev() {
+            t.screen_mut().set_scrollback(k);
+            let s = t.screen();
+            out.push(s.rows(0, cols).next().unwrap().trim_end().to_string());
+            assert!(!s.row_wrapped(0), "scrollback row {} wraps", n - k);
+        }
+        t.screen_mut().set_scrollback(0);
+        out
+    }
+
+    /// Cell `col` of scrollback row `i` (0 the oldest).
+    fn sb_cell(t: &mut vt100::Parser<TitleCb>, i: usize, col: u16) -> vt100::Cell {
+        let n = t.screen().scrollback_len();
+        assert!(i < n, "row {i} of {n}");
+        t.screen_mut().set_scrollback(n - i);
+        let c = t.screen().cell(0, col).unwrap().clone();
+        t.screen_mut().set_scrollback(0);
+        c
+    }
+
+    fn batch(from: u64, ls: &[&str]) -> History {
+        History::Lines {
+            from,
+            lines: ls.iter().map(|s| s.as_bytes().to_vec()).collect(),
+        }
+    }
+
+    fn raw(from: u64, ls: &[&[u8]]) -> History {
+        History::Lines {
+            from,
+            lines: ls.iter().map(|s| s.to_vec()).collect(),
+        }
+    }
+
+    /// `n` lines `{tag}{from + i}` as a batch, and their texts.
+    fn numbered(tag: &str, from: u64, n: usize) -> (History, Vec<String>) {
+        let texts: Vec<String> = (0..n)
+            .map(|i| format!("{tag}{}", from + i as u64))
+            .collect();
+        let refs: Vec<&str> = texts.iter().map(String::as_str).collect();
+        (batch(from, &refs), texts)
+    }
+
+    fn strs(v: &[&str]) -> Vec<String> {
+        v.iter().map(|s| s.to_string()).collect()
+    }
+
+    /// What a terminal shows for `outs` drawn by a view that got no history: the agent's screen
+    /// and the status line, with the agent's cursor, modes and current attributes.
+    fn reference(cols: u16, rows: u16, outs: &[&[u8]]) -> vt100::Parser<TitleCb> {
+        let mut v = View::new(cols, rows);
+        for o in outs {
+            v.out(o);
+        }
+        let mut r = term(cols, rows);
+        feed(&mut r, &v.frame(STATUS));
+        r
+    }
+
+    /// The visible screen, cursor, modes and current attributes are exactly the reference's.
+    fn same_screen(t: &vt100::Parser<TitleCb>, r: &vt100::Parser<TitleCb>) {
+        let (a, b) = (t.screen(), r.screen());
+        assert_eq!(real_rows(t), real_rows(r), "visible rows");
+        assert_eq!(a.contents_formatted(), b.contents_formatted(), "cells");
+        assert_eq!(a.cursor_position(), b.cursor_position(), "cursor");
+        assert_eq!(a.hide_cursor(), b.hide_cursor(), "cursor visibility");
+        assert_eq!(a.bracketed_paste(), b.bracketed_paste());
+        assert_eq!(a.application_cursor(), b.application_cursor());
+        assert_eq!(a.application_keypad(), b.application_keypad());
+        assert_eq!(a.mouse_protocol_mode(), b.mouse_protocol_mode());
+        assert_eq!(a.mouse_protocol_encoding(), b.mouse_protocol_encoding());
+        assert!(
+            !a.alternate_screen(),
+            "the terminal stays on its main screen"
+        );
+        assert_eq!(
+            (
+                a.fgcolor(),
+                a.bgcolor(),
+                a.bold(),
+                a.dim(),
+                a.italic(),
+                a.underline(),
+                a.inverse()
+            ),
+            (
+                b.fgcolor(),
+                b.bgcolor(),
+                b.bold(),
+                b.dim(),
+                b.italic(),
+                b.underline(),
+                b.inverse()
+            ),
+            "current attributes"
+        );
+        for row in 0..a.size().0.get() {
+            assert_eq!(a.row_wrapped(row), b.row_wrapped(row), "row {row} wrap");
+        }
+    }
+
+    // --- DASH-ATT-021: lines into the scrollback, in order --------------------------------
+
+    // @spec DASH-ATT-021
+    #[test]
+    fn att_021_a_batch_goes_into_the_terminals_scrollback_in_order() {
+        let outs: &[&[u8]] = &[b"agent 0\r\nagent 1\r\nagent 2"];
+        let mut v = View::new(20, 5);
+        v.expect_history(0);
+        v.out(outs[0]);
+        v.history(&batch(0, &["first", "second", "third"]));
+        let mut t = term(20, 5);
+        draw(&mut v, &mut t);
+        assert_eq!(sb(&mut t), strs(&["first", "second", "third"]));
+        same_screen(&t, &reference(20, 5, outs));
+        assert_eq!(
+            real_rows(&t),
+            vec!["agent 0", "agent 1", "agent 2", "", STATUS]
+        );
+        assert_eq!(v.history_next(), 3);
+    }
+
+    // @spec DASH-ATT-021
+    #[test]
+    fn att_021_batches_of_every_size_around_a_screenful_land_whole_and_in_order() {
+        // At most a screenful is drawn at a time: below, at and above the row count, and many
+        // screenfuls (5 rows: 1, 4, 5, 6, 10, 11, 23, 1000).
+        let outs: &[&[u8]] = &[b"top\r\n\x1b[1;32mgreen\x1b[0m\r\nend"];
+        for n in [1usize, 4, 5, 6, 10, 11, 23, 1000] {
+            let mut v = View::new(20, 5);
+            v.expect_history(0);
+            v.out(outs[0]);
+            let (h, want) = numbered("L", 0, n);
+            v.history(&h);
+            let mut t = term(20, 5);
+            draw(&mut v, &mut t);
+            assert_eq!(sb(&mut t), want, "{n} lines");
+            same_screen(&t, &reference(20, 5, outs));
+            assert_eq!(v.history_next(), n as u64, "{n} lines");
+        }
+    }
+
+    // @spec DASH-ATT-021
+    #[test]
+    fn att_021_a_thousand_lines_into_a_24_row_terminal_in_order() {
+        let mut v = View::new(80, 24);
+        v.expect_history(0);
+        let lines: Vec<String> = (0..1000)
+            .map(|i| format!("history line {i:04} {}", "x".repeat(i % 50)))
+            .collect();
+        let refs: Vec<&str> = lines.iter().map(String::as_str).collect();
+        v.history(&batch(0, &refs));
+        v.out(b"$ prompt");
+        let mut t = term(80, 24);
+        draw(&mut v, &mut t);
+        let got = sb(&mut t);
+        assert_eq!(got.len(), 1000);
+        // `sb` trims trailing blanks: line 0 (and every 50th) ends in a space.
+        let want: Vec<String> = lines.iter().map(|l| l.trim_end().to_string()).collect();
+        assert_eq!(got, want);
+        same_screen(&t, &reference(80, 24, &[b"$ prompt"]));
+    }
+
+    // @spec DASH-ATT-021
+    #[test]
+    fn att_021_agent_rows_and_the_status_line_never_reach_the_scrollback() {
+        let mut v = View::new(20, 5);
+        v.expect_history(0);
+        let mut t = term(20, 5);
+        let mut outs: Vec<Vec<u8>> = vec![];
+        for i in 0..4 {
+            outs.push(format!("AGENT {i}\r\n").into_bytes());
+        }
+        for o in &outs {
+            v.out(o);
+        }
+        draw(&mut v, &mut t);
+        // History arrives while the agent's rows fill the screen; then more.
+        v.history(&batch(0, &["h0", "h1"]));
+        let o = b"AGENT more".to_vec();
+        v.out(&o);
+        outs.push(o);
+        draw(&mut v, &mut t);
+        v.history(&batch(2, &["h2", "h3", "h4", "h5", "h6", "h7", "h8"]));
+        draw(&mut v, &mut t);
+        let got = sb(&mut t);
+        assert_eq!(
+            got,
+            strs(&["h0", "h1", "h2", "h3", "h4", "h5", "h6", "h7", "h8"])
+        );
+        assert!(
+            got.iter()
+                .all(|r| !r.contains("AGENT") && !r.contains("STATUS")),
+            "{got:?}"
+        );
+        let refs: Vec<&[u8]> = outs.iter().map(Vec::as_slice).collect();
+        same_screen(&t, &reference(20, 5, &refs));
+    }
+
+    // @spec DASH-ATT-021
+    #[test]
+    fn att_021_output_that_scrolls_the_agent_screen_adds_no_scrollback_by_itself() {
+        // The client's model has no scrollback: the session is the one source of history.
+        let mut v = View::new(20, 5);
+        v.expect_history(0);
+        let mut t = term(20, 5);
+        draw(&mut v, &mut t);
+        for i in 0..60 {
+            v.out(format!("scrolled {i}\r\n").as_bytes());
+            if i % 7 == 0 {
+                draw(&mut v, &mut t);
+            }
+        }
+        draw(&mut v, &mut t);
+        assert_eq!(t.screen().scrollback_len(), 0, "{:?}", sb(&mut t));
+        assert_eq!(
+            real_rows(&t),
+            vec!["scrolled 57", "scrolled 58", "scrolled 59", "", STATUS]
+        );
+    }
+
+    // @spec DASH-ATT-021
+    #[test]
+    fn att_021_the_terminals_earlier_scrollback_stays_above_the_history() {
+        // As if the agent ran in that terminal: what the shell scrolled off before the attach
+        // stays, and the session's lines follow it.
+        let mut t = term(20, 5);
+        for i in 0..30 {
+            t.process(format!("shell {i}\r\n").as_bytes());
+        }
+        let before = sb(&mut t);
+        assert_eq!(before.len(), 26);
+        assert_eq!(before[0], "shell 0");
+        let mut v = View::new(20, 5);
+        v.expect_history(0);
+        v.out(b"agent");
+        v.history(&batch(
+            0,
+            &[
+                "kept 0", "kept 1", "kept 2", "kept 3", "kept 4", "kept 5", "kept 6",
+            ],
+        ));
+        draw(&mut v, &mut t);
+        let mut want = before.clone();
+        want.extend(strs(&[
+            "kept 0", "kept 1", "kept 2", "kept 3", "kept 4", "kept 5", "kept 6",
+        ]));
+        assert_eq!(sb(&mut t), want);
+        same_screen(&t, &reference(20, 5, &[b"agent"]));
+    }
+
+    // @spec DASH-ATT-021
+    #[test]
+    fn att_021_batches_in_one_frame_and_across_frames_keep_order_and_never_repeat() {
+        let mut v = View::new(30, 6);
+        v.expect_history(0);
+        let mut t = term(30, 6);
+        let (a, wa) = numbered("a", 0, 3);
+        let (b, wb) = numbered("b", 3, 8);
+        let (c, wc) = numbered("c", 11, 2);
+        v.out(b"screen");
+        v.history(&a);
+        v.history(&b);
+        draw(&mut v, &mut t);
+        assert_eq!(v.history_next(), 11);
+        v.history(&c);
+        draw(&mut v, &mut t);
+        assert_eq!(v.history_next(), 13);
+        let want: Vec<String> = wa.iter().chain(&wb).chain(&wc).cloned().collect();
+        assert_eq!(sb(&mut t), want);
+        // Nothing new: nothing is written, nothing is written again.
+        assert_eq!(v.frame(STATUS), Vec::<u8>::new());
+        draw(&mut v, &mut t);
+        assert_eq!(sb(&mut t), want);
+        same_screen(&t, &reference(30, 6, &[b"screen"]));
+    }
+
+    // @spec DASH-ATT-021
+    #[test]
+    fn att_021_history_before_between_and_after_outs_in_one_frame() {
+        let outs: &[&[u8]] = &[b"EARLY\r\n", b"LATER-B\r\n", b"LATER-C"];
+        let mut v = View::new(30, 6);
+        v.expect_history(0);
+        let mut t = term(30, 6);
+        v.out(outs[0]);
+        v.history(&batch(0, &["HIST-A0", "HIST-A1"]));
+        v.out(outs[1]);
+        v.history(&batch(2, &["HIST-B2"]));
+        v.out(outs[2]);
+        let f = draw(&mut v, &mut t);
+        assert_eq!(sb(&mut t), strs(&["HIST-A0", "HIST-A1", "HIST-B2"]));
+        same_screen(&t, &reference(30, 6, outs));
+        // Lines are written before any output that came after them.
+        let last_hist = rpos(&f, b"HIST-").expect("history written");
+        for later in [&b"LATER-B"[..], b"LATER-C"] {
+            let p = pos(&f, later).expect("drawn");
+            assert!(p > last_hist, "{:?}", String::from_utf8_lossy(&f));
+        }
+        assert_eq!(v.history_next(), 3);
+    }
+
+    // @spec DASH-ATT-021
+    #[test]
+    fn att_021_history_across_frames_is_written_before_the_later_output() {
+        let mut v = View::new(30, 6);
+        v.expect_history(0);
+        let mut t = term(30, 6);
+        v.out(b"before\r\n");
+        draw(&mut v, &mut t);
+        assert_eq!(t.screen().scrollback_len(), 0);
+        v.history(&batch(0, &["HISTLINE"]));
+        v.out(b"LATEROUT");
+        let f = draw(&mut v, &mut t);
+        let h = pos(&f, b"HISTLINE").expect("history written");
+        let o = pos(&f, b"LATEROUT").expect("output drawn");
+        assert!(h < o, "{:?}", String::from_utf8_lossy(&f));
+        assert_eq!(sb(&mut t), strs(&["HISTLINE"]));
+        same_screen(&t, &reference(30, 6, &[b"before\r\n", b"LATEROUT"]));
+        // Output after it with no history is a plain difference again.
+        v.out(b"x");
+        let f = draw(&mut v, &mut t);
+        assert!(f.len() <= 32, "{:?}", String::from_utf8_lossy(&f));
+        same_screen(&t, &reference(30, 6, &[b"before\r\n", b"LATEROUT", b"x"]));
+        assert_eq!(sb(&mut t), strs(&["HISTLINE"]));
+    }
+
+    // --- DASH-ATT-021: cell-exact ---------------------------------------------------------
+
+    // @spec DASH-ATT-021
+    #[test]
+    fn att_021_history_cells_keep_their_exact_attributes() {
+        use vt100::Color::*;
+        let line = "\x1b[1mB\x1b[0m\x1b[2mD\x1b[0m\x1b[3mI\x1b[0m\x1b[4mU\x1b[0m\x1b[7mV\x1b[0m\
+                    \x1b[31mr\x1b[0m\x1b[91mR\x1b[0m\x1b[38;5;200mp\x1b[0m\x1b[38;2;1;2;3mt\x1b[0m\
+                    \x1b[42mg\x1b[0m\x1b[48;5;17mq\x1b[0m\x1b[48;2;9;8;7mw\x1b[0m\
+                    \x1b[1;3;4;35;46mX\x1b[0mn";
+        let mut v = View::new(40, 5);
+        v.expect_history(0);
+        v.history(&batch(0, &[line]));
+        let mut t = term(40, 5);
+        draw(&mut v, &mut t);
+        assert_eq!(sb(&mut t), strs(&["BDIUVrRptgqwXn"]));
+        // (contents, fg, bg, bold, dim, italic, underline, inverse)
+        type A = (
+            &'static str,
+            vt100::Color,
+            vt100::Color,
+            bool,
+            bool,
+            bool,
+            bool,
+            bool,
+        );
+        let want: [A; 14] = [
+            ("B", Default, Default, true, false, false, false, false),
+            ("D", Default, Default, false, true, false, false, false),
+            ("I", Default, Default, false, false, true, false, false),
+            ("U", Default, Default, false, false, false, true, false),
+            ("V", Default, Default, false, false, false, false, true),
+            ("r", Idx(1), Default, false, false, false, false, false),
+            ("R", Idx(9), Default, false, false, false, false, false),
+            ("p", Idx(200), Default, false, false, false, false, false),
+            (
+                "t",
+                Rgb(1, 2, 3),
+                Default,
+                false,
+                false,
+                false,
+                false,
+                false,
+            ),
+            ("g", Default, Idx(2), false, false, false, false, false),
+            ("q", Default, Idx(17), false, false, false, false, false),
+            (
+                "w",
+                Default,
+                Rgb(9, 8, 7),
+                false,
+                false,
+                false,
+                false,
+                false,
+            ),
+            ("X", Idx(5), Idx(6), true, false, true, true, false),
+            ("n", Default, Default, false, false, false, false, false),
+        ];
+        for (col, w) in want.iter().enumerate() {
+            let c = sb_cell(&mut t, 0, col as u16);
+            let got: A = (
+                w.0,
+                c.fgcolor(),
+                c.bgcolor(),
+                c.bold(),
+                c.dim(),
+                c.italic(),
+                c.underline(),
+                c.inverse(),
+            );
+            assert_eq!(c.contents(), w.0, "col {col}");
+            assert_eq!(&got, w, "col {col}");
+        }
+        // The rest of the row is blank and plain.
+        for col in 14..40 {
+            let c = sb_cell(&mut t, 0, col);
+            assert!(!c.has_contents(), "col {col}");
+            assert_eq!((c.fgcolor(), c.bgcolor()), (Default, Default), "col {col}");
+        }
+    }
+
+    // @spec DASH-ATT-021
+    #[test]
+    fn att_021_attributes_are_reset_before_and_after_each_line() {
+        use vt100::Color::*;
+        let outs: &[&[u8]] = &[b"agent\x1b[44;1m"];
+        let mut v = View::new(20, 5);
+        v.expect_history(0);
+        let mut t = term(20, 5);
+        // The agent leaves a background and bold set: no history line inherits it.
+        v.out(outs[0]);
+        draw(&mut v, &mut t);
+        v.history(&batch(
+            0,
+            &[
+                "\x1b[31;4;7mred",
+                "plain",
+                "\x1b[43m",
+                "\x1b[48;2;1;1;1mbg",
+                "after",
+            ],
+        ));
+        draw(&mut v, &mut t);
+        assert_eq!(sb(&mut t), strs(&["red", "plain", "", "bg", "after"]));
+        let red = sb_cell(&mut t, 0, 0);
+        assert_eq!(
+            (red.fgcolor(), red.underline(), red.inverse()),
+            (Idx(1), true, true)
+        );
+        for (row, cols) in [
+            (1usize, 0..20u16),
+            (0, 3..20),
+            (2, 0..20),
+            (3, 2..20),
+            (4, 0..20),
+        ] {
+            for col in cols {
+                let c = sb_cell(&mut t, row, col);
+                assert_eq!(
+                    (
+                        c.fgcolor(),
+                        c.bgcolor(),
+                        c.bold(),
+                        c.underline(),
+                        c.inverse()
+                    ),
+                    (Default, Default, false, false, false),
+                    "row {row} col {col}"
+                );
+            }
+        }
+        assert_eq!(sb_cell(&mut t, 3, 0).bgcolor(), Rgb(1, 1, 1));
+        // The status line isn't coloured by the last line either.
+        for col in 0..STATUS.len() as u16 {
+            let c = t.screen().cell(4, col).unwrap();
+            assert_eq!(
+                (c.fgcolor(), c.bgcolor(), c.underline()),
+                (Default, Default, false)
+            );
+        }
+        // And the agent's attributes are back for what it types next.
+        same_screen(&t, &reference(20, 5, outs));
+        assert_eq!(t.screen().bgcolor(), Idx(4));
+        assert!(t.screen().bold());
+    }
+
+    // @spec DASH-ATT-021
+    #[test]
+    fn att_021_lines_are_cut_at_the_width_and_never_wrap() {
+        let a = |n: usize| "a".repeat(n);
+        let lines: Vec<String> = vec![
+            format!("{}{}", a(20), "SPILL-SPILL"), // wider: cut
+            a(20),                                 // exactly the width
+            format!("{}日", a(19)),                // a wide char split by the cut: dropped
+            format!("{}日", a(18)),                // a wide char in the last two columns: kept
+            "日".repeat(10),                       // wide chars filling the width
+            "日".repeat(11),                       // one wide char too many
+            format!("{}🙂z", a(19)),               // an emoji split by the cut
+            "e\u{301}x".into(),                    // a combining char stays with its base
+            format!("{}\u{301}", a(20)),           // combining on the last cell
+            format!("{}\x1b[31mRED", a(20)),       // attributes past the cut
+            "next".into(),
+        ];
+        let refs: Vec<&str> = lines.iter().map(String::as_str).collect();
+        let mut v = View::new(20, 5);
+        v.expect_history(0);
+        v.out(b"agent");
+        v.history(&batch(0, &refs));
+        let mut t = term(20, 5);
+        draw(&mut v, &mut t);
+        let want = vec![
+            a(20),
+            a(20),
+            a(19),
+            format!("{}日", a(18)),
+            "日".repeat(10),
+            "日".repeat(10),
+            a(19),
+            "e\u{301}x".into(),
+            format!("{}a\u{301}", a(19)),
+            a(20),
+            "next".to_string(),
+        ];
+        assert_eq!(sb(&mut t), want);
+        // The dropped wide char leaves its column blank, not half a character.
+        for row in [2usize, 6] {
+            let c = sb_cell(&mut t, row, 19);
+            assert!(
+                !c.has_contents() && !c.is_wide() && !c.is_wide_continuation(),
+                "row {row}"
+            );
+        }
+        let c = sb_cell(&mut t, 3, 18);
+        assert!(c.is_wide() && c.contents() == "日");
+        assert!(sb_cell(&mut t, 3, 19).is_wide_continuation());
+        assert_eq!(sb_cell(&mut t, 7, 0).contents(), "e\u{301}");
+        assert_eq!(sb_cell(&mut t, 7, 1).contents(), "x");
+        assert_eq!(sb_cell(&mut t, 8, 19).contents(), "a\u{301}");
+        // Nothing past the cut coloured the next line.
+        assert_eq!(sb_cell(&mut t, 10, 0).fgcolor(), vt100::Color::Default);
+        same_screen(&t, &reference(20, 5, &[b"agent"]));
+    }
+
+    // @spec DASH-ATT-021
+    #[test]
+    fn att_021_empty_and_blank_lines_are_kept_as_lines() {
+        let mut v = View::new(20, 5);
+        v.expect_history(0);
+        v.history(&batch(0, &["a", "", "   ", "\x1b[0m", "b"]));
+        let mut t = term(20, 5);
+        draw(&mut v, &mut t);
+        assert_eq!(sb(&mut t), strs(&["a", "", "", "", "b"]));
+        assert_eq!(v.history_next(), 5);
+    }
+
+    // @spec DASH-ATT-021
+    #[test]
+    fn att_021_tiny_terminals() {
+        // 2 × 2: one agent row and the status line; lines cut at 2 columns.
+        let mut v = View::new(2, 2);
+        v.expect_history(0);
+        v.out(b"ab");
+        v.history(&batch(0, &["abc", "日x", "a日", "z", "日日", "🙂"]));
+        let mut t = term(2, 2);
+        draw(&mut v, &mut t);
+        assert_eq!(sb(&mut t), strs(&["ab", "日", "a", "z", "日", "🙂"]));
+        same_screen(&t, &reference(2, 2, &[b"ab"]));
+        assert_eq!(real_rows(&t), vec!["ab", "ST"]);
+        // A second batch, one row at a time.
+        v.history(&batch(6, &["p", "q", "r"]));
+        draw(&mut v, &mut t);
+        assert_eq!(
+            sb(&mut t),
+            strs(&["ab", "日", "a", "z", "日", "🙂", "p", "q", "r"])
+        );
+        same_screen(&t, &reference(2, 2, &[b"ab"]));
+
+        // One row: lines still go into the scrollback, in order, one screenful (row) at a time.
+        let mut v = View::new(10, 1);
+        v.expect_history(0);
+        v.out(b"x");
+        let (h, want) = numbered("one", 0, 7);
+        v.history(&h);
+        let mut t = term(10, 1);
+        draw(&mut v, &mut t);
+        assert_eq!(sb(&mut t), want);
+    }
+
+    // @spec DASH-ATT-021
+    #[test]
+    fn att_021_a_scroll_region_the_agent_set_doesnt_change_where_history_goes() {
+        // The agent's region lives in the client's model; the history write uses the terminal's
+        // full screen.
+        let outs: &[&[u8]] = &[b"r0\r\nr1\r\nr2\r\nr3\x1b[2;3r\x1b[3;1H"];
+        let mut v = View::new(20, 6);
+        v.expect_history(0);
+        let mut t = term(20, 6);
+        v.out(outs[0]);
+        draw(&mut v, &mut t);
+        v.history(&batch(0, &["h0", "h1", "h2", "h3", "h4", "h5", "h6", "h7"]));
+        draw(&mut v, &mut t);
+        assert_eq!(
+            sb(&mut t),
+            strs(&["h0", "h1", "h2", "h3", "h4", "h5", "h6", "h7"])
+        );
+        same_screen(&t, &reference(20, 6, outs));
+    }
+
+    // @spec DASH-ATT-021
+    #[test]
+    fn att_021_the_cursor_and_modes_after_a_history_write_are_the_agents() {
+        let outs: Vec<&[u8]> = vec![
+            b"line one\r\nline two\r\n",
+            b"\x1b[?2004h\x1b[?1h\x1b=\x1b[?1000h\x1b[?1006h",
+            b"\x1b[3;7H\x1b[?25l\x1b[1;35m",
+        ];
+        let mut v = View::new(30, 6);
+        v.expect_history(0);
+        let mut t = term(30, 6);
+        for o in &outs {
+            v.out(o);
+            draw(&mut v, &mut t);
+        }
+        v.history(&batch(0, &["h0", "h1", "h2", "h3", "h4", "h5", "h6"]));
+        draw(&mut v, &mut t);
+        assert_eq!(
+            sb(&mut t),
+            strs(&["h0", "h1", "h2", "h3", "h4", "h5", "h6"])
+        );
+        let r = reference(30, 6, &outs);
+        same_screen(&t, &r);
+        assert_eq!(t.screen().cursor_position(), (2, 6));
+        assert!(t.screen().hide_cursor());
+        assert!(t.screen().bracketed_paste());
+        // The next keystroke's echo is a small difference from there.
+        v.out(b"\x1b[?25hk");
+        let f = draw(&mut v, &mut t);
+        assert!(f.len() <= 48, "{:?}", String::from_utf8_lossy(&f));
+        let mut all = outs.clone();
+        all.push(b"\x1b[?25hk");
+        same_screen(&t, &reference(30, 6, &all));
+    }
+
+    // @spec DASH-ATT-021, DASH-ATT-012
+    #[test]
+    fn att_021_title_and_bell_still_pass_through_with_history() {
+        let mut v = View::new(30, 6);
+        v.expect_history(0);
+        let mut t = term(30, 6);
+        draw(&mut v, &mut t);
+        v.out(b"\x1b]2;my title\x07ding\x07\x07");
+        v.history(&batch(0, &["h0", "h1"]));
+        draw(&mut v, &mut t);
+        assert_eq!(t.callbacks().title.as_deref(), Some(&b"my title"[..]));
+        assert_eq!(t.callbacks().bells, 2);
+        assert_eq!(sb(&mut t), strs(&["h0", "h1"]));
+        // History alone rings nothing and sets no title.
+        v.history(&batch(2, &["h2"]));
+        draw(&mut v, &mut t);
+        assert_eq!(t.callbacks().bells, 2);
+        assert_eq!(sb(&mut t), strs(&["h0", "h1", "h2"]));
+        same_screen(&t, &reference(30, 6, &[b"\x1b]2;my title\x07ding\x07\x07"]));
+    }
+
+    // @spec DASH-ATT-021
+    #[test]
+    fn att_021_resize_between_batches_cuts_at_the_new_width() {
+        let long = |tag: &str| format!("{tag}{}", "0123456789".repeat(3));
+        let (a0, a1, b0, b1, c0) = (long("A0"), long("A1"), long("B0"), long("B1"), long("C0"));
+        let mut v = View::new(20, 5);
+        v.expect_history(0);
+        let mut t = term(20, 5);
+        v.out(b"agent");
+        v.history(&batch(0, &[&a0, &a1]));
+        draw(&mut v, &mut t);
+        assert_eq!(sb(&mut t), vec![a0[..20].to_string(), a1[..20].to_string()]);
+        // Narrower (rows kept, so the stand-in moves nothing into or out of its scrollback).
+        v.resize(10, 5);
+        t.set_size(nz(5), nz(10));
+        v.history(&batch(2, &[&b0, &b1]));
+        draw(&mut v, &mut t);
+        let got = sb(&mut t);
+        assert_eq!(got.len(), 4);
+        assert_eq!(got[0], a0[..10], "earlier rows as the terminal keeps them");
+        assert_eq!(got[2..], [b0[..10].to_string(), b1[..10].to_string()]);
+        same_screen(&t, &reference(10, 5, &[b"agent"]));
+        // A batch that arrived before a resize is written at the width of the frame.
+        v.history(&batch(4, &[&c0]));
+        v.resize(15, 5);
+        t.set_size(nz(5), nz(15));
+        draw(&mut v, &mut t);
+        assert_eq!(sb(&mut t)[4], c0[..15]);
+        same_screen(&t, &reference(15, 5, &[b"agent"]));
+        assert_eq!(v.history_next(), 5);
+    }
+
+    // --- DASH-ATT-021: erase-scrollback --------------------------------------------------
+
+    // @spec DASH-ATT-021
+    #[test]
+    fn att_021_cleared_writes_csi_3j_in_order_with_the_lines() {
+        let mut v = View::new(30, 6);
+        v.expect_history(0);
+        let mut t = term(30, 6);
+        v.out(b"agent");
+        v.history(&batch(0, &["OLD-0", "OLD-1", "OLD-2"]));
+        draw(&mut v, &mut t);
+        assert_eq!(sb(&mut t), strs(&["OLD-0", "OLD-1", "OLD-2"]));
+        // Lines, the erasure, more lines: in one frame, in that order.
+        v.history(&batch(3, &["MID-3", "MID-4"]));
+        v.history(&History::Cleared);
+        v.history(&batch(5, &["NEW-5", "NEW-6"]));
+        let f = draw(&mut v, &mut t);
+        let e = pos(&f, b"\x1b[3J").expect("CSI 3 J written");
+        assert_eq!(rpos(&f, b"\x1b[3J"), Some(e), "once");
+        assert!(
+            rpos(&f, b"MID-").unwrap() < e,
+            "{:?}",
+            String::from_utf8_lossy(&f)
+        );
+        assert!(
+            pos(&f, b"NEW-").unwrap() > e,
+            "{:?}",
+            String::from_utf8_lossy(&f)
+        );
+        assert_eq!(sb(&mut t), strs(&["NEW-5", "NEW-6"]));
+        // Numbering continues past the erasure: no note for the next line.
+        assert_eq!(v.history_next(), 7);
+        v.history(&batch(7, &["NEW-7"]));
+        draw(&mut v, &mut t);
+        assert_eq!(sb(&mut t), strs(&["NEW-5", "NEW-6", "NEW-7"]));
+        assert_eq!(v.history_next(), 8);
+        same_screen(&t, &reference(30, 6, &[b"agent"]));
+    }
+
+    // @spec DASH-ATT-021
+    #[test]
+    fn att_021_cleared_alone_erases_the_whole_scrollback_and_keeps_the_screen() {
+        let mut t = term(30, 6);
+        for i in 0..10 {
+            t.process(format!("shell {i}\r\n").as_bytes());
+        }
+        assert_eq!(t.screen().scrollback_len(), 5);
+        let mut v = View::new(30, 6);
+        v.expect_history(0);
+        v.out(b"agent");
+        v.history(&batch(0, &["h0", "h1"]));
+        draw(&mut v, &mut t);
+        assert_eq!(sb(&mut t).len(), 7);
+        v.history(&History::Cleared);
+        let f = draw(&mut v, &mut t);
+        assert!(has(&f, b"\x1b[3J"), "{:?}", String::from_utf8_lossy(&f));
+        assert_eq!(t.screen().scrollback_len(), 0, "{:?}", sb(&mut t));
+        same_screen(&t, &reference(30, 6, &[b"agent"]));
+        assert_eq!(v.history_next(), 2);
+        // Two erasures in a row, then a line.
+        v.history(&History::Cleared);
+        v.history(&History::Cleared);
+        v.history(&batch(2, &["h2"]));
+        draw(&mut v, &mut t);
+        assert_eq!(sb(&mut t), strs(&["h2"]));
+    }
+
+    // @spec DASH-ATT-021
+    #[test]
+    fn att_021_no_csi_3j_without_cleared() {
+        let mut v = View::new(30, 6);
+        v.expect_history(0);
+        let mut t = term(30, 6);
+        // Even when the agent's own output erases its scrollback: that reaches the client as
+        // `history {cleared}`, never as output passed through.
+        v.out(b"x\x1b[3Jy\x1b[2J\x1b[H");
+        v.history(&batch(0, &["h0"]));
+        let f = draw(&mut v, &mut t);
+        assert!(!has(&f, b"\x1b[3J"), "{:?}", String::from_utf8_lossy(&f));
+        assert_eq!(sb(&mut t), strs(&["h0"]));
+    }
+
+    // --- DASH-ATT-021: notes for lines not kept ----------------------------------------
+
+    // @spec DASH-ATT-021
+    #[test]
+    fn att_021_a_first_batch_above_what_was_asked_starts_with_a_note() {
+        let mut v = View::new(40, 6);
+        v.expect_history(0);
+        v.out(b"agent");
+        v.history(&batch(5, &["l5", "l6"]));
+        let mut t = term(40, 6);
+        draw(&mut v, &mut t);
+        assert_eq!(
+            sb(&mut t),
+            strs(&["… 5 earlier lines not kept", "l5", "l6"])
+        );
+        assert_eq!(v.history_next(), 7);
+        same_screen(&t, &reference(40, 6, &[b"agent"]));
+    }
+
+    // @spec DASH-ATT-021
+    #[test]
+    fn att_021_continuous_batches_have_no_note_and_a_gap_writes_one() {
+        let mut v = View::new(40, 6);
+        v.expect_history(0);
+        let mut t = term(40, 6);
+        v.history(&batch(0, &["l0", "l1", "l2"]));
+        draw(&mut v, &mut t);
+        v.history(&batch(3, &["l3", "l4"]));
+        draw(&mut v, &mut t);
+        assert_eq!(sb(&mut t), strs(&["l0", "l1", "l2", "l3", "l4"]));
+        assert_eq!(v.history_next(), 5);
+        v.history(&batch(12, &["l12"]));
+        draw(&mut v, &mut t);
+        assert_eq!(
+            sb(&mut t),
+            strs(&[
+                "l0",
+                "l1",
+                "l2",
+                "l3",
+                "l4",
+                "… 7 earlier lines not kept",
+                "l12"
+            ])
+        );
+        assert_eq!(v.history_next(), 13);
+        // A gap between two batches of one frame.
+        v.history(&batch(13, &["l13"]));
+        v.history(&batch(20, &["l20", "l21"]));
+        draw(&mut v, &mut t);
+        assert_eq!(
+            sb(&mut t)[7..],
+            strs(&["l13", "… 6 earlier lines not kept", "l20", "l21"])
+        );
+        assert_eq!(v.history_next(), 22);
+    }
+
+    // @spec DASH-ATT-021
+    #[test]
+    fn att_021_a_batch_from_where_the_client_asked_has_no_note() {
+        // The dash re-attaching from the `next` it was given.
+        let mut v = View::new(40, 6);
+        v.expect_history(40);
+        assert_eq!(
+            v.history_next(),
+            40,
+            "nothing written yet: still the number asked for"
+        );
+        v.history(&batch(40, &["l40", "l41"]));
+        let mut t = term(40, 6);
+        draw(&mut v, &mut t);
+        assert_eq!(sb(&mut t), strs(&["l40", "l41"]));
+        assert_eq!(v.history_next(), 42);
+        // Asked from above `next` (another session, or a restart): the session sends from its
+        // oldest; those lines are written, with no note.
+        let mut v = View::new(40, 6);
+        v.expect_history(7);
+        v.history(&batch(0, &["new0", "new1"]));
+        let mut t = term(40, 6);
+        draw(&mut v, &mut t);
+        assert_eq!(sb(&mut t), strs(&["new0", "new1"]));
+        assert_eq!(v.history_next(), 2);
+        // A fresh view with nothing asked or got.
+        assert_eq!(View::new(40, 6).history_next(), 0);
+    }
+
+    // @spec DASH-ATT-021
+    #[test]
+    fn att_021_an_empty_batch_writes_nothing() {
+        let mut v = View::new(40, 6);
+        v.expect_history(0);
+        let mut t = term(40, 6);
+        v.out(b"agent");
+        draw(&mut v, &mut t);
+        v.history(&batch(0, &[]));
+        draw(&mut v, &mut t);
+        assert_eq!(t.screen().scrollback_len(), 0);
+        v.history(&batch(0, &["l0"]));
+        draw(&mut v, &mut t);
+        assert_eq!(sb(&mut t), strs(&["l0"]), "no note");
+    }
+
+    // --- DASH-ATT-021, -023: the dim note line -------------------------------------------
+
+    // @spec DASH-ATT-021, DASH-ATT-023
+    #[test]
+    fn att_021_a_note_is_a_dim_line_written_before_the_following_lines() {
+        let sep = "── shop·K7QF ──";
+        let mut v = View::new(40, 6);
+        v.expect_history(0);
+        let mut t = term(40, 6);
+        v.out(b"agent");
+        v.note(sep);
+        v.history(&batch(0, &["l0", "\x1b[31ml1"]));
+        draw(&mut v, &mut t);
+        assert_eq!(sb(&mut t), strs(&[sep, "l0", "l1"]));
+        for col in 0..sep.chars().count() as u16 {
+            let c = sb_cell(&mut t, 0, col);
+            assert!(c.dim(), "col {col}");
+            assert_eq!(
+                (c.fgcolor(), c.bold()),
+                (vt100::Color::Default, false),
+                "col {col}"
+            );
+        }
+        // The dim doesn't carry into the lines after it, or the status line.
+        assert!(!sb_cell(&mut t, 1, 0).dim());
+        assert!(!sb_cell(&mut t, 1, 1).dim());
+        let l1 = sb_cell(&mut t, 2, 0);
+        assert!(!l1.dim());
+        assert_eq!(l1.fgcolor(), vt100::Color::Idx(1));
+        assert!(!t.screen().cell(5, 0).unwrap().dim());
+        same_screen(&t, &reference(40, 6, &[b"agent"]));
+        assert_eq!(v.history_next(), 2, "a note isn't a history line");
+    }
+
+    // @spec DASH-ATT-021, DASH-ATT-023
+    #[test]
+    fn att_021_notes_keep_their_place_among_batches() {
+        let mut v = View::new(40, 6);
+        v.expect_history(0);
+        let mut t = term(40, 6);
+        v.history(&batch(0, &["a0"]));
+        v.note("── one·AAAA ──");
+        v.history(&batch(1, &["a1"]));
+        v.note("── two·BBBB ──");
+        draw(&mut v, &mut t);
+        assert_eq!(
+            sb(&mut t),
+            strs(&["a0", "── one·AAAA ──", "a1", "── two·BBBB ──"])
+        );
+        // A note alone is written by the next frame; nothing written twice.
+        v.note("solo");
+        draw(&mut v, &mut t);
+        draw(&mut v, &mut t);
+        assert_eq!(sb(&mut t).len(), 5);
+        assert_eq!(sb(&mut t)[4], "solo");
+        // A separator and then a gap: the separator first, then the gap note.
+        let mut v = View::new(40, 6);
+        v.expect_history(0);
+        let mut t = term(40, 6);
+        v.note("── api·ZZ9Q ──");
+        v.history(&batch(5, &["l5"]));
+        draw(&mut v, &mut t);
+        assert_eq!(
+            sb(&mut t),
+            strs(&["── api·ZZ9Q ──", "… 5 earlier lines not kept", "l5"])
+        );
+    }
+
+    // @spec DASH-ATT-021
+    #[test]
+    fn att_021_a_note_is_cut_at_the_width() {
+        let mut v = View::new(12, 4);
+        let mut t = term(12, 4);
+        v.note(&format!("── {} ──", "n".repeat(30)));
+        draw(&mut v, &mut t);
+        assert_eq!(sb(&mut t), vec![format!("── {}", "n".repeat(9))]);
+    }
+
+    // @spec DASH-ATT-021, DASH-ATT-023
+    #[test]
+    fn att_021_a_separator_is_one_exact_whole_dim_row_and_the_next_line_isnt_dim() {
+        let sep = "── one·K7QF ──";
+        let cols = 30u16;
+        let mut v = View::new(cols, 6);
+        v.expect_history(0);
+        let mut t = term(cols, 6);
+        v.out(b"agent");
+        v.note(sep);
+        v.history(&batch(0, &["next line here"]));
+        draw(&mut v, &mut t);
+        assert_eq!(sb(&mut t), strs(&[sep, "next line here"]));
+        // The whole row, untrimmed: the note and then blanks to the width, nothing else.
+        let n = t.screen().scrollback_len();
+        t.screen_mut().set_scrollback(n);
+        let row = t.screen().rows(0, cols).next().unwrap();
+        t.screen_mut().set_scrollback(0);
+        assert_eq!(row, sep, "the row is exactly the note");
+        let want: Vec<&str> = vec![
+            "─", "─", " ", "o", "n", "e", "·", "K", "7", "Q", "F", " ", "─", "─",
+        ];
+        assert_eq!(want.len(), 14);
+        for (col, w) in want.iter().enumerate() {
+            let c = sb_cell(&mut t, 0, col as u16);
+            assert_eq!(c.contents(), *w, "col {col}");
+            assert!(!c.is_wide(), "col {col}");
+            assert!(c.dim(), "col {col} dim");
+            assert_eq!(
+                (
+                    c.fgcolor(),
+                    c.bgcolor(),
+                    c.bold(),
+                    c.italic(),
+                    c.underline(),
+                    c.inverse()
+                ),
+                (
+                    vt100::Color::Default,
+                    vt100::Color::Default,
+                    false,
+                    false,
+                    false,
+                    false
+                ),
+                "col {col}: dim only"
+            );
+        }
+        for col in 14..cols {
+            assert_eq!(sb_cell(&mut t, 0, col).contents(), "", "col {col} blank");
+        }
+        // The next line: no cell of it is dim, or anything but plain.
+        for col in 0..cols {
+            let c = sb_cell(&mut t, 1, col);
+            assert!(!c.dim(), "next line col {col} dim");
+            assert_eq!(
+                (c.fgcolor(), c.bold(), c.inverse()),
+                (vt100::Color::Default, false, false),
+                "next line col {col}"
+            );
+        }
+        assert!(!t.screen().dim(), "the current attributes aren't dim");
+        same_screen(&t, &reference(cols, 6, &[b"agent"]));
+        assert_eq!(v.history_next(), 1);
+    }
+
+    // --- DASH-ATT-021: the gap note's wording -------------------------------------------------
+
+    // @spec DASH-ATT-021
+    #[test]
+    fn att_021_the_gap_note_says_line_for_one_and_lines_otherwise_in_plain_digits() {
+        for (from, note) in [
+            (1u64, "… 1 earlier line not kept"),
+            (2, "… 2 earlier lines not kept"),
+            (1000, "… 1000 earlier lines not kept"),
+            (1234567, "… 1234567 earlier lines not kept"),
+        ] {
+            let mut v = View::new(50, 6);
+            v.expect_history(0);
+            v.out(b"agent");
+            v.history(&batch(from, &["first kept"]));
+            let mut t = term(50, 6);
+            draw(&mut v, &mut t);
+            assert_eq!(sb(&mut t), strs(&[note, "first kept"]), "from {from}");
+            assert_eq!(v.history_next(), from + 1, "from {from}");
+            same_screen(&t, &reference(50, 6, &[b"agent"]));
+        }
+        // The same wording for a gap between batches.
+        for (gap, note) in [
+            (1u64, "… 1 earlier line not kept"),
+            (1000, "… 1000 earlier lines not kept"),
+            (1234567, "… 1234567 earlier lines not kept"),
+        ] {
+            let mut v = View::new(50, 6);
+            v.expect_history(0);
+            v.history(&batch(0, &["l0"]));
+            v.history(&batch(1 + gap, &["after"]));
+            let mut t = term(50, 6);
+            draw(&mut v, &mut t);
+            assert_eq!(sb(&mut t), strs(&["l0", note, "after"]), "gap {gap}");
+            assert_eq!(v.history_next(), 2 + gap);
+        }
+    }
+
+    // --- DASH-ATT-019, -021: erased, not dropped --------------------------------------------
+
+    // @spec DASH-ATT-019, DASH-ATT-021
+    #[test]
+    fn att_021_cleared_then_lines_above_what_was_asked_writes_no_note() {
+        // The dash re-attaching from 61 after the agent erased its scrollback: the session
+        // sends `cleared` and then its lines from 80. Lines 61..80 were erased, not dropped.
+        let mut t = term(40, 6);
+        for i in 0..12 {
+            t.process(format!("earlier {i}\r\n").as_bytes());
+        }
+        assert_eq!(t.screen().scrollback_len(), 7);
+        let mut v = View::new(40, 6);
+        v.expect_history(61);
+        v.out(b"agent");
+        v.history(&History::Cleared);
+        let (h, want) = numbered("L", 80, 9);
+        v.history(&h);
+        let f = draw(&mut v, &mut t);
+        let e = pos(&f, b"\x1b[3J").expect("CSI 3 J written");
+        assert_eq!(rpos(&f, b"\x1b[3J"), Some(e), "once");
+        assert!(
+            pos(&f, b"L80").unwrap() > e,
+            "{:?}",
+            String::from_utf8_lossy(&f)
+        );
+        assert!(
+            !has(&f, "not kept".as_bytes()),
+            "{:?}",
+            String::from_utf8_lossy(&f)
+        );
+        assert_eq!(sb(&mut t), want, "earlier rows gone, no note");
+        assert_eq!(v.history_next(), 89);
+        same_screen(&t, &reference(40, 6, &[b"agent"]));
+        // Continuing from there: still no note.
+        v.history(&batch(89, &["L89"]));
+        draw(&mut v, &mut t);
+        assert_eq!(sb(&mut t).last().map(String::as_str), Some("L89"));
+        assert_eq!(sb(&mut t).len(), 10);
+        assert_eq!(v.history_next(), 90);
+    }
+
+    // --- DASH-ATT-021: bidi and zero-width text ------------------------------------------------
+
+    // @spec DASH-ATT-021, DASH-ATT-017
+    #[test]
+    fn att_021_bidi_and_zero_width_chars_reach_the_scrollback_cells_exactly() {
+        let line = "a\u{202e}b\u{200b}c\u{2066}d";
+        let mut v = View::new(20, 5);
+        v.expect_history(0);
+        v.out(b"agent");
+        v.history(&batch(0, &[line, "plain"]));
+        let mut t = term(20, 5);
+        draw(&mut v, &mut t);
+        assert_eq!(sb(&mut t), strs(&[line, "plain"]));
+        // A terminal keeps a zero-width char in the cell before it.
+        let want = ["a\u{202e}", "b\u{200b}", "c\u{2066}", "d"];
+        for (col, w) in want.iter().enumerate() {
+            let c = sb_cell(&mut t, 0, col as u16);
+            assert_eq!(c.contents(), *w, "col {col}");
+            assert!(
+                !c.dim() && !c.bold() && !c.inverse() && c.fgcolor() == vt100::Color::Default,
+                "col {col}"
+            );
+        }
+        for col in 4..20 {
+            assert_eq!(sb_cell(&mut t, 0, col).contents(), "", "col {col}");
+        }
+        // The same cells as the line written straight into a terminal.
+        let mut direct = term(20, 5);
+        direct.process(line.as_bytes());
+        for col in 0..20u16 {
+            assert_eq!(
+                sb_cell(&mut t, 0, col).contents(),
+                direct.screen().cell(0, col).unwrap().contents(),
+                "col {col}"
+            );
+        }
+        // Nothing else altered: the next line and the screen.
+        assert_eq!(sb_cell(&mut t, 1, 0).contents(), "p");
+        same_screen(&t, &reference(20, 5, &[b"agent"]));
+        assert_eq!(v.history_next(), 2);
+    }
+
+    // --- DASH-ATT-021: nothing but text and SGR from a history line -------------------------
+
+    // @spec DASH-ATT-021, DASH-ATT-017
+    #[test]
+    fn att_021_history_lines_cant_carry_other_sequences_to_the_terminal() {
+        // A session must store only text and SGR (DASH-ATT-017); the client re-parses each line
+        // and writes only cells, so a line that broke that contract can't reach the terminal
+        // as a sequence.
+        let evil: &[(&[u8], Option<&str>)] = &[
+            (b"a\x1b]52;c;c2VjcmV0\x07b", Some("ab")),
+            (b"a\x1b]52;c;c2VjcmV0\x1b\\b", Some("ab")),
+            (b"a\x1b]0;evil\x07b", Some("ab")),
+            (b"a\x1b]2;evil\x1b\\b", Some("ab")),
+            (b"a\x1b]8;;https://e.example\x07l\x1b]8;;\x07b", Some("alb")),
+            (b"a\x1bP+q544e\x1b\\b", Some("ab")),
+            (b"a\x1b]10;?\x07b", Some("ab")),
+            (b"x\x1b[2Jy", None),
+            (b"x\x1b[3Jy", None),
+            (b"x\x1b[?1049hy", None),
+            (b"x\x1b[?47hy", None),
+            (b"x\x1b[?1047hy", None),
+            (b"x\x1b[6ny", None),
+            (b"x\x1b[cy", None),
+            (b"x\x1b[>cy", None),
+            (b"x\x1bcy", None),
+            (b"x\x1b[8;100;300ty", None),
+            (b"x\x1b[21ty", None),
+            (b"x\x1b[>1uy", None),
+            (b"x\x1b[?1000hy", None),
+            (b"x\x1b[?2004hy", None),
+            (b"x\x1b[?25ly", None),
+            (b"x\x1b[2;3ry", None),
+            (b"x\x1b[9;9Hy", None),
+            (b"x\x1b7\x1b8y", None),
+            (b"x\x9b2Jy", None),
+            (b"x\x9d0;t\x07y", None),
+            (b"x\x90q\x9cy", None),
+            ("x\u{9b}2J\u{9d}0;t\u{9c}y".as_bytes(), None),
+            (b"x\x07y", None),
+            (b"x\x08y", None),
+            (b"x\ry", None),
+            (b"x\ny", None),
+            (b"x\r\ny\r\nz", None),
+            (b"x\x0cy\x0by", None),
+            (b"x\x0ey\x0f", None),
+        ];
+        let mut lines: Vec<&[u8]> = vec![b"keep"];
+        for (e, _) in evil {
+            lines.push(e);
+            lines.push(b"sentinel");
+        }
+        let mut v = View::new(40, 6);
+        v.expect_history(0);
+        let mut t = term(40, 6);
+        v.out(b"agent");
+        v.history(&raw(0, &lines));
+        let f = draw(&mut v, &mut t);
+        for bad in [
+            &b"\x1b]"[..],
+            b"\x1bP",
+            b"\x1b[2J",
+            b"\x1b[3J",
+            b"\x1b[6n",
+            b"\x1b[c",
+            b"\x1b[>",
+            b"\x1bc",
+            b"\x1b[8;",
+            b"\x1b[21t",
+            b"\x1b[?1000h",
+            b"\x1b[?2004h",
+            b"\x1b[2;3r",
+            b"\x1b7",
+            b"\x1b8",
+            b"\x07",
+            b"\x08",
+            b"\x0b",
+            b"\x0c",
+            b"\x0e",
+            b"\x0f",
+            b"\x90",
+            b"\x9b",
+            b"\x9c",
+            b"\x9d",
+        ] {
+            assert!(
+                !has(&f, bad),
+                "{:?} reached the terminal: {:?}",
+                String::from_utf8_lossy(bad),
+                String::from_utf8_lossy(&f)
+            );
+        }
+        let cb = t.callbacks();
+        assert_eq!((cb.clipboard, cb.bells, cb.title.clone()), (0, 0, None));
+        let s = t.screen();
+        assert_eq!(s.mouse_protocol_mode(), vt100::MouseProtocolMode::None);
+        assert!(!s.bracketed_paste() && !s.hide_cursor() && !s.alternate_screen());
+        // One row per line, in place: nothing cleared, nothing spilled.
+        let got = sb(&mut t);
+        assert_eq!(got.len(), lines.len(), "{got:?}");
+        assert_eq!(got[0], "keep");
+        for (i, (e, text)) in evil.iter().enumerate() {
+            assert_eq!(
+                got[2 + 2 * i],
+                "sentinel",
+                "after {:?}",
+                String::from_utf8_lossy(e)
+            );
+            if let Some(text) = text {
+                assert_eq!(got[1 + 2 * i], *text, "{:?}", String::from_utf8_lossy(e));
+            }
+        }
+        same_screen(&t, &reference(40, 6, &[b"agent"]));
+    }
+
+    // @spec DASH-ATT-021
+    #[test]
+    fn att_021_a_note_cant_carry_sequences_either() {
+        let mut v = View::new(40, 6);
+        let mut t = term(40, 6);
+        v.out(b"agent");
+        v.note("n\x1b]52;c;eA==\x07\x1b[2J\x1b[?1049h\u{9b}6n\x07o");
+        let f = draw(&mut v, &mut t);
+        for bad in [
+            &b"\x1b]"[..],
+            b"\x1b[2J",
+            b"\x1b[?1049h",
+            b"\x07",
+            b"\x9b",
+            b"\xc2\x9b",
+        ] {
+            assert!(!has(&f, bad), "{:?}", String::from_utf8_lossy(&f));
+        }
+        assert_eq!(t.callbacks().clipboard, 0);
+        let got = sb(&mut t);
+        assert_eq!(got.len(), 1, "{got:?}");
+        assert!(got[0].starts_with('n') && got[0].ends_with('o'), "{got:?}");
+        same_screen(&t, &reference(40, 6, &[b"agent"]));
+    }
+
+    // --- DASH-ATT-022: the terminal stays on its main screen --------------------------------
+
+    // @spec DASH-ATT-022, DASH-ATT-021
+    #[test]
+    fn att_022_history_reaches_the_scrollback_while_the_agent_is_on_its_alternate_screen() {
+        for enter in [&b"\x1b[?1049h"[..], b"\x1b[?47h", b"\x1b[?1047h"] {
+            let leave: Vec<u8> = {
+                let mut l = enter.to_vec();
+                *l.last_mut().unwrap() = b'l';
+                l
+            };
+            let name = String::from_utf8_lossy(enter).to_string();
+            let mut v = View::new(20, 5);
+            v.expect_history(0);
+            let mut t = term(20, 5);
+            v.out(b"main text\r\n");
+            draw(&mut v, &mut t);
+            v.history(&batch(0, &["m0", "m1"]));
+            draw(&mut v, &mut t);
+            // vim starts.
+            let mut vim = enter.to_vec();
+            vim.extend_from_slice(b"\x1b[H\x1b[Jvim screen\x1b[2;1H~");
+            v.out(&vim);
+            let f = draw(&mut v, &mut t);
+            assert!(!has(&f, enter), "{name}");
+            assert!(!t.screen().alternate_screen(), "{name}");
+            assert_eq!(
+                real_rows(&t),
+                vec!["vim screen", "~", "", "", STATUS],
+                "{name}"
+            );
+            // History while vim is up still goes into the scrollback.
+            v.history(&batch(2, &["a2", "a3", "a4", "a5", "a6", "a7"]));
+            draw(&mut v, &mut t);
+            assert!(!t.screen().alternate_screen(), "{name}");
+            assert_eq!(
+                sb(&mut t),
+                strs(&["m0", "m1", "a2", "a3", "a4", "a5", "a6", "a7"]),
+                "{name}"
+            );
+            assert_eq!(
+                real_rows(&t),
+                vec!["vim screen", "~", "", "", STATUS],
+                "{name}"
+            );
+            // vim quits: the main screen is back, the scrollback is untouched.
+            v.out(&leave);
+            let f = draw(&mut v, &mut t);
+            assert!(!has(&f, &leave), "{name}: the terminal never entered it");
+            assert!(!t.screen().alternate_screen(), "{name}");
+            assert_eq!(real_rows(&t)[4], STATUS, "{name}");
+            assert_eq!(real_rows(&t)[0], "main text", "{name}");
+            assert_eq!(sb(&mut t).len(), 8, "{name}");
+            same_screen(&t, &reference(20, 5, &[b"main text\r\n", &vim, &leave]));
+        }
+    }
+
+    // @spec DASH-ATT-022
+    #[test]
+    fn att_022_alternate_screen_sequences_never_reach_the_terminal() {
+        // Passes before history exists too: a guard that the scrollback work keeps it so.
+        let mut v = View::new(20, 5);
+        let mut t = term(20, 5);
+        for o in [
+            &b"\x1b[?1049h"[..],
+            b"\x1b[?1049l",
+            b"\x1b[?47h",
+            b"\x1b[?47l",
+            b"\x1b[?1047h\x1b[?1047l",
+            b"\x1b[?1049h\x1b[?1049l\x1b[?1049h",
+        ] {
+            v.out(o);
+            draw(&mut v, &mut t);
+            assert!(!t.screen().alternate_screen());
+        }
+    }
+
+    // --- DASH-ATT-024: never waits for history --------------------------------------------
+
+    /// An output, a resize before it, and the status line.
+    type Step = (&'static [u8], Option<(u16, u16)>, &'static str);
+
+    /// Frames of the same output, with and without `expect_history`, and no history arriving.
+    fn twin_frames(expect: Option<u64>) -> Vec<Vec<u8>> {
+        let steps: Vec<Step> = vec![
+            (b"hello\r\n", None, "st"),
+            (b"\x1b[1;31mred\x1b[0m world\r\n", None, "st"),
+            (b"", None, "st two"),
+            (b"\x1b]2;title\x07\x07", None, "st two"),
+            (b"\x1b[?2004h\x1b[?25l", None, "st two"),
+            (b"more\r\n", Some((30, 8)), "st two"),
+            (b"\x1b[?1049h\x1b[Hvim", None, "st"),
+            (b"\x1b[?1049l", None, "st"),
+            (b"x\x1b[3J", Some((12, 3)), "st"),
+            (b"", None, "st"),
+        ];
+        let mut v = View::new(20, 5);
+        if let Some(n) = expect {
+            v.expect_history(n);
+        }
+        let mut frames = vec![];
+        for (o, size, st) in steps {
+            if let Some((c, r)) = size {
+                v.resize(c, r);
+            }
+            v.out(o);
+            frames.push(v.frame(st));
+        }
+        frames
+    }
+
+    // @spec DASH-ATT-024
+    #[test]
+    fn att_024_without_history_frames_are_byte_identical_to_a_view_that_never_asked() {
+        let plain = twin_frames(None);
+        for n in [0, 5, u64::MAX] {
+            assert_eq!(twin_frames(Some(n)), plain, "expect_history({n})");
+        }
+        for f in &plain {
+            for bad in NEVER {
+                assert!(!has(f, bad));
+            }
+        }
+    }
+
+    // @spec DASH-ATT-024
+    #[test]
+    fn att_024_the_screen_is_drawn_at_once_whether_or_not_history_comes() {
+        let mut v = View::new(20, 5);
+        v.expect_history(0);
+        let mut t = term(20, 5);
+        v.out(b"drawn now");
+        draw(&mut v, &mut t);
+        assert_eq!(real_rows(&t), vec!["drawn now", "", "", "", STATUS]);
+        assert_eq!(t.screen().scrollback_len(), 0);
+        assert_eq!(v.history_next(), 0);
+        v.out(b"\r\nand more");
+        draw(&mut v, &mut t);
+        assert_eq!(real_rows(&t), vec!["drawn now", "and more", "", "", STATUS]);
+    }
+
+    // @spec DASH-ATT-024, DASH-ATT-021
+    #[test]
+    fn att_024_history_that_comes_after_frames_is_still_written() {
+        let mut v = View::new(20, 5);
+        v.expect_history(0);
+        let mut t = term(20, 5);
+        for i in 0..5 {
+            v.out(format!("o{i} ").as_bytes());
+            draw(&mut v, &mut t);
+        }
+        v.history(&batch(0, &["late0", "late1"]));
+        draw(&mut v, &mut t);
+        assert_eq!(sb(&mut t), strs(&["late0", "late1"]));
+        same_screen(&t, &reference(20, 5, &[b"o0 o1 o2 o3 o4 "]));
+    }
+
+    // --- DASH-PERF-010: a batch of 1 000 lines × 200 columns ------------------------------
+
+    /// 1 000 lines of 200 columns, a colour change every 10 columns, numbered from `from`.
+    fn colourful(from: u64) -> (History, Vec<String>) {
+        let mut lines = vec![];
+        let mut texts = vec![];
+        for i in 0..1000u64 {
+            let n = from + i;
+            let mut l = String::new();
+            let mut text = String::new();
+            for j in 0..20u64 {
+                let cell = format!("{:06}-{:02}-", n % 1_000_000, j);
+                l.push_str(&format!(
+                    "\x1b[38;5;{};48;5;{}m{cell}",
+                    (n + j) % 256,
+                    (n * 7 + j) % 256
+                ));
+                text.push_str(&cell);
+            }
+            l.push_str("\x1b[0m");
+            lines.push(l.into_bytes());
+            texts.push(text);
+        }
+        (History::Lines { from, lines }, texts)
+    }
+
+    /// The median time of 20 batches written (`history` and the frame that writes it), and the
+    /// last frame's bytes.
+    fn median_batch_ms(runs: usize) -> (f64, Vec<u8>, Vec<String>) {
+        let mut v = View::new(200, 50);
+        v.expect_history(0);
+        v.out(b"agent screen");
+        let _ = v.frame(STATUS);
+        let batches: Vec<(History, Vec<String>)> =
+            (0..runs as u64).map(|k| colourful(k * 1000)).collect();
+        let mut times = vec![];
+        let mut last = vec![];
+        for (h, _) in &batches {
+            let s = Instant::now();
+            v.history(h);
+            last = v.frame(STATUS);
+            times.push(s.elapsed().as_secs_f64() * 1e3);
+        }
+        times.sort_by(|a, b| a.partial_cmp(b).unwrap());
+        (times[runs / 2], last, batches.last().unwrap().1.clone())
+    }
+
+    fn check_last(last: &[u8], want: &[String]) {
+        let mut t = term(200, 50);
+        feed(&mut t, last);
+        let got = sb(&mut t);
+        assert_eq!(got.len(), 1000);
+        assert_eq!(got, want);
+    }
+
+    // @spec DASH-PERF-010
+    #[test]
+    #[ignore = "reference hardware, release build: make bench"]
+    fn perf_010_a_batch_of_1000_lines_of_200_columns_within_5ms() {
+        let (m, last, want) = median_batch_ms(20);
+        eprintln!(
+            "perf_010: history batch median {m:.2} ms ({} bytes)",
+            last.len()
+        );
+        check_last(&last, &want);
+        assert!(m < 5.0, "median {m:.2} ms");
+    }
+
+    #[test]
+    fn perf_010_a_batch_of_1000_lines_in_a_debug_build() {
+        // Not the bar (above); this catches a quadratic slip in any build, and checks the
+        // batch really was written.
+        let relax: f64 = std::env::var("MUZZLE_PERF_RELAX")
+            .ok()
+            .and_then(|v| v.parse().ok())
+            .unwrap_or(1.0);
+        let (m, last, want) = median_batch_ms(5);
+        check_last(&last, &want);
+        assert!(m <= 500.0 * relax, "median {m:.1} ms");
+    }
+}

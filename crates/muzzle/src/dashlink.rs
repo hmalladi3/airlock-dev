@@ -197,10 +197,11 @@ impl DashLink {
     }
     /// The agent's output for the attached terminal, fed to the screen model in the same
     /// order (DASH-ATT-003, -006).
-    pub fn output_fed(&self, bytes: &[u8], feed: impl FnOnce(&[u8])) {
+    pub fn output_fed(&self, bytes: &[u8], feed: impl FnOnce(&[u8]) -> Vec<crate::control::Fed>) {
         match self.ctl.read().unwrap_or_else(|e| e.into_inner()).as_ref() {
             Some(c) => c.output_fed(bytes, feed),
-            None => feed(bytes),
+            // Nothing to send it to: the history events are dropped (the lines stay kept).
+            None => drop(feed(bytes)),
         }
     }
     /// Bytes for the attached terminal only (the gate's overlay).

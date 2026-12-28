@@ -389,7 +389,9 @@ fn wire(m: &ClientMsg) -> Vec<u8> {
         }),
         ClientMsg::Stop => json!({"type": "stop"}),
         ClientMsg::Detach => json!({"type": "detach"}),
-        ClientMsg::Attach { cols, rows } => json!({"type": "attach", "cols": cols, "rows": rows}),
+        ClientMsg::Attach { cols, rows, .. } => {
+            json!({"type": "attach", "cols": cols, "rows": rows})
+        }
         ClientMsg::Resize { cols, rows } => json!({"type": "resize", "cols": cols, "rows": rows}),
         ClientMsg::In(b) => json!({"type": "in", "data": b64(b)}),
         other => return encode_client(other),
@@ -407,6 +409,7 @@ fn unwire(line: &[u8]) -> ServerMsg {
         "attached" => ServerMsg::Attached {
             cols: n("cols"),
             rows: n("rows"),
+            history: None,
         },
         "out" => ServerMsg::Out(
             base64::engine::general_purpose::STANDARD
@@ -681,7 +684,7 @@ fn proto_003_another_major_version_is_refused_naming_both() {
         let (code, msg) = c.error();
         assert_eq!(code, "version");
         assert!(
-            msg.contains(&format!("{}.{}", v.0, v.1)) && msg.contains("1.0"),
+            msg.contains(&format!("{}.{}", v.0, v.1)) && msg.contains("1.1"),
             "{msg}"
         );
         assert!(c.ends_within(wait()));
@@ -2239,9 +2242,13 @@ impl Rig {
     /// Attach: hello, welcome, attach; returns the client after `attached` and the repaint.
     fn attach(&self, role: Role, cols: u16, rows: u16) -> (Client, (u16, u16), Vec<u8>) {
         let (mut c, _) = self.hello_as(role);
-        c.send(&ClientMsg::Attach { cols, rows });
+        c.send(&ClientMsg::Attach {
+            cols,
+            rows,
+            history_from: None,
+        });
         let size = match c.recv().expect("attached") {
-            ServerMsg::Attached { cols, rows } => (cols, rows),
+            ServerMsg::Attached { cols, rows, .. } => (cols, rows),
             o => panic!("expected attached, got {o:?}"),
         };
         let paint = match c.recv().expect("repaint") {
@@ -2352,7 +2359,11 @@ fn att_002_a_session_that_isnt_detached_refuses_attach() {
     let r = rig();
     let p = Arc::new(Port::default());
     let (mut c, _) = r.client();
-    c.send(&ClientMsg::Attach { cols: 80, rows: 24 });
+    c.send(&ClientMsg::Attach {
+        cols: 80,
+        rows: 24,
+        history_from: None,
+    });
     assert_eq!(c.error().0, "not_attachable");
     assert!(c.ends_within(wait()));
     assert!(!r.c().attached());
@@ -2479,12 +2490,19 @@ fn att_003_attach_messages_on_a_connection_that_isnt_attached_are_protocol_error
 fn att_003_a_second_attach_on_the_same_connection_is_a_protocol_error() {
     let (r, p) = rig_det();
     let (mut c, _, _) = r.attach(Role::Dash, 80, 24);
-    c.send(&ClientMsg::Attach { cols: 90, rows: 30 });
-    let (out, end) = c.drain_out();
-    assert!(out.is_empty());
+    c.send(&ClientMsg::Attach {
+        cols: 90,
+        rows: 30,
+        history_from: None,
+    });
+    // DASH-ATT-003: `error {code: "protocol"}`, then the connection closes; nothing else.
+    let mut got = vec![];
+    while let Some(m) = c.recv() {
+        got.push(m);
+    }
     assert!(
-        end.is_none() || matches!(end, Some(ServerMsg::Detached { .. })),
-        "{end:?}"
+        matches!(&got[..], [ServerMsg::Error { code, .. }] if code == "protocol"),
+        "{got:?}"
     );
     assert_eq!(
         p.resizes(),
@@ -2909,7 +2927,11 @@ fn sec_007_connected_records_the_role() {
 #[test]
 fn sec_008_attach_stop_and_input_before_hello_do_nothing() {
     for m in [
-        ClientMsg::Attach { cols: 80, rows: 24 },
+        ClientMsg::Attach {
+            cols: 80,
+            rows: 24,
+            history_from: None,
+        },
         ClientMsg::In(b"rm -rf ~\r".to_vec()),
         ClientMsg::Resize { cols: 9, rows: 9 },
         ClientMsg::Stop,
@@ -2967,7 +2989,11 @@ fn sec_008_a_refused_peer_cannot_attach_or_stop() {
         *r.peers.0.lock().unwrap() = peer.clone();
         let mut c = r.raw();
         c.send(&hello(&r.tok));
-        c.send(&ClientMsg::Attach { cols: 80, rows: 24 });
+        c.send(&ClientMsg::Attach {
+            cols: 80,
+            rows: 24,
+            history_from: None,
+        });
         c.send(&ClientMsg::In(b"evil\r".to_vec()));
         c.send(&ClientMsg::Stop);
         let mut got = vec![];
@@ -2998,7 +3024,11 @@ fn sec_008_a_wrong_token_cannot_attach() {
     bad[0] ^= 0xff;
     let mut c = r.raw();
     c.send(&hello(&bad));
-    c.send(&ClientMsg::Attach { cols: 80, rows: 24 });
+    c.send(&ClientMsg::Attach {
+        cols: 80,
+        rows: 24,
+        history_from: None,
+    });
     c.send(&ClientMsg::In(b"evil\r".to_vec()));
     while let Some(m) = c.recv() {
         assert!(matches!(m, ServerMsg::Error { .. }), "{m:?}");

@@ -75,24 +75,34 @@ pub struct Attachment {
     pub key: DetachKey,
     view: View,
     filter: KeyFilter,
+    /// The history line number asked for (DASH-ATT-019).
+    from: u64,
+    /// Written before the first history lines, if any come (DASH-ATT-023's separator).
+    separator: Option<String>,
+    /// History lines were written into the terminal.
+    pub wrote_lines: bool,
 }
 
 impl Attachment {
-    /// Ask to attach on `stream` (hello already sent) for a terminal of `cols` × `rows`.
-    // @spec DASH-ATT-010
+    /// Ask to attach on `stream` (hello already sent) for a terminal of `cols` × `rows`, with
+    /// the history from line `history_from` on; `separator` is written before the first
+    /// history line, if one comes.
+    // @spec DASH-ATT-010, DASH-ATT-019, DASH-ATT-024
     pub fn start(
         mut stream: UnixStream,
-        id: &str,
-        name: &str,
-        sigil: &str,
+        (id, name, sigil): (&str, &str, &str),
         key: DetachKey,
         (cols, rows): (u16, u16),
+        history_from: u64,
+        separator: Option<String>,
     ) -> Attachment {
-        let view = View::new(cols, rows);
+        let mut view = View::new(cols, rows);
+        view.expect_history(history_from);
         let (pc, pr) = view.pty_size();
         let _ = stream.write_all(&proto::encode_client(&ClientMsg::Attach {
             cols: pc,
             rows: pr,
+            history_from: Some(history_from),
         }));
         Attachment {
             stream,
@@ -102,7 +112,15 @@ impl Attachment {
             key,
             view,
             filter: KeyFilter::new(key),
+            from: history_from,
+            separator,
+            wrote_lines: false,
         }
+    }
+    /// The number of the next history line not yet written: where to ask from next time
+    /// (DASH-ATT-023).
+    pub fn history_next(&self) -> u64 {
+        self.view.history_next()
     }
     /// Keys from the terminal; true when the detach key was among them (DASH-ATT-013).
     // @spec DASH-ATT-013
@@ -135,6 +153,29 @@ impl Attachment {
             None => Some(Finish::Gone),
             Some(ServerMsg::Out(b)) => {
                 self.view.out(&b);
+                None
+            }
+            // An `attached` without `history` is a session from before 1.1: no history comes
+            // (DASH-ATT-024). One with a number below what was asked sends all it keeps.
+            Some(ServerMsg::Attached {
+                history: Some(h), ..
+            }) => {
+                if self.from > h.next {
+                    self.view.expect_history(0);
+                }
+                None
+            }
+            // @spec DASH-ATT-021, DASH-ATT-023
+            Some(ServerMsg::History(h)) => {
+                if let proto::History::Lines { lines, .. } = &h
+                    && !lines.is_empty()
+                {
+                    if let Some(sep) = self.separator.take() {
+                        self.view.note(&sep);
+                    }
+                    self.wrote_lines = true;
+                }
+                self.view.history(&h);
                 None
             }
             Some(ServerMsg::Detached { reason, exit }) => Some(Finish::Detached(reason, exit)),
@@ -228,10 +269,40 @@ pub fn term_size() -> (u16, u16) {
 }
 
 /// Stops a stdin reader from taking keys while another process owns the terminal.
-#[derive(Default)]
 pub struct Pause {
     pub want: std::sync::atomic::AtomicBool,
     pub parked: std::sync::atomic::AtomicBool,
+    /// Wakes the reader when `want` changes, so it waits on stdin without polling.
+    wake: Option<(std::os::fd::OwnedFd, std::os::fd::OwnedFd)>,
+}
+
+impl Default for Pause {
+    fn default() -> Pause {
+        use std::os::fd::FromRawFd;
+        let mut p = [0i32; 2];
+        // SAFETY: pipe fills two fds, which become ours.
+        let wake = (unsafe { libc::pipe(p.as_mut_ptr()) } == 0).then(|| {
+            for fd in p {
+                // SAFETY: fd is ours.
+                unsafe {
+                    libc::fcntl(fd, libc::F_SETFD, libc::FD_CLOEXEC);
+                    libc::fcntl(fd, libc::F_SETFL, libc::O_NONBLOCK);
+                }
+            }
+            // SAFETY: both fds were just created and are owned by nothing else.
+            unsafe {
+                (
+                    std::os::fd::OwnedFd::from_raw_fd(p[0]),
+                    std::os::fd::OwnedFd::from_raw_fd(p[1]),
+                )
+            }
+        });
+        Pause {
+            want: Default::default(),
+            parked: Default::default(),
+            wake,
+        }
+    }
 }
 
 impl Pause {
@@ -239,6 +310,7 @@ impl Pause {
     pub fn hold(&self) {
         use std::sync::atomic::Ordering::SeqCst;
         self.want.store(true, SeqCst);
+        self.poke();
         let t0 = std::time::Instant::now();
         while !self.parked.load(SeqCst) && t0.elapsed() < std::time::Duration::from_secs(1) {
             std::thread::sleep(std::time::Duration::from_millis(5));
@@ -246,6 +318,42 @@ impl Pause {
     }
     pub fn release(&self) {
         self.want.store(false, std::sync::atomic::Ordering::SeqCst);
+        self.poke();
+    }
+    fn poke(&self) {
+        use std::os::fd::AsRawFd;
+        if let Some((_, w)) = &self.wake {
+            // SAFETY: writes one byte; a full pipe already holds a wake-up.
+            unsafe { libc::write(w.as_raw_fd(), b"w".as_ptr().cast(), 1) };
+        }
+    }
+    /// Wait until `fd` (if any) is readable or `want` may have changed; returns whether `fd` is.
+    fn wait(&self, fd: Option<i32>, fallback_ms: i32) -> bool {
+        use std::os::fd::AsRawFd;
+        let wake = self.wake.as_ref().map(|(r, _)| r.as_raw_fd());
+        let mut p: Vec<libc::pollfd> = fd
+            .into_iter()
+            .chain(wake)
+            .map(|fd| libc::pollfd {
+                fd,
+                events: libc::POLLIN,
+                revents: 0,
+            })
+            .collect();
+        let timeout = if wake.is_some() { -1 } else { fallback_ms };
+        // SAFETY: p holds p.len() pollfds.
+        let n = unsafe { libc::poll(p.as_mut_ptr(), p.len() as libc::nfds_t, timeout) };
+        if n <= 0 {
+            return false;
+        }
+        if let Some(w) = wake
+            && p.last().is_some_and(|x| x.revents != 0)
+        {
+            let mut b = [0u8; 64];
+            // SAFETY: reads into b from our nonblocking pipe.
+            while unsafe { libc::read(w, b.as_mut_ptr().cast(), b.len()) } > 0 {}
+        }
+        fd.is_some() && p[0].revents != 0
     }
 }
 
@@ -260,18 +368,11 @@ pub fn stdin_bytes(
         loop {
             if pause.want.load(SeqCst) {
                 pause.parked.store(true, SeqCst);
-                std::thread::sleep(std::time::Duration::from_millis(10));
+                pause.wait(None, 10);
                 continue;
             }
             pause.parked.store(false, SeqCst);
-            let mut pfd = libc::pollfd {
-                fd: 0,
-                events: libc::POLLIN,
-                revents: 0,
-            };
-            // SAFETY: one pollfd.
-            let n = unsafe { libc::poll(&mut pfd, 1, 50) };
-            if n <= 0 || pause.want.load(SeqCst) {
+            if !pause.wait(Some(0), 50) || pause.want.load(SeqCst) {
                 continue;
             }
             // SAFETY: reads into buf.
@@ -393,8 +494,17 @@ pub fn main(state_dir: &Path, config_dir: &Path, target: &str, inside_session: b
         }
     };
     let mut out = std::io::stdout();
-    let _ = out.write_all(b"\x1b[?1049h");
-    let mut att = Attachment::start(stream, &me.session, &me.name, &me.sigil, key, term_size());
+    // The terminal stays on its main screen, so history goes into its scrollback (DASH-ATT-022);
+    // all of it, with no separator (DASH-ATT-023).
+    // @spec DASH-ATT-022, DASH-ATT-023
+    let mut att = Attachment::start(
+        stream,
+        (&me.session, &me.name, &me.sigil),
+        key,
+        term_size(),
+        0,
+        None,
+    );
     let mut model = super::model::Model::new();
     let status = |m: &super::model::Model| {
         super::attach::status_line(
@@ -468,7 +578,6 @@ pub fn main(state_dir: &Path, config_dir: &Path, target: &str, inside_session: b
         }
     };
     let _ = out.write_all(RESET);
-    let _ = out.write_all(b"\x1b[?1049l");
     let _ = out.flush();
     drop(raw);
     att.close();

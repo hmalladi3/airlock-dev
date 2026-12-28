@@ -144,6 +144,8 @@ pub const QUEUE_CAP: usize = 32;
 
 /// How often blocked threads re-check cancellation and state.
 const POLL: Duration = Duration::from_millis(20);
+/// The prompt thread's fallback wake-up while idle.
+const WORKER_IDLE_WAIT: Duration = Duration::from_secs(1);
 
 /// A resolved prompt: the verdict, and the outcome recorded in `gate.decision`.
 #[derive(Debug, Clone)]
@@ -468,6 +470,8 @@ impl Inner {
                 st.flood_on = true;
                 st.events.push(SinkEv::Flood(true));
             }
+            // The prompt thread times the flood guard's end.
+            self.cv.notify_all();
             drop(st);
             self.emit();
             st = self.lock();
@@ -650,9 +654,16 @@ impl Inner {
                 {
                     break;
                 }
+                // Every change it waits for notifies `cv`; the flood guard's end is timed.
+                let wait = match st.flood_until {
+                    Some(u) if st.flood_on => u
+                        .saturating_duration_since(Instant::now())
+                        .min(WORKER_IDLE_WAIT),
+                    _ => WORKER_IDLE_WAIT,
+                };
                 st = self
                     .cv
-                    .wait_timeout(st, Duration::from_millis(200))
+                    .wait_timeout(st, wait)
                     .unwrap_or_else(|e| e.into_inner())
                     .0;
             }

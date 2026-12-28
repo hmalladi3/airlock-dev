@@ -1,7 +1,7 @@
 //! The control socket's wire format (DASH-PROTO): UTF-8 JSON objects, one per line.
 
 /// The protocol version (major, minor). A different major is refused (DASH-PROTO-003).
-pub const VERSION: (u32, u32) = (1, 0);
+pub const VERSION: (u32, u32) = (1, 1);
 /// The longest line accepted, newline excluded (DASH-PROTO-001).
 pub const MAX_LINE: usize = 64 * 1024;
 
@@ -55,6 +55,9 @@ pub enum ClientMsg {
     Attach {
         cols: u16,
         rows: u16,
+        /// The first history line the client doesn't have; `None`: it wants no history
+        /// (DASH-ATT-019).
+        history_from: Option<u64>,
     },
     /// Terminal input for the agent's pty (DASH-ATT-003).
     In(Vec<u8>),
@@ -203,7 +206,11 @@ pub enum ServerMsg {
     Attached {
         cols: u16,
         rows: u16,
+        /// The kept history's range, when the attach asked for history (DASH-ATT-019).
+        history: Option<HistRange>,
     },
+    /// History lines, or the agent's erase-scrollback (DASH-ATT-019, -020).
+    History(History),
     /// The agent's terminal output (DASH-ATT-003).
     Out(Vec<u8>),
     /// The attach ended: `client`, `taken_over` or `ended`; `exit` when ended (DASH-ATT-008).
@@ -448,6 +455,10 @@ pub fn parse_client(line: &[u8]) -> Result<ClientMsg, ProtoError> {
         "attach" => Ok(ClientMsg::Attach {
             cols: get_u16(&o, "cols")?,
             rows: get_u16(&o, "rows")?,
+            history_from: match o.get("history_from") {
+                None => None,
+                Some(_) => Some(get_u64(&o, "history_from")?),
+            },
         }),
         "resize" => Ok(ClientMsg::Resize {
             cols: get_u16(&o, "cols")?,
@@ -459,9 +470,21 @@ pub fn parse_client(line: &[u8]) -> Result<ClientMsg, ProtoError> {
 }
 
 fn line(v: Value) -> Vec<u8> {
-    let mut b = serde_json::to_vec(&v).expect("JSON values serialize");
+    sized_line(v, 128)
+}
+
+/// A line written into a buffer of about its size: a large one grown by doubling would take
+/// up to twice it (DASH-PERF-011).
+fn sized_line(v: Value, size: usize) -> Vec<u8> {
+    let mut b = Vec::with_capacity(size);
+    serde_json::to_writer(&mut b, &v).expect("JSON values serialize");
     b.push(b'\n');
     b
+}
+
+/// The length of `n` bytes in base64, padded.
+fn b64_len(n: usize) -> usize {
+    n.div_ceil(3) * 4
 }
 
 /// One client message as a line, newline included.
@@ -493,7 +516,17 @@ pub fn encode_client(m: &ClientMsg) -> Vec<u8> {
         ClientMsg::FloodOverride => json!({"type": "flood_override"}),
         ClientMsg::Stop => json!({"type": "stop"}),
         ClientMsg::Detach => json!({"type": "detach"}),
-        ClientMsg::Attach { cols, rows } => json!({"type": "attach", "cols": cols, "rows": rows}),
+        ClientMsg::Attach {
+            cols,
+            rows,
+            history_from,
+        } => {
+            let mut v = json!({"type": "attach", "cols": cols, "rows": rows});
+            if let Some(n) = history_from {
+                v["history_from"] = json!(n);
+            }
+            v
+        }
         ClientMsg::Resize { cols, rows } => json!({"type": "resize", "cols": cols, "rows": rows}),
         ClientMsg::In(b) => json!({"type": "in", "data": B64.encode(b)}),
     })
@@ -670,76 +703,120 @@ fn activity_from(o: &Map<String, Value>) -> Result<Option<Section>, ProtoError> 
 /// One server message as a line, newline included.
 // @spec DASH-PROTO-005
 pub fn encode_server(m: &ServerMsg) -> Vec<u8> {
-    line(match m {
-        ServerMsg::Welcome {
-            version,
-            facts,
-            section,
-            detail,
-            activity,
-            prompts,
-            attention,
-            feed,
-        } => with_activity(
-            json!({
-                "type": "welcome",
-                "version": version_str(*version),
-                "facts": facts_value(facts),
-                "section": section.as_str(),
-                "detail": detail,
-                "prompts": prompts.iter().map(prompt_value).collect::<Vec<_>>(),
-                "attention": attention_value(attention),
-                "feed": feed.iter().map(feed_value).collect::<Vec<_>>(),
-            }),
-            *activity,
-        ),
-        ServerMsg::PromptOpen(p) => {
-            let mut o = Map::new();
-            o.insert("type".into(), json!("prompt.open"));
-            prompt_fields(p, &mut o);
-            Value::Object(o)
-        }
-        ServerMsg::PromptClose { id, outcome, via } => {
-            json!({"type": "prompt.close", "id": id, "outcome": outcome, "via": via.as_str()})
-        }
-        ServerMsg::Feed(e) => {
-            let mut o = Map::new();
-            o.insert("type".into(), json!("feed"));
-            feed_fields(e, &mut o);
-            Value::Object(o)
-        }
-        ServerMsg::Status {
-            section,
-            detail,
-            activity,
-            attention,
-        } => with_activity(
-            json!({
-                "type": "status", "section": section.as_str(), "detail": detail,
-                "attention": attention_value(attention),
-            }),
-            *activity,
-        ),
-        ServerMsg::Renamed { name, desc } => json!({"type": "renamed", "name": name, "desc": desc}),
-        ServerMsg::Ended { exit, summary } => {
-            let mut s = json!({"allowed": summary.allowed, "denied": summary.denied, "prompts": summary.prompts});
-            if let Some(g) = summary.guard {
-                s["guard"] = json!({"quarantined": g.quarantined, "reverted": g.reverted});
+    // The base64 data, and room for the rest.
+    let size = 128
+        + match m {
+            ServerMsg::Out(b) => b64_len(b.len()),
+            ServerMsg::History(History::Lines { lines, .. }) => {
+                lines.iter().map(|l| b64_len(l.len()) + 3).sum()
             }
-            json!({"type": "ended", "exit": exit, "summary": s})
-        }
-        ServerMsg::Error { code, message } => {
-            json!({"type": "error", "code": code, "message": message})
-        }
-        ServerMsg::Attached { cols, rows } => {
-            json!({"type": "attached", "cols": cols, "rows": rows})
-        }
-        ServerMsg::Out(b) => json!({"type": "out", "data": B64.encode(b)}),
-        ServerMsg::Detached { reason, exit } => match exit {
-            Some(e) => json!({"type": "detached", "reason": reason, "exit": e}),
-            None => json!({"type": "detached", "reason": reason}),
+            _ => 0,
+        };
+    sized_line(
+        match m {
+            ServerMsg::Welcome {
+                version,
+                facts,
+                section,
+                detail,
+                activity,
+                prompts,
+                attention,
+                feed,
+            } => with_activity(
+                json!({
+                    "type": "welcome",
+                    "version": version_str(*version),
+                    "facts": facts_value(facts),
+                    "section": section.as_str(),
+                    "detail": detail,
+                    "prompts": prompts.iter().map(prompt_value).collect::<Vec<_>>(),
+                    "attention": attention_value(attention),
+                    "feed": feed.iter().map(feed_value).collect::<Vec<_>>(),
+                }),
+                *activity,
+            ),
+            ServerMsg::PromptOpen(p) => {
+                let mut o = Map::new();
+                o.insert("type".into(), json!("prompt.open"));
+                prompt_fields(p, &mut o);
+                Value::Object(o)
+            }
+            ServerMsg::PromptClose { id, outcome, via } => {
+                json!({"type": "prompt.close", "id": id, "outcome": outcome, "via": via.as_str()})
+            }
+            ServerMsg::Feed(e) => {
+                let mut o = Map::new();
+                o.insert("type".into(), json!("feed"));
+                feed_fields(e, &mut o);
+                Value::Object(o)
+            }
+            ServerMsg::Status {
+                section,
+                detail,
+                activity,
+                attention,
+            } => with_activity(
+                json!({
+                    "type": "status", "section": section.as_str(), "detail": detail,
+                    "attention": attention_value(attention),
+                }),
+                *activity,
+            ),
+            ServerMsg::Renamed { name, desc } => {
+                json!({"type": "renamed", "name": name, "desc": desc})
+            }
+            ServerMsg::Ended { exit, summary } => {
+                let mut s = json!({"allowed": summary.allowed, "denied": summary.denied, "prompts": summary.prompts});
+                if let Some(g) = summary.guard {
+                    s["guard"] = json!({"quarantined": g.quarantined, "reverted": g.reverted});
+                }
+                json!({"type": "ended", "exit": exit, "summary": s})
+            }
+            ServerMsg::Error { code, message } => {
+                json!({"type": "error", "code": code, "message": message})
+            }
+            ServerMsg::Attached {
+                cols,
+                rows,
+                history,
+            } => {
+                let mut v = json!({"type": "attached", "cols": cols, "rows": rows});
+                if let Some(h) = history {
+                    v["history"] = json!({"oldest": h.oldest, "next": h.next});
+                }
+                v
+            }
+            ServerMsg::History(History::Lines { from, lines }) => json!({
+                "type": "history",
+                "from": from,
+                "lines": lines.iter().map(|l| B64.encode(l)).collect::<Vec<_>>(),
+            }),
+            ServerMsg::History(History::Cleared) => json!({"type": "history", "cleared": true}),
+            ServerMsg::Out(b) => json!({"type": "out", "data": B64.encode(b)}),
+            ServerMsg::Detached { reason, exit } => match exit {
+                Some(e) => json!({"type": "detached", "reason": reason, "exit": e}),
+                None => json!({"type": "detached", "reason": reason}),
+            },
         },
-    })
+        size,
+    )
+}
+
+/// The kept history: the oldest kept line's number and the next one's (DASH-ATT-019).
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct HistRange {
+    pub oldest: u64,
+    pub next: u64,
+}
+
+/// A `history` message (DASH-ATT-019, -020).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum History {
+    /// Lines numbered `from`, `from + 1`, …: each a line's text with SGR attributes only.
+    Lines { from: u64, lines: Vec<Vec<u8>> },
+    /// The agent erased its scrollback (`CSI 3 J`).
+    Cleared,
 }
 
 /// Parse one server line (without its newline): the dash's side.
@@ -821,6 +898,33 @@ pub fn parse_server(line: &[u8]) -> Result<ServerMsg, ProtoError> {
         "attached" => ServerMsg::Attached {
             cols: get_u16(&o, "cols")?,
             rows: get_u16(&o, "rows")?,
+            history: match o.get("history") {
+                None => None,
+                Some(Value::Object(h)) => Some(HistRange {
+                    oldest: get_u64(h, "oldest").map_err(|_| ProtoError::BadField("history"))?,
+                    next: get_u64(h, "next").map_err(|_| ProtoError::BadField("history"))?,
+                }),
+                Some(_) => return Err(ProtoError::BadField("history")),
+            },
+        },
+        "history" => match o.get("cleared") {
+            Some(Value::Bool(true)) => ServerMsg::History(History::Cleared),
+            Some(_) => return Err(ProtoError::BadField("cleared")),
+            None => {
+                let from = get_u64(&o, "from")?;
+                let lines = match o.get("lines") {
+                    Some(Value::Array(a)) => a
+                        .iter()
+                        .map(|v| {
+                            v.as_str()
+                                .and_then(|s| B64.decode(s).ok())
+                                .ok_or(ProtoError::BadField("lines"))
+                        })
+                        .collect::<Result<Vec<_>, _>>()?,
+                    _ => return Err(ProtoError::BadField("lines")),
+                };
+                ServerMsg::History(History::Lines { from, lines })
+            }
         },
         "out" => ServerMsg::Out(get_b64(&o, "data")?),
         "detached" => ServerMsg::Detached {

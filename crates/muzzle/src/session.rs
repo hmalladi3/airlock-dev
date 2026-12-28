@@ -34,7 +34,7 @@ use sandbox_core::policy::{
 use sandbox_core::proc::exit::AgentOutcome;
 use sandbox_core::proc::lifecycle::{self, ShutdownConfig, ShutdownHooks, Tracker};
 use sandbox_core::proc::pty::{self, Relay, RelayEvent, TerminalGuard};
-use sandbox_core::proc::signals::{self, SignalAction, SignalWaiter};
+use sandbox_core::proc::signals::{self, SignalAction, SignalWaiter, Waker};
 use sandbox_core::proc::spawn::{self, ChildStage, Command, SpawnError, SpawnOptions};
 use sandbox_core::spec::SandboxSpec;
 
@@ -401,6 +401,9 @@ impl Reviewer for TerminalReviewer {
     }
 }
 
+/// The supervise loop's fallback wake-up when nothing happens: every event it handles wakes it.
+const IDLE_WAIT: Duration = Duration::from_secs(1);
+
 /// Requests from GATE's prompt thread to the relay on the main thread.
 enum OverlayReq {
     Open,
@@ -418,6 +421,8 @@ type OverlayCall = (OverlayReq, Sender<Option<Vec<u8>>>);
 /// GATE's overlay over the pty relay: each call is carried out by the main loop.
 struct OverlayBridge {
     tx: Mutex<Sender<OverlayCall>>,
+    /// Wakes the supervise loop, which carries out the call.
+    waker: Option<Waker>,
 }
 
 impl OverlayBridge {
@@ -431,6 +436,9 @@ impl OverlayBridge {
             .is_err()
         {
             return None;
+        }
+        if let Some(w) = &self.waker {
+            w.wake();
         }
         rrx.recv().ok().flatten()
     }
@@ -2016,11 +2024,17 @@ fn run_session(args: RunArgs, env: SessionEnv) -> i32 {
     let broker = Arc::new(Broker::new(creds.clone(), &key, resolver, hub.clone()));
     *hub.broker.lock().unwrap_or_else(|e| e.into_inner()) = Some(broker.clone());
     let unknown_deny = policy.network.unknown == Unknown::Deny;
+    // The supervise loop blocks on this: signals, and wake-ups from stop and overlay calls.
+    let mut waiter = SignalWaiter::new().ok();
+    let waker = waiter.as_ref().map(SignalWaiter::waker);
     let overlay_rx: Option<Receiver<OverlayCall>>;
     let overlay: Arc<dyn Overlay> = if terminal_pty {
         let (tx, rx) = channel();
         overlay_rx = Some(rx);
-        Arc::new(OverlayBridge { tx: Mutex::new(tx) })
+        Arc::new(OverlayBridge {
+            tx: Mutex::new(tx),
+            waker: waker.clone(),
+        })
     } else if let Some(dp) = &detached_pty {
         overlay_rx = None;
         Arc::new(crate::detach::DetachedOverlay(dp.clone()))
@@ -2087,8 +2101,13 @@ fn run_session(args: RunArgs, env: SessionEnv) -> i32 {
             last: Mutex::new(vec![]),
             agent: agent_pid.clone(),
             stop: {
-                let s = stop_requested.clone();
-                Box::new(move |_pid| s.store(true, Ordering::SeqCst))
+                let (s, w) = (stop_requested.clone(), waker.clone());
+                Box::new(move |_pid| {
+                    s.store(true, Ordering::SeqCst);
+                    if let Some(w) = &w {
+                        w.wake();
+                    }
+                })
             },
             // @spec GATE-Q-012, CLI-INT-003
             attach_changed: {
@@ -2474,12 +2493,40 @@ fn run_session(args: RunArgs, env: SessionEnv) -> i32 {
     // A detached session's master is read by its own threads (PROC-PTY-010).
     let mut relay = master.filter(|_| terminal_pty).map(|m| Relay::new(0, 1, m));
     let mut stopped = false;
-    let mut waiter = SignalWaiter::new().ok();
     let mut paused = false;
+    // Tracker events wake the loop too (macOS: the tracker's kqueue); if they can't, it polls.
+    #[cfg(target_os = "macos")]
+    let watched = waiter
+        .as_ref()
+        .is_some_and(|w| w.watch_fd(tracker.fd()).is_ok());
+    #[cfg(target_os = "linux")]
+    let watched = true;
+    let wake_fds = waiter
+        .as_ref()
+        .map(SignalWaiter::poll_fds)
+        .unwrap_or_default();
     loop {
+        // Block until something happens: a signal (the agent's exit included, as SIGCHLD), a
+        // wake-up (stop, an overlay call), terminal I/O or a tracker event; the timeout is only a
+        // fallback, or the next ledger sample (PROC-TRACK-006).
+        let wait = if waiter.is_none() || !watched {
+            Duration::from_millis(10)
+        } else {
+            #[cfg(target_os = "macos")]
+            {
+                tracker.until_sample().min(IDLE_WAIT)
+            }
+            #[cfg(target_os = "linux")]
+            IDLE_WAIT
+        };
+        // Whether the signal wait below blocks: not after the relay already waited.
+        let mut block = relay.is_none();
         if let Some(r) = relay.as_mut() {
-            if let Ok(RelayEvent::InputEof) = r.pump(Duration::from_millis(10)) {
-                break;
+            match r.pump_with(wait, &wake_fds) {
+                Ok(RelayEvent::InputEof) => break,
+                // The master hung up: the relay returns at once from now on.
+                Ok(RelayEvent::Hangup) => block = true,
+                _ => {}
             }
             if let Some(rx) = &overlay_rx {
                 while let Ok((req, reply)) = rx.try_recv() {
@@ -2520,14 +2567,21 @@ fn run_session(args: RunArgs, env: SessionEnv) -> i32 {
         }
         #[cfg(target_os = "macos")]
         {
-            let _ = tracker.poll(Duration::from_millis(if relay.is_some() { 0 } else { 10 }));
+            let _ = tracker.poll(Duration::ZERO);
             *loopback.tracked.lock().unwrap_or_else(|e| e.into_inner()) = tracker.tracked();
         }
-        let sig = waiter.as_mut().and_then(|w| {
-            w.next(Duration::from_millis(if relay.is_some() { 0 } else { 10 }))
+        let sig = match waiter.as_mut() {
+            Some(w) => w
+                .next(if block { wait } else { Duration::ZERO })
                 .ok()
-                .flatten()
-        });
+                .flatten(),
+            None => {
+                if block {
+                    std::thread::sleep(wait);
+                }
+                None
+            }
+        };
         let mut stop = false;
         // @spec DASH-STOP-001
         if !stopped && stop_requested.load(Ordering::SeqCst) {

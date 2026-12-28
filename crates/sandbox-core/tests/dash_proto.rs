@@ -423,9 +423,11 @@ fn proto_001_encodes_answer_rename_ack_and_override_as_specified() {
     );
 }
 
+// @spec DASH-ATT-019
 #[test]
-fn proto_001_version_is_1_0() {
-    assert_eq!(VERSION, (1, 0));
+fn att_019_protocol_version_is_1_1() {
+    // History (DASH-ATT-019) is protocol minor version 1: the version is 1.1.
+    assert_eq!(VERSION, (1, 1));
     assert_eq!(MAX_LINE, 65_536);
 }
 
@@ -592,7 +594,7 @@ fn proto_005_welcome_on_the_wire() {
         v,
         json!({
             "type": "welcome",
-            "version": "1.0",
+            "version": "1.1",
             "facts": {
                 "session": "01MAKJ2BQRVWVTTW2DKAQWRT6G", "sigil": "K7QF", "name": "rustcli",
                 "desc": "builds tmstat", "project": "/Users/dev/repo", "agent": "claude",
@@ -796,7 +798,8 @@ fn proto_001_parses_attach_and_resize_sizes() {
         parse(json!({"type": "attach", "cols": 120, "rows": 39})).unwrap(),
         ClientMsg::Attach {
             cols: 120,
-            rows: 39
+            rows: 39,
+            history_from: None
         }
     );
     assert_eq!(
@@ -808,7 +811,8 @@ fn proto_001_parses_attach_and_resize_sizes() {
         parse(json!({"type": "attach", "cols": 0, "rows": 65535})).unwrap(),
         ClientMsg::Attach {
             cols: 0,
-            rows: 65535
+            rows: 65535,
+            history_from: None
         }
     );
 }
@@ -896,6 +900,7 @@ fn proto_001_new_client_messages_round_trip_as_single_lines() {
         ClientMsg::Attach {
             cols: 500,
             rows: 200,
+            history_from: None,
         },
         ClientMsg::In(b"\x1b[A\r\n\x00\xff".to_vec()),
         ClientMsg::In(vec![]),
@@ -928,7 +933,8 @@ fn proto_001_new_client_messages_on_the_wire() {
     assert_eq!(
         line_json(&encode_client(&ClientMsg::Attach {
             cols: 120,
-            rows: 39
+            rows: 39,
+            history_from: None,
         })),
         json!({"type": "attach", "cols": 120, "rows": 39})
     );
@@ -948,7 +954,8 @@ fn att_server_messages_on_the_wire() {
     assert_eq!(
         line_json(&encode_server(&ServerMsg::Attached {
             cols: 120,
-            rows: 39
+            rows: 39,
+            history: None,
         })),
         json!({"type": "attached", "cols": 120, "rows": 39})
     );
@@ -991,7 +998,11 @@ fn att_server_messages_on_the_wire() {
 #[test]
 fn att_server_messages_round_trip() {
     let all = vec![
-        ServerMsg::Attached { cols: 2, rows: 1 },
+        ServerMsg::Attached {
+            cols: 2,
+            rows: 1,
+            history: None,
+        },
         ServerMsg::Out((0u8..=255).collect()),
         ServerMsg::Out(vec![]),
         ServerMsg::Detached {
@@ -1216,4 +1227,464 @@ fn stat_007_welcome_without_activity_leaves_the_key_out() {
             assert_eq!(parse_server(&b[..b.len() - 1]).unwrap(), m, "round trip");
         }
     }
+}
+
+// ---------------------------------------------------------------------------------------------
+// DASH-ATT-019, -020: history on the wire
+
+/// An `attach` of 80 × 24 with `history_from` set to `v`.
+fn attach_with(v: Value) -> Result<ClientMsg, ProtoError> {
+    parse(json!({"type": "attach", "cols": 80, "rows": 24, "history_from": v}))
+}
+
+fn attach_from(n: Option<u64>) -> ClientMsg {
+    ClientMsg::Attach {
+        cols: 80,
+        rows: 24,
+        history_from: n,
+    }
+}
+
+fn server(v: Value) -> Result<ServerMsg, ProtoError> {
+    parse_server(v.to_string().as_bytes())
+}
+
+fn wire_server(m: &ServerMsg) -> Value {
+    line_json(&encode_server(m))
+}
+
+fn round_trip_server(m: &ServerMsg) -> ServerMsg {
+    let line = encode_server(m);
+    parse_server(&line[..line.len() - 1]).unwrap()
+}
+
+fn round_trip_client(m: &ClientMsg) -> ClientMsg {
+    let line = encode_client(m);
+    assert_eq!(line.last(), Some(&b'\n'));
+    assert!(!line[..line.len() - 1].contains(&b'\n'));
+    parse_client(&line[..line.len() - 1]).unwrap()
+}
+
+// @spec DASH-ATT-019
+#[test]
+fn att_019_attach_parses_history_from_0_through_u64_max() {
+    for n in [0u64, 1, 999, 1000, 4096, 1 << 53, u64::MAX - 1, u64::MAX] {
+        assert_eq!(attach_with(json!(n)).unwrap(), attach_from(Some(n)), "{n}");
+    }
+    // The largest value, as raw text on the wire.
+    let raw = br#"{"type":"attach","cols":80,"rows":24,"history_from":18446744073709551615}"#;
+    assert_eq!(parse_client(raw).unwrap(), attach_from(Some(u64::MAX)));
+}
+
+// @spec DASH-ATT-019, DASH-ATT-024
+#[test]
+fn att_019_attach_without_history_from_is_an_old_client_wanting_none() {
+    assert_eq!(
+        parse(json!({"type": "attach", "cols": 80, "rows": 24})).unwrap(),
+        attach_from(None)
+    );
+}
+
+// @spec DASH-ATT-019
+#[test]
+fn att_019_attach_refuses_a_history_from_that_is_not_a_non_negative_integer() {
+    for bad in [
+        json!(-1),
+        json!(i64::MIN),
+        json!(1.5),
+        json!(1.0),
+        json!(0.0),
+        json!(1e3),
+        json!("5"),
+        json!(""),
+        json!(null),
+        json!(true),
+        json!(false),
+        json!([0]),
+        json!({"n": 0}),
+    ] {
+        assert_eq!(
+            attach_with(bad.clone()),
+            Err(ProtoError::BadField("history_from")),
+            "{bad}"
+        );
+    }
+    // One past u64::MAX and an exponent form, as raw text: not a u64.
+    for raw in [
+        r#"{"type":"attach","cols":80,"rows":24,"history_from":18446744073709551616}"#,
+        r#"{"type":"attach","cols":80,"rows":24,"history_from":1E2}"#,
+        r#"{"type":"attach","cols":80,"rows":24,"history_from":-0.5}"#,
+    ] {
+        assert_eq!(
+            parse_client(raw.as_bytes()),
+            Err(ProtoError::BadField("history_from")),
+            "{raw}"
+        );
+    }
+}
+
+// @spec DASH-ATT-019
+#[test]
+fn att_019_attach_with_history_from_still_checks_its_sizes() {
+    assert_eq!(
+        parse(json!({"type": "attach", "cols": -1, "rows": 24, "history_from": 0})),
+        Err(ProtoError::BadField("cols"))
+    );
+    assert_eq!(
+        parse(json!({"type": "attach", "cols": 80, "history_from": 0})),
+        Err(ProtoError::BadField("rows"))
+    );
+}
+
+// @spec DASH-ATT-019
+#[test]
+fn att_019_attach_ignores_unknown_extra_fields() {
+    assert_eq!(
+        parse(
+            json!({"type": "attach", "cols": 80, "rows": 24, "history_from": 3,
+                     "history_to": 9, "x": [1, 2]})
+        )
+        .unwrap(),
+        attach_from(Some(3))
+    );
+}
+
+// @spec DASH-ATT-019
+#[test]
+fn att_019_attach_encodes_history_from_only_when_given() {
+    assert_eq!(
+        line_json(&encode_client(&ClientMsg::Attach {
+            cols: 120,
+            rows: 39,
+            history_from: Some(0)
+        })),
+        json!({"type": "attach", "cols": 120, "rows": 39, "history_from": 0})
+    );
+    assert_eq!(
+        line_json(&encode_client(&ClientMsg::Attach {
+            cols: 120,
+            rows: 39,
+            history_from: Some(1499)
+        })),
+        json!({"type": "attach", "cols": 120, "rows": 39, "history_from": 1499})
+    );
+    let max = encode_client(&ClientMsg::Attach {
+        cols: 2,
+        rows: 1,
+        history_from: Some(u64::MAX),
+    });
+    assert_eq!(
+        line_json(&max),
+        json!({"type": "attach", "cols": 2, "rows": 1, "history_from": u64::MAX})
+    );
+    assert!(
+        String::from_utf8(max)
+            .unwrap()
+            .contains("18446744073709551615"),
+        "u64::MAX is written as an integer"
+    );
+    // None: the key is left out, so an old session sees the attach it knows.
+    let none = line_json(&encode_client(&attach_from(None)));
+    assert_eq!(none, json!({"type": "attach", "cols": 80, "rows": 24}));
+    assert!(none.get("history_from").is_none());
+}
+
+// @spec DASH-ATT-019
+#[test]
+fn att_019_attach_round_trips_with_and_without_history_from() {
+    for n in [None, Some(0), Some(1), Some(1499), Some(u64::MAX)] {
+        let m = attach_from(n);
+        assert_eq!(round_trip_client(&m), m, "{n:?}");
+    }
+}
+
+// @spec DASH-ATT-019
+#[test]
+fn att_019_attached_carries_the_history_range_when_given() {
+    let m = ServerMsg::Attached {
+        cols: 120,
+        rows: 39,
+        history: Some(HistRange {
+            oldest: 499,
+            next: 1499,
+        }),
+    };
+    assert_eq!(
+        wire_server(&m),
+        json!({"type": "attached", "cols": 120, "rows": 39,
+               "history": {"oldest": 499, "next": 1499}})
+    );
+    assert_eq!(round_trip_server(&m), m);
+    for (o, n) in [(0, 0), (0, 1000), (7, 7), (u64::MAX, u64::MAX)] {
+        let m = ServerMsg::Attached {
+            cols: 2,
+            rows: 1,
+            history: Some(HistRange { oldest: o, next: n }),
+        };
+        assert_eq!(
+            wire_server(&m),
+            json!({"type": "attached", "cols": 2, "rows": 1,
+                   "history": {"oldest": o, "next": n}}),
+            "{o} {n}"
+        );
+        assert_eq!(round_trip_server(&m), m, "{o} {n}");
+    }
+    // Parsed from the wire as a client sees it, extra fields ignored.
+    assert_eq!(
+        server(json!({"type": "attached", "cols": 80, "rows": 24,
+                      "history": {"oldest": 3, "next": 9, "x": 1}, "y": true}))
+        .unwrap(),
+        ServerMsg::Attached {
+            cols: 80,
+            rows: 24,
+            history: Some(HistRange { oldest: 3, next: 9 })
+        }
+    );
+}
+
+// @spec DASH-ATT-019, DASH-ATT-024
+#[test]
+fn att_019_attached_without_history_leaves_the_key_out_and_parses_as_none() {
+    let m = ServerMsg::Attached {
+        cols: 80,
+        rows: 24,
+        history: None,
+    };
+    let v = wire_server(&m);
+    assert_eq!(v, json!({"type": "attached", "cols": 80, "rows": 24}));
+    assert!(v.get("history").is_none());
+    assert_eq!(round_trip_server(&m), m);
+    // A session from before 1.1 sends no history: none.
+    assert_eq!(
+        server(json!({"type": "attached", "cols": 80, "rows": 24})).unwrap(),
+        m
+    );
+}
+
+// @spec DASH-ATT-019
+#[test]
+fn att_019_attached_refuses_a_bad_history_object() {
+    for bad in [
+        json!(1),
+        json!("0-9"),
+        json!([0, 9]),
+        json!(true),
+        json!({}),
+        json!({"oldest": 1}),
+        json!({"next": 1}),
+        json!({"oldest": -1, "next": 0}),
+        json!({"oldest": 0, "next": -1}),
+        json!({"oldest": 1.5, "next": 2}),
+        json!({"oldest": 1, "next": 2.5}),
+        json!({"oldest": "1", "next": 2}),
+        json!({"oldest": null, "next": 2}),
+    ] {
+        assert_eq!(
+            server(json!({"type": "attached", "cols": 80, "rows": 24, "history": bad.clone()})),
+            Err(ProtoError::BadField("history")),
+            "{bad}"
+        );
+    }
+}
+
+// @spec DASH-ATT-019, DASH-ATT-020
+#[test]
+fn att_019_history_lines_on_the_wire() {
+    let m = ServerMsg::History(History::Lines {
+        from: 7,
+        lines: vec![b"a".to_vec(), vec![], b"\x1b[1mx".to_vec()],
+    });
+    assert_eq!(
+        wire_server(&m),
+        json!({"type": "history", "from": 7, "lines": ["YQ==", "", "G1sxbXg="]})
+    );
+    assert_eq!(round_trip_server(&m), m);
+    // An empty batch and the extreme numbers keep their exact shape.
+    let m = ServerMsg::History(History::Lines {
+        from: 0,
+        lines: vec![],
+    });
+    assert_eq!(
+        wire_server(&m),
+        json!({"type": "history", "from": 0, "lines": []})
+    );
+    assert_eq!(round_trip_server(&m), m);
+    let m = ServerMsg::History(History::Lines {
+        from: u64::MAX,
+        lines: vec![b"z".to_vec()],
+    });
+    assert_eq!(
+        wire_server(&m),
+        json!({"type": "history", "from": u64::MAX, "lines": ["eg=="]})
+    );
+    assert_eq!(round_trip_server(&m), m);
+}
+
+// @spec DASH-ATT-020
+#[test]
+fn att_020_history_cleared_on_the_wire() {
+    let m = ServerMsg::History(History::Cleared);
+    let v = wire_server(&m);
+    assert_eq!(v, json!({"type": "history", "cleared": true}));
+    assert_eq!(
+        v.as_object().unwrap().len(),
+        2,
+        "only type and cleared: {v}"
+    );
+    assert_eq!(round_trip_server(&m), m);
+    assert_eq!(
+        server(json!({"type": "history", "cleared": true, "x": 1})).unwrap(),
+        m,
+        "extra fields are ignored"
+    );
+}
+
+// @spec DASH-ATT-019
+#[test]
+fn att_019_history_lines_carry_arbitrary_bytes_exactly() {
+    // Every byte value, a long line, invalid UTF-8 and an empty line: base64 keeps them all.
+    let lines = vec![
+        (0u8..=255).collect::<Vec<u8>>(),
+        vec![0xff; 32 * 1024],
+        b"\xc3\x28\xa0\xa1\x00\n\r".to_vec(),
+        vec![],
+        "日本語 e\u{301} 🙂".as_bytes().to_vec(),
+    ];
+    let m = ServerMsg::History(History::Lines {
+        from: 41,
+        lines: lines.clone(),
+    });
+    let v = wire_server(&m);
+    let wire: Vec<&str> = v["lines"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|x| x.as_str().unwrap())
+        .collect();
+    use base64::Engine;
+    let std = base64::engine::general_purpose::STANDARD;
+    assert_eq!(wire.len(), lines.len());
+    for (w, l) in wire.iter().zip(&lines) {
+        assert_eq!(*w, std.encode(l), "standard base64 with padding");
+    }
+    assert_eq!(round_trip_server(&m), m);
+}
+
+// @spec DASH-ATT-019
+#[test]
+fn att_019_a_thousand_line_batch_round_trips_in_order() {
+    let lines: Vec<Vec<u8>> = (0..1000)
+        .map(|n| format!("line {n:04}").into_bytes())
+        .collect();
+    let m = ServerMsg::History(History::Lines {
+        from: 499,
+        lines: lines.clone(),
+    });
+    let line = encode_server(&m);
+    assert!(line.len() < MAX_LINE, "{}", line.len());
+    assert_eq!(
+        round_trip_server(&m),
+        ServerMsg::History(History::Lines { from: 499, lines })
+    );
+}
+
+// @spec DASH-ATT-019, DASH-ATT-020
+#[test]
+fn att_019_history_refuses_bad_fields() {
+    let lines_err =
+        |v: Value| assert_eq!(server(v.clone()), Err(ProtoError::BadField("lines")), "{v}");
+    for bad in [
+        json!("YQ=="),
+        json!([1]),
+        json!([null]),
+        json!(["not base64!"]),
+        json!(["YQ"]),
+        json!(["-_8="]),
+        json!(["YQ==", 5]),
+        json!({"0": "YQ=="}),
+        json!(null),
+    ] {
+        lines_err(json!({"type": "history", "from": 0, "lines": bad}));
+    }
+    for bad in [json!(-1), json!(1.5), json!("1"), json!(null), json!([1])] {
+        assert_eq!(
+            server(json!({"type": "history", "from": bad.clone(), "lines": ["YQ=="]})),
+            Err(ProtoError::BadField("from")),
+            "{bad}"
+        );
+    }
+    assert_eq!(
+        server(json!({"type": "history", "lines": ["YQ=="]})),
+        Err(ProtoError::BadField("from"))
+    );
+    for bad in [json!(false), json!("true"), json!(1), json!(null)] {
+        assert_eq!(
+            server(json!({"type": "history", "cleared": bad.clone()})),
+            Err(ProtoError::BadField("cleared")),
+            "{bad}"
+        );
+    }
+    // Neither lines nor cleared: a protocol error (which field it names is not part of the
+    // contract).
+    assert!(
+        matches!(
+            server(json!({"type": "history"})),
+            Err(ProtoError::BadField(_))
+        ),
+        "{:?}",
+        server(json!({"type": "history"}))
+    );
+}
+
+// @spec DASH-ATT-019
+#[test]
+fn att_019_history_is_a_server_message_only() {
+    // A client may not send history; the session refuses it as an unknown client type.
+    assert_eq!(
+        parse(json!({"type": "history", "cleared": true})),
+        Err(ProtoError::UnknownType("history".into()))
+    );
+}
+
+// @spec DASH-ATT-019, DASH-PROTO-001
+#[test]
+fn att_019_a_history_line_of_exactly_64_kib_parses_and_one_more_byte_is_refused() {
+    let head = r#"{"type":"history","from":0,"lines":[""#;
+    let tail = r#""]}"#;
+    let room = MAX_LINE - head.len() - tail.len();
+    let b64 = "A".repeat(room / 4 * 4);
+    // JSON whitespace fills the line to exactly 64 KiB.
+    let pad = " ".repeat(room - b64.len());
+    let line = format!("{head}{b64}\"]{pad}}}");
+    assert_eq!(line.len(), MAX_LINE);
+    assert_eq!(
+        parse_server(line.as_bytes()).unwrap(),
+        ServerMsg::History(History::Lines {
+            from: 0,
+            lines: vec![vec![0u8; b64.len() / 4 * 3]]
+        })
+    );
+    let over = format!("{head}{b64}\"]{pad} }}");
+    assert_eq!(over.len(), MAX_LINE + 1);
+    assert_eq!(parse_server(over.as_bytes()), Err(ProtoError::TooLong));
+}
+
+// @spec DASH-ATT-019
+#[test]
+fn att_019_a_batch_sized_under_the_limit_round_trips() {
+    // The session sizes each batch (whole lines) to fit 64 KiB with its newline; the codec
+    // carries one that does exactly.
+    // 47 KiB of lines: base64 makes it about 62.7 KiB, under the limit with the JSON around it
+    // (48 KiB would be 64 KiB of base64 alone).
+    let lines = vec![vec![b'q'; 32 * 1024], vec![b'r'; 15 * 1024]];
+    let m = ServerMsg::History(History::Lines {
+        from: 12,
+        lines: lines.clone(),
+    });
+    let line = encode_server(&m);
+    assert!(line.len() <= MAX_LINE, "{}", line.len());
+    assert_eq!(
+        round_trip_server(&m),
+        ServerMsg::History(History::Lines { from: 12, lines })
+    );
 }

@@ -312,3 +312,131 @@ steps = [
   # Hidden in the dash, still blocked on disk.
   { sh = "cat ~/g/.git/hooks/pre-commit 2>/dev/null; git -C ~/g config --get core.hooksPath; echo checked", has = ["checked"], lacks = ["pwned", "evil-hooks"] },
 ]
+
+# ---------------------------------------------------------------------------------------------
+# Scrollback in an attached terminal (DASH-ATT-017..024): the agent's earlier lines are in the
+# terminal's own scrollback, as if the agent ran there. `scrollback` checks what a terminal of
+# the step's size keeps above its screen: each text once, in order.
+
+[[journey]]
+name = "scrollback: lines from before the attach and while attached are in the terminal's scrollback, once each"
+platforms = ["macos", "linux"]
+env = { ANTHROPIC_API_KEY = "sk-ant-api03-JourneyFakeApiKey0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUV-0123456789AA" }
+setup = ["mkdir -p ~/w"]
+steps = [
+  { run = "cd ~/w && muzzle run --detach --name hist -- claude", cols = 100 },
+  { expect = "attach: muzzle attach hist", timeout = 30 },
+  { exit = 0 },
+  # Output nobody watched: 300 lines while detached.
+  { run = "muzzle attach hist", cols = 100, rows = 24 },
+  { shows = "claude>", timeout = 10 },
+  { send = "lines300\r" },
+  { shows = "claude: task lines300 exited 0", timeout = 20 },
+  { send = "\u001d" },
+  { exit = 0 },
+  # A new terminal gets the lines it never saw, before the screen.
+  { run = "muzzle attach hist", cols = 100, rows = 24 },
+  { shows = "claude: task lines300 exited 0", timeout = 10 },
+  { scrollback = ["history line 0001", "history line 0002", "history line 0150", "history line 0270"], timeout = 10 },
+  # Lines scrolled off while attached join them, after them.
+  { send = "lines300\r" },
+  { shows = "claude: task lines300 exited 0", timeout = 20 },
+  { scrollback = ["history line 0001", "history line 0270", "history line 0001", "history line 0270"], scrollback_lacks = ["Ctrl-] detach", "earlier lines not kept"], timeout = 10 },
+  { send = "\u001d" },
+  { exit = 0 },
+  # History never reaches the disk (DASH-ATT-018).
+  { sh = "grep -rl 'history line 0150' ~/.local/state/muzzle ~/.config/muzzle 2>/dev/null; true", lacks = ["/"] },
+]
+
+[[journey]]
+name = "scrollback: past 1000 lines the terminal says how many earlier lines aren't kept"
+platforms = ["macos", "linux"]
+env = { ANTHROPIC_API_KEY = "sk-ant-api03-JourneyFakeApiKey0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUV-0123456789AA" }
+setup = ["mkdir -p ~/w"]
+steps = [
+  { run = "cd ~/w && muzzle run --detach --name long -- claude -p 'lines1200 sleep'", cols = 100 },
+  { expect = "attach: muzzle attach long", timeout = 30 },
+  { exit = 0 },
+  { run = "sleep 3; muzzle attach long", cols = 100, rows = 24 },
+  { shows = "history line 1200", timeout = 15 },
+  { scrollback = ["earlier lines not kept", "history line 0300", "history line 1100"], scrollback_lacks = ["history line 0100"], timeout = 10 },
+  { send = "\u001d" },
+  { exit = 0 },
+]
+
+[[journey]]
+name = "scrollback: the agent's clear erases the attached terminal's scrollback too"
+platforms = ["macos", "linux"]
+env = { ANTHROPIC_API_KEY = "sk-ant-api03-JourneyFakeApiKey0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUV-0123456789AA" }
+setup = ["mkdir -p ~/w"]
+steps = [
+  { run = "cd ~/w && muzzle run --detach --name clr -- claude -p 'clear-later sleep'", cols = 100 },
+  { expect = "attach: muzzle attach clr", timeout = 30 },
+  { exit = 0 },
+  # Attached before the agent writes anything: it all happens on this terminal.
+  { run = "muzzle attach clr", cols = 100, rows = 24 },
+  { shows = "after-clear 0060", timeout = 20 },
+  { scrollback = ["after-clear 0001", "after-clear 0030"], scrollback_lacks = ["before-clear"], timeout = 10 },
+  { send = "\u001d" },
+  { exit = 0 },
+  # And a later attach doesn't bring the erased lines back.
+  { run = "muzzle attach clr", cols = 100, rows = 24 },
+  { shows = "after-clear 0060", timeout = 10 },
+  { scrollback = ["after-clear 0001"], scrollback_lacks = ["before-clear"], timeout = 10 },
+  { send = "\u001d" },
+  { exit = 0 },
+]
+
+[[journey]]
+name = "scrollback: a full-screen program's lines (alternate screen) don't go into the scrollback"
+platforms = ["macos", "linux"]
+env = { ANTHROPIC_API_KEY = "sk-ant-api03-JourneyFakeApiKey0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUV-0123456789AA" }
+setup = ["mkdir -p ~/w"]
+steps = [
+  { run = "cd ~/w && muzzle run --detach --name alt -- claude", cols = 100 },
+  { expect = "attach: muzzle attach alt", timeout = 30 },
+  { exit = 0 },
+  { run = "muzzle attach alt", cols = 100, rows = 24 },
+  { shows = "claude>", timeout = 10 },
+  { send = "lines300\r" },
+  { shows = "claude: task lines300 exited 0", timeout = 20 },
+  { send = "alt\r" },
+  { shows = "back on main", timeout = 20 },
+  { scrollback = ["history line 0001", "history line 0270"], scrollback_lacks = ["alt line"], timeout = 10 },
+  { send = "\u001d" },
+  { exit = 0 },
+]
+
+[[journey]]
+name = "scrollback: the dash writes each session's lines once, with a separator between sessions"
+platforms = ["macos", "linux"]
+env = { ANTHROPIC_API_KEY = "sk-ant-api03-JourneyFakeApiKey0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUV-0123456789AA" }
+setup = ["mkdir -p ~/w"]
+steps = [
+  { run = "cd ~/w && muzzle run --detach --name aaa -- claude -p 'lines300 sleep' && muzzle run --detach --name bbb -- claude -p 'lines300 sleep'", cols = 100 },
+  { expect = "attach: muzzle attach bbb", timeout = 40 },
+  { exit = 0 },
+  { run = "sleep 2; muzzle dash", cols = 160, rows = 30 },
+  { shows = "2 sessions", timeout = 15 },
+  # The dash lists sessions in the order it reached them, which varies: whichever is on the top
+  # row. Attach to it, detach, attach to it again: its lines once.
+  { send = "\r" },
+  { shows = "history line 0300", timeout = 10 },
+  { send = "\u001d" },
+  { shows = "muzzle dash", timeout = 10 },
+  { send = "\r" },
+  { shows = "Ctrl-] detach", timeout = 10 },
+  { send = "\u001d" },
+  { shows = "muzzle dash", timeout = 10 },
+  # Then the other session: a separator before its lines.
+  { send = "j\r" },
+  { shows = "Ctrl-] detach", timeout = 10 },
+  # Two separators, each followed by its session's lines once; one per session.
+  { scrollback = ["── ", "history line 0001", "history line 0270", "── ", "history line 0001", "history line 0270"], timeout = 10 },
+  { scrollback = ["── aaa·"] },
+  { scrollback = ["── bbb·"] },
+  { send = "\u001d" },
+  { shows = "muzzle dash", timeout = 10 },
+  { send = "q" },
+  { exit = 0 },
+]

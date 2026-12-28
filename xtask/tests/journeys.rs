@@ -612,3 +612,129 @@ fn jour_open_file_limit_journeys() {
         assert!(t.contains(want), "{want}");
     }
 }
+
+fn rows(v: &[&str]) -> Vec<String> {
+    v.iter().map(|s| s.to_string()).collect()
+}
+
+// @spec REL-JOUR-003, DASH-ATT-021
+#[test]
+fn scrollback_step_checks_order_count_and_absence() {
+    let r = rows(&["a 1", "b 2", "a 1", "c 3"]);
+    let ok = |h: &[&str], l: &[&str]| journeys::scrollback_check(&r, &rows(h), &rows(l));
+    assert_eq!(
+        ok(&["a 1", "c 3"], &[]),
+        Err("\"a 1\" is in the scrollback 2 times, not 1".into())
+    );
+    assert_eq!(ok(&["a 1", "b 2", "a 1", "c 3"], &[]), Ok(()));
+    assert_eq!(ok(&["b 2", "c 3"], &["zzz"]), Ok(()));
+    assert_eq!(
+        ok(&["c 3", "b 2"], &[]),
+        Err("\"b 2\" is out of order in the scrollback".into())
+    );
+    assert_eq!(
+        ok(&["d 4"], &[]),
+        Err("the scrollback lacks \"d 4\"".into())
+    );
+    assert_eq!(ok(&[], &["b"]), Err("the scrollback shows \"b\"".into()));
+    // Listed twice, there three times: the count is exact.
+    let r3 = rows(&["a 1", "a 1", "a 1"]);
+    assert_eq!(
+        journeys::scrollback_check(&r3, &rows(&["a 1", "a 1"]), &[]),
+        Err("\"a 1\" is in the scrollback 3 times, not 2".to_string())
+    );
+    // A text matches any row containing it: journeys use fixed-width numbers ("0001") so
+    // that one line's text is never part of another's.
+    assert_eq!(
+        journeys::scrollback_check(
+            &rows(&["line 0001", "line 00010"]),
+            &rows(&["line 0001"]),
+            &[]
+        ),
+        Err("\"line 0001\" is in the scrollback 2 times, not 1".to_string())
+    );
+    assert_eq!(
+        ok(&["a 1", "a 1", "a 1"], &[]),
+        // Listed three times, there twice: no row is left below the second for the third.
+        Err("\"a 1\" is out of order in the scrollback".to_string())
+    );
+}
+
+// @spec REL-JOUR-003, DASH-ATT-021
+#[test]
+fn scrollback_step_parses() {
+    let j = journeys::parse(
+        r#"
+[[journey]]
+name = "s"
+platforms = ["linux"]
+steps = [
+  { run = "true" },
+  { scrollback = ["x", "y"], scrollback_lacks = "z", timeout = 3 },
+  { scrollback_lacks = ["w"] },
+]
+"#,
+    )
+    .unwrap();
+    assert_eq!(
+        j[0].steps[1],
+        Step::Scrollback {
+            has: rows(&["x", "y"]),
+            lacks: rows(&["z"]),
+            timeout: Duration::from_secs(3)
+        }
+    );
+    assert!(
+        matches!(&j[0].steps[2], Step::Scrollback { has, lacks, .. } if has.is_empty() && lacks == &rows(&["w"]))
+    );
+}
+
+// @spec REL-JOUR-003, DASH-ATT-021
+#[test]
+fn scrollback_is_what_a_terminal_keeps_above_its_screen() {
+    // A real pty: 30 lines into a 10-row terminal keep the first 21 above the screen (the
+    // shell's last newline moves the cursor to a fresh row).
+    let mut t = Term::spawn(
+        &me(),
+        &[],
+        "i=1; while [ $i -le 30 ]; do echo row$i; i=$((i+1)); done",
+        40,
+        10,
+    )
+    .unwrap();
+    t.wait(Duration::from_secs(10)).unwrap();
+    let s = t.scrollback();
+    assert_eq!(s.first().map(String::as_str), Some("row1"));
+    assert_eq!(
+        s.iter().filter(|r| r.starts_with("row")).count(),
+        21,
+        "{s:?}"
+    );
+    assert_eq!(s.last().map(String::as_str), Some("row21"));
+}
+
+// @spec REL-JOUR-003, DASH-ATT-021
+#[test]
+fn shows_reads_the_screen_a_terminal_draws() {
+    // Drawn by cursor moves (as a diff redraw does): the stream never holds the words in one
+    // piece, the screen does.
+    let mut t = Term::spawn(
+        &me(),
+        &[],
+        "printf 'abc   ghi\\r\\n'; printf '\\033[1;4Hdef'; sleep 1",
+        40,
+        5,
+    )
+    .unwrap();
+    t.wait(Duration::from_secs(10)).unwrap();
+    assert_eq!(t.visible()[0], "abcdefghi");
+    assert!(!t.screen().contains("abcdefghi"));
+    let j = journeys::parse("[[journey]]\nname = \"s\"\nplatforms = [\"linux\"]\nsteps = [{ run = \"true\" }, { shows = \"x\", timeout = 2 }]\n").unwrap();
+    assert_eq!(
+        j[0].steps[1],
+        Step::Shows {
+            text: "x".into(),
+            timeout: Duration::from_secs(2)
+        }
+    );
+}
