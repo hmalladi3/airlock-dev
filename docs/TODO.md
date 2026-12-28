@@ -1,6 +1,7 @@
 # TODO
 
 ## In progress
+- **Overnight run (user 2026-12-28):** after Lane A → merge lanes A/B/C into main → HLD line + README MAC-GAP-002 → full ship-par (make check, mac+k68 tests, compat, stress, journeys, bench) → fix reds → push to dev → watch CI, fix → report. No official export (user decides prod); no host muzzle sessions; ~/.local/bin rebuild left for the user (Keychain prompt).
 - **False-denials batch, first parallel run (started 2026-12-28; this chat coordinates).** Three workers in their own worktrees. Specs approved by the user 2026-12-28 (incl. POL-PROT-003: ~/.docker/cli-plugins protected); Phase 6: Lanes B and C done (green, own targets); Lane A done except MAC-PERF-002, user chose measured bars (listing ≤ 2 ms, warm ≤ 2.5 ms at 4096) 2026-12-28, lane amending (Lane C also seals ~/.docker/contexts/tls and ~/.docker/.token_seed: leak found with ~/.docker/bin on PATH, user chose to fix in this batch); sharing target/ to save disk:
   - Lane A, macOS sandbox (`worktree-agent-a9d2166bc25b97947`): per-user temp dir snapshot rule (user chose it over keeping it sealed), `/Library/Ruby` read, Gradle interface-list sysctls (IFLIST and IFLIST2), `system-sched` self only, caffeinate stays denied.
   - Lane B, hosts (`worktree-agent-ad6b3f9c5839a5869`): GitHub release-asset hosts and `vuln.go.dev`, `dl.google.com` allowed; go.dev left out (user: write-blocking would force interception and keep a paste channel to maintain); default-host rule written into the CLI LLD.
