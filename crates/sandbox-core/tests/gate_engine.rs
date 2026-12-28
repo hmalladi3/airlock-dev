@@ -1933,3 +1933,164 @@ fn push_033_the_record_names_the_rule_and_no_wait() {
     assert!(last.get("via").is_none(), "nobody answered: {last:?}");
     assert!(last["wait_ms"].as_u64().unwrap_or(0) < 1000, "{last:?}");
 }
+
+// ---------------------------------------------------------------------------------------------
+// GATE-MSG-005 to GATE-MSG-009: what a prompt that ends in a denial tells the agent
+
+fn deny_body(v: &Verdict) -> String {
+    match v {
+        Verdict::Deny { body, .. } => body.clone(),
+        other => panic!("expected deny, got {other:?}"),
+    }
+}
+
+fn one_second() -> GateConfig {
+    GateConfig {
+        prompt_timeout: Duration::from_secs(1),
+        ..cfg()
+    }
+}
+
+// @spec GATE-MSG-005, GATE-MSG-007
+#[test]
+fn msg_005_action_prompt_timeout_body() {
+    let x = t_with(test_rules(), one_second());
+    let v = x.eval("DELETE", "/repos/o/r/labels/x").join().unwrap();
+    assert_eq!(deny_reason(&v), "timeout");
+    assert_eq!(
+        deny_body(&v),
+        "muzzle: blocked: DELETE api.example.com/repos/o/r/labels/x needs approval under gate rule del, and nobody answered muzzle's approval prompt within 1 s; run it again and answer the prompt, or raise [gating] prompt_timeout in your user config\n"
+    );
+}
+
+// Every matched prompting rule is named, joined by ", ".
+// @spec GATE-MSG-005
+#[test]
+fn msg_005_names_every_rule() {
+    let rules = vec![
+        rule(
+            "first",
+            "api.example.com",
+            &["DELETE"],
+            Action::Prompt,
+            LayerKind::Builtin,
+        ),
+        rule(
+            "second",
+            "api.example.com",
+            &["DELETE"],
+            Action::Prompt,
+            LayerKind::User,
+        ),
+    ];
+    let x = t_with(rules, one_second());
+    let v = x.eval("DELETE", "/x").join().unwrap();
+    assert_eq!(
+        deny_body(&v),
+        "muzzle: blocked: DELETE api.example.com/x needs approval under gate rule first, second, and nobody answered muzzle's approval prompt within 1 s; run it again and answer the prompt, or raise [gating] prompt_timeout in your user config\n"
+    );
+}
+
+// @spec GATE-MSG-006, GATE-MSG-007
+#[test]
+fn msg_006_network_prompt_timeout_body() {
+    let x = t_with(vec![], one_second());
+    let v = x.net("slow.example.com").join().unwrap();
+    assert_eq!(deny_reason(&v), "timeout");
+    assert_eq!(
+        deny_body(&v),
+        "muzzle: blocked: slow.example.com:443 isn't in network.allow, and nobody answered muzzle's approval prompt within 1 s; run it again and answer the prompt, or add \"slow.example.com\" to network.allow in muzzle.toml\n"
+    );
+    // Off 443, the entry carries the port.
+    let x = t_with(vec![], one_second());
+    let g = x.gate.clone();
+    let d = NetDescriptor {
+        port: 8443,
+        ..nd("slow.example.com")
+    };
+    let v = std::thread::spawn(move || g.network_access(&d, &Cancel::default()))
+        .join()
+        .unwrap();
+    assert_eq!(
+        deny_body(&v),
+        "muzzle: blocked: slow.example.com:8443 isn't in network.allow, and nobody answered muzzle's approval prompt within 1 s; run it again and answer the prompt, or add \"slow.example.com:8443\" to network.allow in muzzle.toml\n"
+    );
+}
+
+// The seconds are the deadline's own: 2 s here, not the 60 s default.
+// @spec GATE-MSG-007
+#[test]
+fn msg_007_seconds_follow_the_setting() {
+    let x = t_with(
+        vec![],
+        GateConfig {
+            prompt_timeout: Duration::from_secs(2),
+            ..cfg()
+        },
+    );
+    let b = deny_body(&x.net("slow.example.com").join().unwrap());
+    assert!(b.contains("within 2 s;"), "{b}");
+}
+
+// @spec GATE-MSG-008
+#[test]
+fn msg_008_developer_said_no_body() {
+    let x = t();
+    let h = x.eval("DELETE", "/repos/o/r");
+    x.shown(1);
+    x.press(b"d");
+    let v = h.join().unwrap();
+    assert_eq!(deny_reason(&v), "user_cancelled");
+    assert_eq!(
+        deny_body(&v),
+        "muzzle: blocked: DELETE api.example.com/repos/o/r; the developer said no at muzzle's approval prompt\n"
+    );
+    let x = t();
+    let h = x.net("new.example.com");
+    x.shown(1);
+    x.press(b"d");
+    let v = h.join().unwrap();
+    assert_eq!(deny_reason(&v), "user_cancelled");
+    assert_eq!(
+        deny_body(&v),
+        "muzzle: blocked: new.example.com:443; the developer said no at muzzle's approval prompt\n"
+    );
+}
+
+// Hosts, paths and rule ids are escaped as the prompt escapes them; the body stays one line.
+// @spec GATE-MSG-009
+#[test]
+fn msg_009_escaped_one_line() {
+    let x = t_with(test_rules(), one_second());
+    let v = x.eval("DELETE", "/a\nb\u{202e}c").join().unwrap();
+    let b = deny_body(&v);
+    assert_eq!(
+        b,
+        "muzzle: blocked: DELETE api.example.com/a\\u{a}b\\u{202e}c needs approval under gate rule del, and nobody answered muzzle's approval prompt within 1 s; run it again and answer the prompt, or raise [gating] prompt_timeout in your user config\n"
+    );
+    assert_eq!(b.matches('\n').count(), 1);
+}
+
+// A deadline that isn't a whole number of seconds rounds up: never "0 s".
+// @spec GATE-MSG-007
+#[test]
+fn msg_007_fractional_seconds_round_up() {
+    let x = t_with(
+        vec![],
+        GateConfig {
+            prompt_timeout: Duration::from_millis(300),
+            ..cfg()
+        },
+    );
+    let b = deny_body(&x.net("slow.example.com").join().unwrap());
+    assert!(b.contains("within 1 s;"), "{b}");
+    let x = t_with(
+        vec![],
+        GateConfig {
+            prompt_timeout: Duration::from_millis(1200),
+            ..cfg()
+        },
+    );
+    let b = deny_body(&x.net("slow.example.com").join().unwrap());
+    assert!(b.contains("within 2 s;"), "{b}");
+}

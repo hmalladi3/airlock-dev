@@ -1721,3 +1721,31 @@ fn msg_002_refused_delete_names_the_branch() {
         "{s}"
     );
 }
+
+// A git push whose prompt timed out keeps GATE-MSG-002's ng line, not the 403 body's wording.
+// @spec GATE-MSG-010
+#[test]
+fn msg_010_timed_out_push_keeps_its_ng_line() {
+    let text = "muzzle: blocked: POST github.com/o/r.git/git-receive-pack needs approval under gate rule git-push-ci, and nobody answered muzzle's approval prompt within 60 s; run it again and answer the prompt, or raise [gating] prompt_timeout in your user config\n";
+    let out = egress::git::push_rejection(
+        "POST",
+        "/o/r.git/git-receive-pack",
+        &push_body("report-status"),
+        text,
+        "timeout",
+    )
+    .unwrap();
+    let report: Vec<Option<String>> = pkts(&out)
+        .into_iter()
+        .map(|x| x.map(|v| String::from_utf8(v).unwrap()))
+        .collect();
+    assert_eq!(
+        report,
+        [
+            Some("unpack ok\n".into()),
+            Some("ng refs/heads/main muzzle: blocked: push to main, nobody answered the approval prompt in time\n".into()),
+            Some("ng refs/tags/v1 muzzle: blocked: push to tag v1, nobody answered the approval prompt in time\n".into()),
+            None
+        ]
+    );
+}

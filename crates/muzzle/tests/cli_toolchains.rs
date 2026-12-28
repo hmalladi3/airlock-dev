@@ -877,3 +877,127 @@ fn doc_008_lists_roots_carve_outs_and_refusals() {
     let none = toolchains::doctor_lines(&t.fresh(&["/usr/bin"]), &t.home);
     assert_eq!(none, ["toolchains opened from PATH: none"]);
 }
+
+// ---------------------------------------------------------------------------------------------
+// CLI-TC-009: Docker's CLI plugins
+
+// ~/.docker/cli-plugins opens read-only even when nothing on PATH points there; config.json and
+// contexts beside it stay closed.
+// @spec CLI-TC-009
+#[test]
+fn tc_009_docker_cli_plugins_opened() {
+    let t = t();
+    t.file(".docker/cli-plugins/docker-compose");
+    t.file(".docker/cli-plugins/docker-buildx");
+    t.file(".docker/config.json");
+    t.file(".docker/contexts/tls/a/docker/key.pem");
+    let r = t.fresh(&["/usr/bin"]);
+    assert_eq!(t.grants(&r), ["~/.docker/cli-plugins"]);
+    assert_eq!(t.roots(&r), ["~/.docker/cli-plugins"]);
+}
+
+// Absent, not a directory, or itself a link: nothing opens.
+// @spec CLI-TC-009
+#[test]
+fn tc_009_docker_cli_plugins_absent_or_linked() {
+    let t1 = t();
+    assert!(t1.grants(&t1.fresh(&[])).is_empty(), "absent");
+    let t2 = t();
+    t2.file(".docker/cli-plugins");
+    assert!(t2.grants(&t2.fresh(&[])).is_empty(), "a file");
+    let t3 = t();
+    t3.file(".plugins-real/docker-compose");
+    std::fs::create_dir_all(t3.h(".docker")).unwrap();
+    symlink(t3.h(".plugins-real"), t3.h(".docker/cli-plugins")).unwrap();
+    assert!(t3.grants(&t3.fresh(&[])).is_empty(), "a link");
+}
+
+// Entries that link elsewhere inside home open their target's install root (rule 5); links
+// out of home add nothing.
+// @spec CLI-TC-009
+#[test]
+fn tc_009_docker_cli_plugins_linked_entries() {
+    let t = t();
+    t.file(".tools/compose/bin/docker-compose");
+    t.file(".tools/compose/lib/x");
+    t.dir(".docker/cli-plugins");
+    symlink(
+        t.h(".tools/compose/bin/docker-compose"),
+        t.h(".docker/cli-plugins/docker-compose"),
+    )
+    .unwrap();
+    symlink("/usr/bin/true", t.h(".docker/cli-plugins/docker-true")).unwrap();
+    let r = t.fresh(&[]);
+    assert_eq!(t.grants(&r), ["~/.docker/cli-plugins", "~/.tools/compose"]);
+}
+
+// With ~/.docker/bin on PATH (Docker Desktop), ~/.docker is already split around config.json;
+// the plugin dir is granted once.
+// @spec CLI-TC-009
+#[test]
+fn tc_009_docker_cli_plugins_with_docker_bin_on_path() {
+    let t = t();
+    t.file(".docker/bin/docker");
+    t.file(".docker/cli-plugins/docker-compose");
+    t.file(".docker/config.json");
+    let r = t.fresh(&["~/.docker/bin"]);
+    assert_eq!(t.grants(&r), ["~/.docker/bin", "~/.docker/cli-plugins"]);
+}
+
+// A secret name inside the plugin dir is carved out like any root's (CLI-TC-004).
+// @spec CLI-TC-009
+#[test]
+fn tc_009_docker_cli_plugins_carved() {
+    let t = t();
+    t.file(".docker/cli-plugins/docker-compose");
+    t.file(".docker/cli-plugins/.env");
+    let r = t.fresh(&[]);
+    assert_eq!(t.grants(&r), ["~/.docker/cli-plugins/docker-compose"]);
+}
+
+// With Docker Desktop's ~/.docker/bin on PATH, ~/.docker opens as a root; the built-in
+// protected paths carve out config.json, every context's TLS keys and .token_seed, while bin,
+// cli-plugins and the context metadata stay readable.
+// @spec CLI-TC-004, POL-PROT-001
+#[test]
+fn tc_004_docker_root_carves_tls_keys_and_token_seed() {
+    let t = t();
+    t.file(".docker/bin/docker");
+    t.file(".docker/cli-plugins/docker-compose");
+    t.file(".docker/config.json");
+    t.file(".docker/.token_seed");
+    t.file(".docker/contexts/meta/abc/meta.json");
+    t.file(".docker/contexts/tls/abc/docker/key.pem");
+    let mut ctx = t.ctx();
+    ctx.protected = sandbox_core::policy::builtin::protected_paths(Platform::MacOs)
+        .iter()
+        .map(|p| t.h(p.strip_prefix("~/").unwrap_or(p)))
+        .collect();
+    let r = toolchains::resolve(
+        &ctx,
+        &t.env(&["~/.docker/bin"], &[]),
+        None,
+        &Limits::default(),
+        SystemTime::now(),
+    );
+    let grants = t.grants(&r);
+    assert_eq!(
+        grants,
+        [
+            "~/.docker/bin",
+            "~/.docker/cli-plugins",
+            "~/.docker/contexts/meta"
+        ]
+    );
+    for secret in [
+        ".docker/contexts/tls/abc/docker/key.pem",
+        ".docker/.token_seed",
+        ".docker/config.json",
+    ] {
+        let p = t.h(secret);
+        assert!(
+            !r.read_grants().iter().any(|g| p.starts_with(g)),
+            "{secret} is readable: {grants:?}"
+        );
+    }
+}

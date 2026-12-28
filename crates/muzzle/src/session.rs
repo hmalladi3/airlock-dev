@@ -2284,7 +2284,20 @@ fn run_session(args: RunArgs, env: SessionEnv) -> i32 {
         .ok()
         .and_then(|h| h.join().ok())
         .unwrap_or_else(|| seed::tool_dirs(home.clone(), snapshot.clone(), tmp_dir.clone()));
-    contributions.extend(tool_dirs.into_iter().map(|(k, v)| (EnvSource::Cli, k, v)));
+    contributions.extend(
+        tool_dirs
+            .env
+            .into_iter()
+            .map(|(k, v)| (EnvSource::Cli, k, v)),
+    );
+    // @spec CLI-BASE-016
+    for text in tool_dirs.notices {
+        notices.emit(Notice {
+            severity: Severity::Warning,
+            text,
+            fix: None,
+        });
+    }
     // @spec CLI-BASE-005, CLI-BASE-006, CLI-BASE-007, CLI-BASE-008
     let caches = seed::cache_env(
         Platform::host(),
@@ -2294,7 +2307,10 @@ fn run_session(args: RunArgs, env: SessionEnv) -> i32 {
         &tmp_dir,
         &spec.write,
         &snapshot,
+        seed::same_device(&root, &tmp_dir),
     );
+    // @spec CLI-BASE-020
+    let store_strip = seed::store_dir_strip(&caches, &snapshot);
     if let Some((_, dir)) = caches.iter().find(|(k, _)| k == "CARGO_HOME")
         && let Some(text) =
             seed::cargo_home(&home, &seed::cargo_real(&home, &snapshot), Path::new(dir))
@@ -2341,7 +2357,11 @@ fn run_session(args: RunArgs, env: SessionEnv) -> i32 {
         .iter()
         .map(|(k, v)| (k.clone(), v.clone()))
         .collect();
-    let strip = |k: &OsStr| plan.remove.iter().any(|r| r == k) || removed.iter().any(|r| r == k);
+    let strip = |k: &OsStr| {
+        plan.remove.iter().any(|r| r == k)
+            || removed.iter().any(|r| r == k)
+            || store_strip.iter().any(|r| r == k)
+    };
     let agent_env = sandbox_core::proc::env::build_agent_env(&inherited, &strip, &contributions);
     let program = resolve_program(&args.command[0], &snapshot);
     let cmd = Command {

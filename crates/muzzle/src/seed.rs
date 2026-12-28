@@ -169,19 +169,306 @@ pub fn gh_config(home: &Path, env: &EnvSnapshot, tmp: &Path) -> (String, String)
 /// tool environments run outside the sandbox later, so they stay unwritable. Best effort.
 // @spec CLI-BASE-003
 /// Every per-session tool dir in `{tmp}` with its assignment for the agent: `gh`'s config dir,
-/// uv's tool dirs, then zsh's temp-file prefix; and `{tmp}/cache` for the per-session caches
+/// Docker's, uv's tool dirs, then zsh's temp-file prefix; and `{tmp}/cache` for the per-session caches
 /// (`cache_env`). Owned arguments so the session can run it on a worker thread beside the
 /// proxy and guard start (pre-spawn setup, CLI-PERF-002).
-// @spec CLI-BASE-002, CLI-BASE-003, CLI-BASE-004, CLI-BASE-005
-pub fn tool_dirs(home: PathBuf, env: EnvSnapshot, tmp: PathBuf) -> Vec<(String, String)> {
+// @spec CLI-BASE-002, CLI-BASE-003, CLI-BASE-004, CLI-BASE-005, CLI-BASE-013
+pub fn tool_dirs(home: PathBuf, env: EnvSnapshot, tmp: PathBuf) -> ToolDirs {
     use std::os::unix::fs::DirBuilderExt;
     let mut v = vec![gh_config(&home, &env, &tmp)];
+    let (docker, notice) = docker_config(&home, &env, &tmp);
+    v.push(docker);
     v.extend(uv_tool_dirs(&tmp));
     v.push(zsh_env(&tmp));
     let _ = std::fs::DirBuilder::new()
         .mode(0o700)
         .create(tmp.join("cache"));
-    v
+    ToolDirs {
+        env: v,
+        notices: notice.into_iter().collect(),
+    }
+}
+
+/// The per-session tool dirs' assignments for the agent, and the session-end notices staging
+/// them produced (CLI-BASE-016).
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ToolDirs {
+    pub env: Vec<(String, String)>,
+    pub notices: Vec<String>,
+}
+
+/// The largest Docker `config.json` staged into a session.
+const DOCKER_CONFIG_MAX: u64 = 1 << 20;
+/// The largest context `meta.json` staged into a session.
+const DOCKER_META_MAX: u64 = 64 << 10;
+/// The most contexts staged into a session.
+const DOCKER_CONTEXTS_MAX: usize = 64;
+
+/// A config file read the way every stager reads one: never through a link, capped.
+enum Source {
+    /// Absent, a link, or not a regular file: skipped quietly.
+    Skipped,
+    TooLarge,
+    Read(Vec<u8>),
+}
+
+fn read_source_file(p: &Path, max: u64) -> Source {
+    use std::io::Read;
+    use std::os::unix::fs::OpenOptionsExt;
+    match std::fs::symlink_metadata(p) {
+        Ok(m) if m.is_file() => {}
+        _ => return Source::Skipped,
+    }
+    let Ok(f) = std::fs::OpenOptions::new()
+        .read(true)
+        .custom_flags(libc::O_NOFOLLOW | libc::O_NONBLOCK)
+        .open(p)
+    else {
+        return Source::Skipped;
+    };
+    match f.metadata() {
+        Ok(m) if !m.is_file() => return Source::Skipped,
+        Ok(m) if m.len() > max => return Source::TooLarge,
+        Err(_) => return Source::Skipped,
+        _ => {}
+    }
+    let mut buf = vec![];
+    if f.take(max + 1).read_to_end(&mut buf).is_err() {
+        return Source::Skipped;
+    }
+    if buf.len() as u64 > max {
+        return Source::TooLarge;
+    }
+    Source::Read(buf)
+}
+
+fn write_new_private(p: &Path, bytes: &[u8]) {
+    use std::io::Write;
+    use std::os::unix::fs::OpenOptionsExt;
+    let _ = std::fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .custom_flags(libc::O_NOFOLLOW)
+        .open(p)
+        .and_then(|mut f| f.write_all(bytes));
+}
+
+/// The keys of Docker's `config.json` a session keeps, each with its expected type (CLI LLD
+/// § Docker CLI config). Everything else, credentials included, is dropped.
+fn docker_key_kept(k: &str, v: &serde_json::Value) -> bool {
+    let strings = |o: &serde_json::Value| {
+        o.as_object()
+            .is_some_and(|m| m.values().all(serde_json::Value::is_string))
+    };
+    match k {
+        "currentContext" | "detachKeys" | "experimental" => v.is_string(),
+        "features" | "aliases" => strings(v),
+        "cliPluginsExtraDirs" => v
+            .as_array()
+            .is_some_and(|a| a.iter().all(serde_json::Value::is_string)),
+        _ => k.ends_with("Format") && v.is_string(),
+    }
+}
+
+/// Whether a Docker endpoint URL carries a password in its userinfo.
+fn host_has_password(host: &str) -> bool {
+    let rest = host.split_once("://").map_or(host, |(_, r)| r);
+    let authority = rest.split('/').next().unwrap_or("");
+    authority
+        .rsplit_once('@')
+        .is_some_and(|(userinfo, _)| userinfo.contains(':'))
+}
+
+/// A context's metadata rebuilt from its allowlist, or `None` to skip it (CLI-BASE-017).
+fn docker_context(meta: &serde_json::Value) -> Option<serde_json::Value> {
+    use serde_json::{Map, Value};
+    let name = meta.get("Name")?.as_str()?;
+    let mut out = Map::new();
+    out.insert("Name".into(), Value::String(name.into()));
+    if let Some(d) = meta
+        .pointer("/Metadata/Description")
+        .filter(|d| d.is_string())
+    {
+        let mut m = Map::new();
+        m.insert("Description".into(), d.clone());
+        out.insert("Metadata".into(), Value::Object(m));
+    }
+    let mut ep = Map::new();
+    if let Some(h) = meta
+        .pointer("/Endpoints/docker/Host")
+        .and_then(Value::as_str)
+    {
+        if host_has_password(h) {
+            return None;
+        }
+        ep.insert("Host".into(), Value::String(h.into()));
+    }
+    if let Some(t) = meta
+        .pointer("/Endpoints/docker/SkipTLSVerify")
+        .filter(|t| t.is_boolean())
+    {
+        ep.insert("SkipTLSVerify".into(), t.clone());
+    }
+    if !ep.is_empty() {
+        let mut e = Map::new();
+        e.insert("docker".into(), Value::Object(ep));
+        out.insert("Endpoints".into(), Value::Object(e));
+    }
+    Some(Value::Object(out))
+}
+
+/// Stage each context's metadata (the first 64 directories in byte order), never `tls`, and
+/// return the staged context names (CLI-BASE-017, CLI-BASE-018).
+fn docker_contexts(src: &Path, dst: &Path) -> Vec<String> {
+    use std::os::unix::ffi::OsStrExt;
+    use std::os::unix::fs::DirBuilderExt;
+    let meta = src.join("contexts/meta");
+    let Ok(rd) = std::fs::read_dir(&meta) else {
+        return vec![];
+    };
+    let mut dirs: Vec<std::ffi::OsString> = rd
+        .flatten()
+        .filter(|e| e.file_type().is_ok_and(|t| t.is_dir()))
+        .map(|e| e.file_name())
+        .collect();
+    dirs.sort_by(|a, b| a.as_bytes().cmp(b.as_bytes()));
+    dirs.truncate(DOCKER_CONTEXTS_MAX);
+    let mut names = vec![];
+    let out = dst.join("contexts/meta");
+    for id in dirs {
+        let Source::Read(b) = read_source_file(&meta.join(&id).join("meta.json"), DOCKER_META_MAX)
+        else {
+            continue;
+        };
+        let Some(ctx) = serde_json::from_slice::<serde_json::Value>(&b)
+            .ok()
+            .filter(serde_json::Value::is_object)
+            .as_ref()
+            .and_then(docker_context)
+        else {
+            continue;
+        };
+        let d = out.join(&id);
+        if std::fs::DirBuilder::new()
+            .recursive(true)
+            .mode(0o700)
+            .create(&d)
+            .is_err()
+        {
+            continue;
+        }
+        let Ok(bytes) = serde_json::to_vec(&ctx) else {
+            continue;
+        };
+        write_new_private(&d.join("meta.json"), &bytes);
+        if let Some(n) = ctx["Name"].as_str() {
+            names.push(n.to_string());
+        }
+    }
+    names
+}
+
+/// Stage `{tmp}/docker` from the developer's Docker config dir and return the `DOCKER_CONFIG`
+/// assignment, with a session-end notice when the source `config.json` was unusable.
+/// `config.json` is rebuilt from an allowlist, context metadata likewise, and `contexts/tls`
+/// is never touched. Best effort; a session never fails over it.
+// @spec CLI-BASE-013, CLI-BASE-014, CLI-BASE-015, CLI-BASE-016, CLI-BASE-017, CLI-BASE-018, CLI-BASE-019, CRED-CFG-001, CRED-CFG-002
+pub fn docker_config(
+    home: &Path,
+    env: &EnvSnapshot,
+    tmp: &Path,
+) -> ((String, String), Option<String>) {
+    use serde_json::{Map, Value};
+    use std::os::unix::fs::DirBuilderExt;
+    let dir = tmp.join("docker");
+    let var = (
+        "DOCKER_CONFIG".to_string(),
+        dir.to_string_lossy().into_owned(),
+    );
+    let src = match env.get("DOCKER_CONFIG") {
+        Some(d) if Path::new(d).is_absolute() => PathBuf::from(d),
+        _ => home.join(".docker"),
+    };
+    if std::fs::DirBuilder::new().mode(0o700).create(&dir).is_err() {
+        return (var, None);
+    }
+    let file = src.join("config.json");
+    let mut notice = None;
+    let mut kept = Map::new();
+    let unusable = match read_source_file(&file, DOCKER_CONFIG_MAX) {
+        Source::Skipped => false,
+        Source::TooLarge => true,
+        Source::Read(b) => match serde_json::from_slice::<Value>(&b) {
+            Ok(Value::Object(o)) => {
+                kept = o
+                    .into_iter()
+                    .filter(|(k, v)| docker_key_kept(k, v))
+                    .collect();
+                false
+            }
+            _ => true,
+        },
+    };
+    if unusable {
+        let shown = match file.strip_prefix(home) {
+            Ok(r) => format!("~/{}", r.display()),
+            Err(_) => file.display().to_string(),
+        };
+        notice = Some(format!(
+            "docker ran without your {shown}: muzzle couldn't read it as a JSON object of at most 1 MiB"
+        ));
+    }
+    let mut plugins = match kept.remove("cliPluginsExtraDirs") {
+        Some(Value::Array(a)) => a,
+        _ => vec![],
+    };
+    plugins.push(Value::String(
+        src.join("cli-plugins").to_string_lossy().into_owned(),
+    ));
+    kept.insert("cliPluginsExtraDirs".into(), Value::Array(plugins));
+    let names = docker_contexts(&src, &dir);
+    if let Some(cur) = kept.get("currentContext").and_then(Value::as_str)
+        && cur != "default"
+        && !names.iter().any(|n| n == cur)
+    {
+        kept.remove("currentContext");
+    }
+    if let Ok(bytes) = serde_json::to_vec(&Value::Object(kept)) {
+        write_new_private(&dir.join("config.json"), &bytes);
+    }
+    (var, notice)
+}
+
+/// Whether `a` and `b` are on the same device (`st_dev`), so pnpm 10 can hard-link between
+/// them (CLI-BASE-020). Unknown counts as the same.
+pub fn same_device(a: &Path, b: &Path) -> bool {
+    use std::os::unix::fs::MetadataExt;
+    match (std::fs::metadata(a), std::fs::metadata(b)) {
+        (Ok(x), Ok(y)) => x.dev() == y.dev(),
+        _ => true,
+    }
+}
+
+/// The inherited store-dir variables to remove when the pnpm store is redirected
+/// (CLI-BASE-020): every case variant of `npm_config_store_dir` and `pnpm_config_store_dir`
+/// that `caches` doesn't set.
+// @spec CLI-BASE-020
+pub fn store_dir_strip(caches: &[(String, String)], env: &EnvSnapshot) -> Vec<std::ffi::OsString> {
+    if !caches.iter().any(|(k, _)| k == "PNPM_HOME") {
+        return vec![];
+    }
+    env.0
+        .keys()
+        .filter(|k| {
+            k.to_str().is_some_and(|n| {
+                let l = n.to_ascii_lowercase();
+                (l == "npm_config_store_dir" || l == "pnpm_config_store_dir")
+                    && !caches.iter().any(|(c, _)| c == n)
+            })
+        })
+        .cloned()
+        .collect()
 }
 
 /// zsh names heredoc temp files from `TMPPREFIX` (default `/tmp/zsh`), not `TMPDIR`.
@@ -196,7 +483,8 @@ pub fn zsh_env(tmp: &Path) -> (String, String) {
 /// The cache variables to set for the agent: each cache whose real location no write grant
 /// covers goes to the session, and `XDG_CACHE_HOME` too when no grant lies inside
 /// `cache_home` (CLI LLD § Per-session caches). `MAVEN_OPTS` is appended to, never replaced.
-// @spec CLI-BASE-005, CLI-BASE-006, CLI-BASE-007
+// @spec CLI-BASE-005, CLI-BASE-006, CLI-BASE-007, CLI-BASE-020, CLI-BASE-021
+#[allow(clippy::too_many_arguments)]
 pub fn cache_env(
     platform: Platform,
     home: &Path,
@@ -205,6 +493,7 @@ pub fn cache_env(
     tmp: &Path,
     write: &[PathBuf],
     env: &EnvSnapshot,
+    same_device: bool,
 ) -> Vec<(String, String)> {
     let covered = |p: &Path| write.iter().any(|w| p.starts_with(w));
     let mac = platform == Platform::MacOs;
@@ -242,15 +531,27 @@ pub fn cache_env(
             vec![("YARN_CACHE_FOLDER", s(dir.join("yarn")))],
         );
     }
-    let pnpm = if mac {
-        home.join("Library/pnpm/store")
-    } else {
-        data_home.join("pnpm/store")
-    };
-    add(
-        pnpm,
-        vec![("npm_config_store_dir", s(dir.join("pnpm-store")))],
-    );
+    // pnpm 10 reads npm_config_*, which npm warns about, so the store moves with pnpm's home;
+    // npm_config_store_dir only where pnpm 10 can't link into {tmp} (CLI-BASE-020, -021).
+    // @spec CLI-BASE-020, CLI-BASE-021
+    let pnpm = abs("PNPM_HOME")
+        .map(|h| h.join("store"))
+        .unwrap_or_else(|| {
+            if mac {
+                home.join("Library/pnpm/store")
+            } else {
+                data_home.join("pnpm/store")
+            }
+        });
+    let store = s(dir.join("pnpm/store"));
+    let mut pnpm_vars = vec![
+        ("PNPM_HOME", s(dir.join("pnpm"))),
+        ("pnpm_config_store_dir", store.clone()),
+    ];
+    if !same_device {
+        pnpm_vars.push(("npm_config_store_dir", store));
+    }
+    add(pnpm, pnpm_vars);
     add(
         home.join(".bun/install/cache"),
         vec![("BUN_INSTALL_CACHE_DIR", s(dir.join("bun")))],

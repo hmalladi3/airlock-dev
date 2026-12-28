@@ -225,7 +225,7 @@ Two built-in categories that no layer, including user and managed, can lift. The
 
 **Protected (`deny`: no read, no write):**
 - SSH and GPG: `~/.ssh`, `~/.gnupg`
-- Cloud credentials: `~/.aws`, `~/.config/gcloud`, `~/.azure`, `~/.kube`, `~/.docker/config.json`, `~/.oci`
+- Cloud credentials: `~/.aws`, `~/.config/gcloud`, `~/.azure`, `~/.kube`, `~/.docker/config.json`, `~/.docker/contexts/tls` (Docker contexts' client keys and certificates), `~/.docker/.token_seed` (Docker Desktop), `~/.oci`
 - Tool tokens: `~/.netrc`, `~/.git-credentials`, `~/.npmrc`, `~/.pypirc`, `~/.cargo/credentials.toml`, `~/.config/gh`
 - Password stores and keychains: `~/.password-store`, `~/Library/Keychains`
 - Browser profiles: Chrome, Chromium, Firefox, Safari and Brave profile dirs on both OSes
@@ -235,6 +235,7 @@ Two built-in categories that no layer, including user and managed, can lift. The
 - Shell startup files: `~/.bashrc`, `~/.bash_profile`, `~/.bash_login`, `~/.profile`, `~/.zshrc`, `~/.zshenv`, `~/.zprofile`, `~/.zlogin`, `~/.config/fish`
 - Login and service autostart: `~/Library/LaunchAgents`, `~/.config/systemd/user`, `~/.config/autostart`
 - Directories on PATH: `~/.local/bin`, `~/.cargo/bin`, `~/go/bin`, `/usr/local/bin`, `/opt/homebrew/bin`
+- Plugin directories whose executables the developer's tools run: `~/.docker/cli-plugins` (Docker CLI plugins; the base layer grants it read, CLI LLD § Docker CLI plugins)
 - Git and direnv: `~/.gitconfig`, `~/.config/git`, the direnv allow store (`~/.local/share/direnv`)
 - muzzle's resolved **cache dir**, whose trust files decide what the agent's TLS clients trust. The built-in base layer also grants `<cache dir>/trust` as `read`, so the agent can load them (EGR).
 

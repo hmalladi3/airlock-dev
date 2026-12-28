@@ -158,7 +158,7 @@ pub fn push_rejection(
     rejection(method, target, body_prefix, text, reason, &[])
 }
 
-// @spec EGR-GIT-004, GATE-MSG-002, GATE-MSG-003
+// @spec EGR-GIT-004, GATE-MSG-002, GATE-MSG-003, GATE-MSG-010
 fn rejection(
     method: &str,
     target: &str,

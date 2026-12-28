@@ -316,15 +316,23 @@ pub(crate) fn run(
 }
 
 /// A refusal on one stream, with the HTTP/1.1 status, reason header and body convention
-/// (EGR-H2-007): a one-line body only on 403, 421 and 503.
-fn refuse(respond: &mut h2::server::SendResponse<Bytes>, status: u16, reason: &str, text: &str) {
+/// (EGR-H2-007): a one-line body only on 403, 421 and 503, as JSON when `json` (EGR-REQ-011).
+// @spec EGR-H2-007, EGR-REQ-011
+fn refuse(
+    respond: &mut h2::server::SendResponse<Bytes>,
+    status: u16,
+    reason: &str,
+    text: &str,
+    json: bool,
+) {
     let body = matches!(status, 403 | 421 | 503) && !text.is_empty();
+    let (ct, text) = crate::http1::denial_body(text, json);
     let mut r = http::Response::builder()
         .status(status)
         .header("x-muzzle-denied", reason);
     if body {
         r = r
-            .header("content-type", "text/plain; charset=utf-8")
+            .header("content-type", ct)
             .header("content-length", text.len().to_string());
     }
     let Ok(r) = r.body(()) else { return };
@@ -392,6 +400,10 @@ async fn stream(
 ) {
     let hs = info.host.as_str();
     let (parts, mut body) = req.into_parts();
+    let json = crate::http1::wants_json(
+        parts.headers.get_all("accept").iter().map(|v| v.as_bytes()),
+        &hs,
+    );
     let method = parts.method.as_str().to_string();
     let raw_target = parts
         .uri
@@ -421,7 +433,7 @@ async fn stream(
                 "muzzle: this connection is for {}",
                 hostport(&hs, info.port)
             );
-            refuse(&mut respond, status, reason, &text);
+            refuse(&mut respond, status, reason, &text, json);
             return;
         }
     };
@@ -432,6 +444,7 @@ async fn stream(
             503,
             "audit_degraded",
             "muzzle: the session audit log is degraded; network access is suspended",
+            json,
         );
         return;
     }
@@ -535,13 +548,13 @@ async fn stream(
                 }
                 return;
             }
-            refuse(&mut respond, 403, &reason, &text);
+            refuse(&mut respond, 403, &reason, &text, json);
             return;
         }
     }
     let upstream_failed = |respond: &mut h2::server::SendResponse<Bytes>| {
         rec(&target, "error", Some("upstream_closed"));
-        refuse(respond, 502, "upstream_closed", "");
+        refuse(respond, 502, "upstream_closed", "", false);
     };
     let Some(state) = up else {
         upstream_failed(&mut respond);
@@ -641,6 +654,7 @@ async fn stream(
                     502,
                     reason,
                     &format!("muzzle: can't scrub the response from {hs}"),
+                    false,
                 );
                 return;
             }

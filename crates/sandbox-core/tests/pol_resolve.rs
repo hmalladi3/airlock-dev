@@ -674,6 +674,8 @@ fn protected_list() {
             "~/.azure",
             "~/.kube",
             "~/.docker/config.json",
+            "~/.docker/contexts/tls",
+            "~/.docker/.token_seed",
             "~/.oci",
             "~/.netrc",
             "~/.git-credentials",
@@ -748,6 +750,7 @@ fn persistence_list() {
             "~/go/bin",
             "/usr/local/bin",
             "/opt/homebrew/bin",
+            "~/.docker/cli-plugins",
             "~/.gitconfig",
             "~/.config/git",
             "~/.local/share/direnv",
@@ -776,6 +779,22 @@ fn no_layer_can_lift_protection() {
         &[(
             Managed,
             "bundle_version = 1\n[filesystem]\nwrite = [\"~/.cargo/bin\"]\n",
+        )],
+        "POL-MERGE-005",
+    );
+}
+
+// Docker's CLI plugins run outside the sandbox, so no layer can grant writing there.
+// @spec POL-PROT-003
+#[test]
+fn docker_cli_plugins_never_writable() {
+    let w = World::new();
+    w.mkdir(".docker/cli-plugins");
+    merge_err(
+        &w,
+        &[(
+            Managed,
+            "bundle_version = 1\n[filesystem]\nwrite = [\"~/.docker/cli-plugins\"]\n",
         )],
         "POL-MERGE-005",
     );

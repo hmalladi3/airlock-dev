@@ -196,6 +196,8 @@ struct Entry {
     /// Set at queue time while a dash is connected (DASH-PR-006); otherwise the terminal's
     /// timeout runs from `shown_at`.
     deadline: Option<Instant>,
+    /// `deadline` is the dash's (`[dash] prompt_timeout`), not the terminal's (GATE-MSG-007).
+    dash_deadline: bool,
     shown_at: Option<Instant>,
     /// Counted for the flood guard (GATE-Q-008, DASH-PR-012).
     counted: bool,
@@ -256,6 +258,61 @@ struct Inner {
 
 pub struct Gate {
     inner: Arc<Inner>,
+}
+
+/// A duration in whole seconds, a fraction rounded up (GATE-MSG-007).
+fn ceil_secs(d: Duration) -> u64 {
+    d.as_secs() + u64::from(d.subsec_nanos() > 0)
+}
+
+/// What a prompt showed, escaped as the prompt escapes it (GATE-MSG-009): `METHOD host/path`
+/// for an action, `host:port` for network access.
+fn prompt_what(view: &PromptView) -> String {
+    let host = ui::sanitize(&view.host, 253);
+    match &view.action {
+        Some(a) => format!(
+            "{} {host}{}",
+            ui::sanitize(&a.method, 16),
+            ui::sanitize(&a.path, 120)
+        ),
+        None => format!("{host}:{}", view.port),
+    }
+}
+
+/// The body of a prompt that timed out (GATE-MSG-005, GATE-MSG-006).
+// @spec GATE-MSG-005, GATE-MSG-006, GATE-MSG-007, GATE-MSG-009
+fn timeout_body(view: &PromptView, secs: u64, setting: &str) -> String {
+    let what = prompt_what(view);
+    let nobody = format!("nobody answered muzzle's approval prompt within {secs} s");
+    match &view.action {
+        Some(a) => {
+            let ids: Vec<String> = a.rules.iter().map(|r| ui::sanitize(&r.0, 160)).collect();
+            format!(
+                "muzzle: blocked: {what} needs approval under gate rule {}, and {nobody}; run it again and answer the prompt, or raise {setting} in your user config\n",
+                ids.join(", ")
+            )
+        }
+        None => {
+            let host = ui::sanitize(&view.host, 253);
+            let entry = if view.port == 443 {
+                host
+            } else {
+                format!("{host}:{}", view.port)
+            };
+            format!(
+                "muzzle: blocked: {what} isn't in network.allow, and {nobody}; run it again and answer the prompt, or add \"{entry}\" to network.allow in muzzle.toml\n"
+            )
+        }
+    }
+}
+
+/// The body of a prompt the developer refused (GATE-MSG-008).
+// @spec GATE-MSG-008, GATE-MSG-009
+fn cancelled_body(view: &PromptView) -> String {
+    format!(
+        "muzzle: blocked: {}; the developer said no at muzzle's approval prompt\n",
+        prompt_what(view)
+    )
 }
 
 fn deny(reason: &str, body: String) -> Verdict {
@@ -409,15 +466,15 @@ impl Inner {
         self.cv.notify_all();
     }
 
-    fn timeout_res(view: &PromptView) -> Res {
+    /// A prompt's `timeout`, its body naming the deadline that expired (GATE-MSG-005..007).
+    fn timeout_res(&self, view: &PromptView, dash: bool) -> Res {
+        let (d, setting) = if dash {
+            (self.cfg.dash_timeout, "[dash] prompt_timeout")
+        } else {
+            (self.cfg.prompt_timeout, "[gating] prompt_timeout")
+        };
         Res::by(
-            deny(
-                "timeout",
-                format!(
-                    "muzzle: {}:{} was not approved in time\n",
-                    view.host, view.port
-                ),
-            ),
+            deny("timeout", timeout_body(view, ceil_secs(d), setting)),
             "timeout",
             Via::System,
         )
@@ -549,6 +606,7 @@ impl Inner {
                     res: None,
                     info,
                     deadline: dash.then(|| now + self.cfg.dash_timeout),
+                    dash_deadline: dash,
                     shown_at: None,
                     counted: dash,
                     claimed: false,
@@ -591,7 +649,7 @@ impl Inner {
             // A prompt not on the terminal times out here (DASH-PR-006); the shown one's
             // deadline is watched by the prompt thread.
             if !e.shown && !e.claimed && e.deadline.is_some_and(|d| Instant::now() >= d) {
-                let r = Self::timeout_res(&e.view);
+                let r = self.timeout_res(&e.view, e.dash_deadline);
                 self.resolve(&mut st, id, r);
                 drop(st);
                 self.emit();
@@ -936,7 +994,14 @@ impl Inner {
                     continue;
                 }
                 Err(Some(Shown::Done(r, _))) => break 'decide r,
-                Err(None) => break 'decide Self::timeout_res(view),
+                Err(None) => {
+                    let dash = self
+                        .lock()
+                        .entries
+                        .get(&id)
+                        .is_some_and(|e| e.deadline.is_some() && e.dash_deadline);
+                    break 'decide self.timeout_res(view, dash);
+                }
             };
             for k in keys {
                 if confirming {
@@ -975,13 +1040,7 @@ impl Inner {
                     }
                     Key::Char('d') | Key::Esc | Key::CtrlC | Key::CtrlZ | Key::CtrlD => {
                         break 'decide Res::by(
-                            deny(
-                                "user_cancelled",
-                                format!(
-                                    "muzzle: {}:{} was denied by the developer\n",
-                                    view.host, view.port
-                                ),
-                            ),
+                            deny("user_cancelled", cancelled_body(view)),
                             "user_cancelled",
                             Via::Terminal,
                         );
@@ -1612,6 +1671,7 @@ impl Gate {
                     // The shown one counts from when it was shown; queued ones from when
                     // they will be.
                     e.deadline = None;
+                    e.dash_deadline = false;
                 }
             }
         }
@@ -1639,6 +1699,7 @@ impl Gate {
         }
         e.claimed = true;
         let (key, host, port) = (e.key.clone(), e.view.host.clone(), e.view.port);
+        let view = e.view.clone();
         i.cv.notify_all();
         drop(st);
         let res = match choice {
@@ -1660,10 +1721,7 @@ impl Gate {
                 Err(_) => Res::by(Verdict::Allow(Some(Grant::Once)), "approve_once", Via::Dash),
             },
             Choice::Deny => Res::by(
-                deny(
-                    "user_cancelled",
-                    format!("muzzle: {host}:{port} was denied by the developer\n"),
-                ),
+                deny("user_cancelled", cancelled_body(&view)),
                 "user_cancelled",
                 Via::Dash,
             ),

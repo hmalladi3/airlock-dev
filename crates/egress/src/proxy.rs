@@ -290,14 +290,15 @@ fn error_response(r: &Refusal, close: bool) -> Vec<u8> {
     if close {
         extra.push(("Connection", "close"));
     }
-    // Denials explain themselves in one line (EGR-REQ-008); protocol errors carry the reason
-    // in the header only.
-    let body = if matches!(r.status, 403 | 421 | 503) {
-        format!("{}\n", r.body.trim_end())
+    // Denials explain themselves in one line (EGR-REQ-008), as JSON to clients that read only
+    // JSON (EGR-REQ-011); protocol errors carry the reason in the header only.
+    // @spec EGR-REQ-008, EGR-REQ-011
+    if matches!(r.status, 403 | 421 | 503) {
+        let (ct, body) = http1::denial_body(&format!("{}\n", r.body.trim_end()), JSON_BODY.get());
+        http1::response_typed(r.status, ct, &extra, &body)
     } else {
-        String::new()
-    };
-    http1::response(r.status, &extra, &body)
+        http1::response(r.status, &extra, "")
+    }
 }
 
 impl Shared {
@@ -1341,6 +1342,18 @@ thread_local! {
     /// The request this connection thread is serving was let in by peer attribution, not the
     /// token (EGR-AUTH-007). Each proxy connection is served on its own thread.
     static CLIENT_PEER: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// The request this connection thread is serving wants denial bodies as JSON
+    /// (EGR-REQ-011). Set once its head and host are known; a `CONNECT` leaves it unset.
+    static JSON_BODY: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Record whether the request being served wants JSON denial bodies (EGR-REQ-011).
+fn set_json_body(headers: &[(String, Vec<u8>)], host: &str) {
+    let accept = headers
+        .iter()
+        .filter(|(k, _)| k.eq_ignore_ascii_case("accept"))
+        .map(|(_, v)| v.as_slice());
+    JSON_BODY.set(http1::wants_json(accept, host));
 }
 
 const NO_HOST: Rec<'static> = Rec {
@@ -1441,6 +1454,7 @@ fn serve_client(
     let mut attributed: Option<bool> = None;
     loop {
         CLIENT_PEER.set(false);
+        JSON_BODY.set(false);
         let (head, framing, used) = match read_head(&mut c, buf, http1::parse_request) {
             Ok(Some(h)) => h,
             Ok(None) => return,
@@ -1864,6 +1878,7 @@ fn intercept(
             }
         };
         buf.drain(..used);
+        set_json_body(&head.headers, &hs);
         let r = Rec {
             method: &head.method,
             target: &head.target,
@@ -1982,6 +1997,7 @@ fn forward(
         return false;
     };
     let hs = host.as_str();
+    set_json_body(&head.headers, &hs);
     let scheme = if https { "https" } else { "http" };
     let via = sh.upstream.for_dest(&hs, port, https).is_some();
     let rec = Rec {

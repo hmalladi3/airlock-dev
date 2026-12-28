@@ -362,6 +362,16 @@ Reason codes are for the audit log, `muzzle replay` and scripts. Text the agent 
 | `gate_denied:<id>` | rule `<id>` refuses it |
 | anything else | muzzle's policy refuses it |
 
+**A prompt that ends in a denial says so.** When a prompt is answered `deny` or times out, the `403` body names what was blocked, that it was muzzle's approval prompt, and what to do next, in one line:
+
+- action prompt, timeout: `muzzle: blocked: DELETE api.github.com/repos/o/r/labels/x needs approval under gate rule github-rest-delete, and nobody answered muzzle's approval prompt within 60 s; run it again and answer the prompt, or raise [gating] prompt_timeout in your user config`;
+- network prompt, timeout: `muzzle: blocked: example.com:443 isn't in network.allow, and nobody answered muzzle's approval prompt within 60 s; run it again and answer the prompt, or add "example.com" to network.allow in muzzle.toml`;
+- either prompt, `user_cancelled`: `muzzle: blocked: <what>; the developer said no at muzzle's approval prompt`.
+
+`<what>` is the same text the prompt showed (method, host and path for an action, `host:port` for network access). The seconds (a fraction rounds up, so a line never says `0 s`) and the setting named are those of the deadline that expired: `[gating] prompt_timeout` for a prompt timed by the terminal, `[dash] prompt_timeout` for one timed while a dash was connected (DASH-PR-006). Both timeouts end in the same resolution, so a prompt waiting in the dash gets the same line. Before, a timeout said only `muzzle: api.github.com:443 was not approved in time`, and a refusal `… was denied by the developer`: no action, no hint that a prompt existed.
+
+**JSON clients read the body too.** API clients show a `403`'s message only when the body is JSON in their API's error shape: `gh` (go-gh's `HandleHTTPError` reads `message` only when `Content-Type` matches `[/+]json`) printed `HTTP 403: 403 Forbidden (https://api.github.com/…)` and dropped muzzle's text, and npm (`npm-registry-fetch` appends `body.error`) printed `403 Forbidden - GET <url>` with its own generic hint. So EGR sends every denial line as JSON `{"message": "<the line>", "error": "<the line>"}` to clients that ask for JSON and to GitHub's API hosts, and as plain text to everyone else (EGR § Request handling, *The shape of a denial body*). `message` is GitHub's and GitLab's error field, `error` npm's. The status (`403`) and `X-Muzzle-Denied: <code>` are unchanged, so scripts keyed on either keep working. GATE supplies the line, EGR the shape. Observed 2026-12-28 with gh 2.92.0 and npm 11.11.0, from `denied_noninteractive` denials, which take the same rendering path as a timeout.
+
 In a git `ng` line, `<what>` comes from the ref update itself: `push to main`, `push to tag v1`, `delete branch keep`, and for `git-push-ci` `push changing CI definitions (<first path>[, and N more])`.
 
 ## Project Guard (D7)
@@ -496,16 +506,19 @@ The outcome of each item is recorded in a `guard.review` event.
 | Plain push to a protected branch | No built-in rule; rewrite and delete stay refused | Prompt (`git-push-protected`) | Landing work on `main` is routine; the dangerous cases are rewrites (refused) and other repositories (ask). User decision 2026-12-21. |
 | Force push to a non-protected branch | Allowed when old-oid is this session's last push of that ref | Allow all; always ask | Covers an agent rewriting its own work; the server's compare-and-swap on old-oid keeps a teammate's commits from being overwritten unasked. User decision 2026-12-21. |
 | A new ref whose protected base isn't fetched | Refuse at once with `ci_base_not_fetched` and a `git fetch` hint | Prompt (until 2026-12-27); remember every protected tip seen in fetches (protocol v2 `ls-refs` in POST bodies) | The prompt showed nothing reviewable, couldn't be covered by `s`, and stalled unattended agents for 5 minutes; a fetch fixes it. Tighter than the prompt (user decision 2026-12-27). |
+| Denial bodies for API clients | JSON `{"message","error"}` when the client accepts JSON or calls a GitHub API host; text otherwise; status and `X-Muzzle-Denied` unchanged | Always text (status quo: `gh` shows a bare `HTTP 403`); always JSON; a new status code such as `408` or `504` for a timeout | Clients only surface a message from the error shape they parse; a different status would change retry behavior (`gh` and npm retry some 5xx) and scripts keyed on `403`. |
 | Config revert granularity | Dangerous keys only, honoring git's lock | Whole file | Keeps `git remote add` and `push -u` working, and doesn't corrupt a concurrent git write. |
 
 ## Open Questions & Future Decisions
 
 ### Resolved
 1. ✅ Built-in GitHub sensitive-endpoint and publish rules (B3-5). Probe fixes applied 2026-12-10.
+2. ✅ Denial bodies: JSON when `Accept` names JSON or the host is a GitHub API host, else text; prompt timeouts name the seconds and the setting (user decision 2026-12-28).
 
 ### Cascade obligations
 - PROC: `pause_output()` must stop at a VT ground-state boundary, and the relay must track the agent's terminal modes for the postamble (applied to PROC in this batch).
 - CLI (Batch 4): `muzzle guard review <session>`.
+- EGR: denial bodies as JSON `{"message","error"}` for JSON-accepting requests and GitHub API hosts (§ What the agent reads); applied to the EGR LLD and EGR-REQ-011 (2026-12-28).
 
 ### Deferred
 1. Rule packs for cloud CLIs (GCP and Azure REST deletes). AWS needs SigV4-aware parsing, which also blocks credential substitution (CRED).

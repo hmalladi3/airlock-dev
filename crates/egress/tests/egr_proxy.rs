@@ -3063,3 +3063,233 @@ fn auth_002_challenge_record_carries_the_destination() {
         assert_eq!(field(d, "reason"), Some("proxy_auth_required"));
     }
 }
+
+// ---------------------------------------------------------------------------------------------
+// EGR-REQ-011: the shape of a denial body
+
+const LINE: &str = "muzzle: blocked: \"q\" here\n";
+
+/// The JSON shape of a denial line: both fields, the line without its newline.
+fn as_json(line: &str) -> serde_json::Value {
+    let l = line.trim_end_matches('\n');
+    serde_json::json!({"message": l, "error": l})
+}
+
+fn parse(body: &str) -> serde_json::Value {
+    serde_json::from_str(body).unwrap_or_else(|e| panic!("not JSON ({e}): {body:?}"))
+}
+
+fn header_value<'a>(head: &'a str, name: &str) -> Option<&'a str> {
+    head.lines().find_map(|l| {
+        let (k, v) = l.split_once(':')?;
+        k.trim().eq_ignore_ascii_case(name).then(|| v.trim())
+    })
+}
+
+/// A forward request to `host` with an optional Accept header, refused because the host isn't
+/// allowed: (status, Content-Type, X-Muzzle-Denied, body).
+fn denied_forward(host: &str, accept: Option<&str>) -> (u16, String, String, String) {
+    let e = start(Opts::default());
+    let mut c = e.client();
+    let accept = accept
+        .map(|a| format!("Accept: {a}\r\n"))
+        .unwrap_or_default();
+    write!(
+        c,
+        "GET http://{host}/x HTTP/1.1\r\nHost: {host}\r\n{accept}Proxy-Authorization: {}\r\n\r\n",
+        auth(TOKEN)
+    )
+    .unwrap();
+    let (st, head, body) = read_response(&mut c);
+    (
+        st,
+        header_value(&head, "content-type")
+            .unwrap_or("")
+            .to_string(),
+        header_value(&head, "x-muzzle-denied")
+            .unwrap_or("")
+            .to_string(),
+        String::from_utf8(body).unwrap(),
+    )
+}
+
+// A client that asks for JSON gets GitHub's and npm's error shape; everyone else the line.
+// @spec EGR-REQ-011, EGR-REQ-008
+#[test]
+fn req_011_json_when_accept_names_json() {
+    let (st, ct, reason, line) = denied_forward("other.example.com", None);
+    assert_eq!(
+        (st, ct.as_str(), reason.as_str()),
+        (403, "text/plain; charset=utf-8", "not_allowlisted")
+    );
+    assert!(
+        line.starts_with("muzzle: ") && line.ends_with('\n') && line.matches('\n').count() == 1,
+        "{line:?}"
+    );
+    let json = [
+        "application/json",
+        "application/json; charset=utf-8",
+        "application/vnd.github+json",
+        "application/vnd.github.merge-info-preview+json, application/vnd.github.nebula-preview",
+        "application/vnd.npm.install-v1+json; q=1.0, application/json; q=0.8, */*",
+        "text/json",
+        "application/problem+json;q=0.5",
+        "APPLICATION/JSON",
+        "Application/Vnd.GitHub+JSON",
+    ];
+    for a in json {
+        let (st, ct, reason, body) = denied_forward("other.example.com", Some(a));
+        assert_eq!(
+            (st, ct.as_str(), reason.as_str()),
+            (403, "application/json; charset=utf-8", "not_allowlisted"),
+            "Accept: {a}"
+        );
+        assert_eq!(parse(&body), as_json(&line), "Accept: {a}");
+    }
+    for a in [
+        Some("*/*"),
+        Some("text/html, */*;q=0.8"),
+        Some("application/jsonx"),
+        Some("application/x-ndjson-stream"),
+        Some("text/plain"),
+    ] {
+        assert_eq!(
+            denied_forward("other.example.com", a),
+            (
+                403,
+                "text/plain; charset=utf-8".to_string(),
+                "not_allowlisted".to_string(),
+                line.clone()
+            ),
+            "Accept: {a:?}"
+        );
+    }
+}
+
+// GitHub's API hosts get JSON whatever the client accepts (gh api sends */*); github.com
+// itself doesn't.
+// @spec EGR-REQ-011
+#[test]
+fn req_011_json_for_github_api_hosts() {
+    // These hosts get JSON whatever Accept says, so the line is checked inside it.
+    for host in ["api.github.com", "uploads.github.com"] {
+        for a in [None, Some("*/*"), Some("text/plain")] {
+            let (st, ct, reason, body) = denied_forward(host, a);
+            assert_eq!(
+                (st, ct.as_str(), reason.as_str()),
+                (403, "application/json; charset=utf-8", "not_allowlisted"),
+                "{host} {a:?}"
+            );
+            let v = parse(&body);
+            let line = v["message"].as_str().unwrap_or_default();
+            assert!(
+                line.starts_with("muzzle: ") && line.contains(host) && !line.contains('\n'),
+                "{host} {a:?}: {body}"
+            );
+            assert_eq!(v, as_json(line), "{host} {a:?}");
+        }
+    }
+    let (_, ct, _, body) = denied_forward("github.com", Some("*/*"));
+    assert_eq!(ct, "text/plain; charset=utf-8");
+    assert!(body.starts_with("muzzle: "), "{body}");
+}
+
+// A refused CONNECT keeps the text body, even when it names a GitHub API host or sends Accept.
+// @spec EGR-REQ-011
+#[test]
+fn req_011_connect_keeps_text() {
+    let e = start(Opts::default());
+    let mut c = e.client();
+    write!(
+        c,
+        "CONNECT api.github.com:443 HTTP/1.1\r\nHost: api.github.com:443\r\nAccept: application/json\r\nProxy-Authorization: {}\r\n\r\n",
+        auth(TOKEN)
+    )
+    .unwrap();
+    let (st, head, body) = read_response(&mut c);
+    assert_eq!(st, 403);
+    assert_eq!(
+        header_value(&head, "content-type"),
+        Some("text/plain; charset=utf-8"),
+        "{head}"
+    );
+    let body = String::from_utf8(body).unwrap();
+    assert!(
+        body.starts_with("muzzle: ") && body.ends_with('\n'),
+        "{body:?}"
+    );
+}
+
+// An intercepted request denied by a gate rule takes the same shapes.
+// @spec EGR-REQ-011
+#[test]
+fn req_011_intercepted_denial() {
+    for (accept, json) in [("application/json", true), ("*/*", false)] {
+        let e = start(Opts::default());
+        *e.hooks.req_verdict.lock().unwrap() = Verdict::Deny {
+            reason: "gate_denied:del".into(),
+            body: LINE.into(),
+        };
+        let up = e.https_upstream("203.0.113.1", &["api.example.com"], &[]);
+        let (st, c) = e.connect("api.example.com:443");
+        assert_eq!(st, 200);
+        let mut t = e.tls(c, "api.example.com", &[]);
+        write!(
+            t,
+            "DELETE /repos/o/r HTTP/1.1\r\nHost: api.example.com\r\nAccept: {accept}\r\n\r\n"
+        )
+        .unwrap();
+        let (st, head, body) = read_response(&mut t);
+        let body = String::from_utf8(body).unwrap();
+        assert_eq!(st, 403, "{accept}");
+        assert_eq!(
+            header_value(&head, "x-muzzle-denied"),
+            Some("gate_denied:del")
+        );
+        if json {
+            assert_eq!(
+                header_value(&head, "content-type"),
+                Some("application/json; charset=utf-8"),
+                "{head}"
+            );
+            assert_eq!(parse(&body), as_json(LINE));
+        } else {
+            assert_eq!(
+                header_value(&head, "content-type"),
+                Some("text/plain; charset=utf-8"),
+                "{head}"
+            );
+            assert_eq!(body, LINE);
+        }
+        assert!(up.heads.lock().unwrap().is_empty(), "never forwarded");
+    }
+}
+
+// 421 refusals carry the same shapes.
+// @spec EGR-REQ-011
+#[test]
+fn req_011_misdirected_json() {
+    let e = start(Opts::default());
+    let up = e.https_upstream("203.0.113.1", &["api.example.com"], &[]);
+    let (st, c) = e.connect("api.example.com:443");
+    assert_eq!(st, 200);
+    let mut t = e.tls(c, "api.example.com", &[]);
+    t.write_all(b"GET /x HTTP/1.1\r\nHost: other.example.com\r\nAccept: application/json\r\n\r\n")
+        .unwrap();
+    let (st, head, body) = read_response(&mut t);
+    assert_eq!(st, 421);
+    assert_eq!(
+        header_value(&head, "x-muzzle-denied"),
+        Some("host_mismatch")
+    );
+    assert_eq!(
+        header_value(&head, "content-type"),
+        Some("application/json; charset=utf-8"),
+        "{head}"
+    );
+    assert_eq!(
+        parse(&String::from_utf8(body).unwrap()),
+        as_json("muzzle: this connection is for api.example.com:443")
+    );
+    let _ = up;
+}

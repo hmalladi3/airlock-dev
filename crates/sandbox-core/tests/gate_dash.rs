@@ -1756,3 +1756,40 @@ fn ui_011_the_attached_terminal_gets_the_same_guard_as_any_terminal() {
     x.press(b"d");
     assert_eq!(deny_reason(&h.join().unwrap()), "user_cancelled");
 }
+
+// ---------------------------------------------------------------------------------------------
+// GATE-MSG-007: a prompt timed while a dash was connected names the dash's setting
+
+// @spec GATE-MSG-007
+#[test]
+fn msg_007_dash_timeout_names_the_dash_setting() {
+    let x = td(GateConfig {
+        prompt_timeout: Duration::from_secs(1),
+        dash_timeout: Duration::from_secs(2),
+        ..cfg()
+    });
+    let v = x.net("t.example.com").join().unwrap();
+    assert_eq!(deny_reason(&v), "timeout");
+    assert_eq!(
+        deny_body(&v),
+        "muzzle: blocked: t.example.com:443 isn't in network.allow, and nobody answered muzzle's approval prompt within 2 s; run it again and answer the prompt, or add \"t.example.com\" to network.allow in muzzle.toml\n"
+    );
+}
+
+// Without a dash, the same session's prompt names [gating] prompt_timeout and its seconds.
+// @spec GATE-MSG-007
+#[test]
+fn msg_007_terminal_timeout_names_the_gating_setting() {
+    let x = t_with(GateConfig {
+        prompt_timeout: Duration::from_secs(1),
+        dash_timeout: Duration::from_secs(2),
+        ..cfg()
+    });
+    let v = x.del("/x").join().unwrap();
+    assert_eq!(deny_reason(&v), "timeout");
+    let body = deny_body(&v);
+    assert!(
+        body.contains("within 1 s; run it again and answer the prompt, or raise [gating] prompt_timeout in your user config"),
+        "{body}"
+    );
+}

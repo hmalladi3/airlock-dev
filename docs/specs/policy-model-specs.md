@@ -105,9 +105,9 @@ muzzle was released as airlock (0.1.0 and 0.1.1). Its files must never be silent
 
 ## Protected and Persistence Paths
 
-- [x] **POL-PROT-001**: The built-in base layer shall declare as protected (`deny`): `~/.ssh`, `~/.gnupg`, `~/.aws`, `~/.config/gcloud`, `~/.azure`, `~/.kube`, `~/.docker/config.json`, `~/.oci`, `~/.netrc`, `~/.git-credentials`, `~/.npmrc`, `~/.pypirc`, `~/.cargo/credentials.toml`, `~/.config/gh`, `~/.password-store`, `~/Library/Keychains`, and the Chrome, Chromium, Firefox, Safari and Brave profile directories for the host OS.
+- [x] **POL-PROT-001**: The built-in base layer shall declare as protected (`deny`): `~/.ssh`, `~/.gnupg`, `~/.aws`, `~/.config/gcloud`, `~/.azure`, `~/.kube`, `~/.docker/config.json`, `~/.docker/contexts/tls`, `~/.docker/.token_seed`, `~/.oci`, `~/.netrc`, `~/.git-credentials`, `~/.npmrc`, `~/.pypirc`, `~/.cargo/credentials.toml`, `~/.config/gh`, `~/.password-store`, `~/Library/Keychains`, and the Chrome, Chromium, Firefox, Safari and Brave profile directories for the host OS.
 - [x] **POL-PROT-002**: The built-in base layer shall declare the resolved config dir and the resolved state dir as protected (`deny`).
-- [x] **POL-PROT-003**: The built-in base layer shall declare as persistence (`deny_write`): `~/.bashrc`, `~/.bash_profile`, `~/.bash_login`, `~/.profile`, `~/.zshrc`, `~/.zshenv`, `~/.zprofile`, `~/.zlogin`, `~/.config/fish`, `~/Library/LaunchAgents`, `~/.config/systemd/user`, `~/.config/autostart`, `~/.local/bin`, `~/.cargo/bin`, `~/go/bin`, `/usr/local/bin`, `/opt/homebrew/bin`, `~/.gitconfig`, `~/.config/git`, and `~/.local/share/direnv`.
+- [x] **POL-PROT-003**: The built-in base layer shall declare as persistence (`deny_write`): `~/.bashrc`, `~/.bash_profile`, `~/.bash_login`, `~/.profile`, `~/.zshrc`, `~/.zshenv`, `~/.zprofile`, `~/.zlogin`, `~/.config/fish`, `~/Library/LaunchAgents`, `~/.config/systemd/user`, `~/.config/autostart`, `~/.local/bin`, `~/.cargo/bin`, `~/go/bin`, `/usr/local/bin`, `/opt/homebrew/bin`, `~/.docker/cli-plugins`, `~/.gitconfig`, `~/.config/git`, and `~/.local/share/direnv`.
 - [x] **POL-PROT-004**: The built-in base layer shall declare the resolved cache dir as persistence (`deny_write`), and shall grant `<cache dir>/trust` as `read`.
 
 ## Project Policy Trust

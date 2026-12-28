@@ -1485,9 +1485,9 @@ fn base_002_gh_config_dir() {
     }
 }
 
-// The session makes both on a worker thread (pre-spawn setup, CLI-PERF-002): one call, gh's
-// assignment first, then uv's, each directory made.
-// @spec CLI-BASE-002, CLI-BASE-003, CLI-BASE-004
+// The session makes them on a worker thread (pre-spawn setup, CLI-PERF-002): one call, gh's
+// assignment first, then Docker's, then uv's, each directory made.
+// @spec CLI-BASE-002, CLI-BASE-003, CLI-BASE-004, CLI-BASE-013
 #[test]
 fn base_002_003_tool_dirs_together() {
     let d = tempfile::tempdir().unwrap();
@@ -1496,25 +1496,641 @@ fn base_002_003_tool_dirs_together() {
     std::fs::write(home.join(".config/gh/config.yml"), b"editor: vim\n").unwrap();
     let tmp = d.path().join("tmp");
     std::fs::create_dir_all(&tmp).unwrap();
-    let env = seed::tool_dirs(home, env(&[]), tmp.clone());
-    let keys: Vec<&str> = env.iter().map(|(k, _)| k.as_str()).collect();
+    let dirs = seed::tool_dirs(home, env(&[]), tmp.clone());
+    let keys: Vec<&str> = dirs.env.iter().map(|(k, _)| k.as_str()).collect();
     assert_eq!(
         keys,
         [
             "GH_CONFIG_DIR",
+            "DOCKER_CONFIG",
             "UV_TOOL_DIR",
             "UV_TOOL_BIN_DIR",
             "TMPPREFIX"
         ]
+    );
+    assert_eq!(
+        dirs.notices,
+        Vec::<String>::new(),
+        "no Docker config, no notice"
     );
     assert!(tmp.join("cache").is_dir(), "the per-session cache dir");
     assert_eq!(
         std::fs::read(tmp.join("gh/config.yml")).unwrap(),
         b"editor: vim\n"
     );
-    for sub in ["gh", "uv/tools", "uv/bin"] {
+    for sub in ["gh", "docker", "uv/tools", "uv/bin"] {
         assert!(tmp.join(sub).is_dir(), "{sub}");
     }
+}
+
+// ---------------------------------------------------------------------------------------------
+// Docker's staged config dir (CLI-BASE-013 to CLI-BASE-019)
+
+struct Dk {
+    _d: tempfile::TempDir,
+    base: std::path::PathBuf,
+    home: std::path::PathBuf,
+    src: std::path::PathBuf,
+    tmp: std::path::PathBuf,
+}
+
+fn dk() -> Dk {
+    let d = tempfile::tempdir().unwrap();
+    let base = std::fs::canonicalize(d.path()).unwrap();
+    let home = base.join("home");
+    let src = home.join(".docker");
+    std::fs::create_dir_all(&src).unwrap();
+    let tmp = base.join("tmp");
+    std::fs::create_dir_all(&tmp).unwrap();
+    Dk {
+        _d: d,
+        base,
+        home,
+        src,
+        tmp,
+    }
+}
+
+impl Dk {
+    fn stage(&self, e: &EnvSnapshot) -> ((String, String), Option<String>) {
+        seed::docker_config(&self.home, e, &self.tmp)
+    }
+    fn config(&self) -> serde_json::Value {
+        let p = self.tmp.join("docker/config.json");
+        let b = std::fs::read(&p).unwrap_or_else(|e| panic!("{p:?}: {e}"));
+        serde_json::from_slice(&b).unwrap()
+    }
+    fn write_config(&self, body: &[u8]) {
+        std::fs::write(self.src.join("config.json"), body).unwrap();
+    }
+    fn plugins(&self) -> String {
+        self.src.join("cli-plugins").to_string_lossy().into_owned()
+    }
+    fn context(&self, id: &str, body: &[u8]) {
+        let d = self.src.join("contexts/meta").join(id);
+        std::fs::create_dir_all(&d).unwrap();
+        std::fs::write(d.join("meta.json"), body).unwrap();
+    }
+    fn staged_contexts(&self) -> Vec<String> {
+        let mut v: Vec<String> = std::fs::read_dir(self.tmp.join("docker/contexts/meta"))
+            .map(|rd| {
+                rd.map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+                    .collect()
+            })
+            .unwrap_or_default();
+        v.sort();
+        v
+    }
+    fn staged_context(&self, id: &str) -> serde_json::Value {
+        let p = self
+            .tmp
+            .join("docker/contexts/meta")
+            .join(id)
+            .join("meta.json");
+        serde_json::from_slice(&std::fs::read(&p).unwrap_or_else(|e| panic!("{p:?}: {e}"))).unwrap()
+    }
+}
+
+fn mode_of(p: &Path) -> u32 {
+    std::fs::metadata(p).unwrap().permissions().mode() & 0o777
+}
+
+/// Every regular file under `dir`, with its bytes.
+fn files_under(dir: &Path) -> Vec<(std::path::PathBuf, Vec<u8>)> {
+    let mut out = vec![];
+    let mut stack = vec![dir.to_path_buf()];
+    while let Some(d) = stack.pop() {
+        let Ok(rd) = std::fs::read_dir(&d) else {
+            continue;
+        };
+        for e in rd {
+            let p = e.unwrap().path();
+            let m = std::fs::symlink_metadata(&p).unwrap();
+            if m.is_dir() {
+                stack.push(p);
+            } else if m.is_file() {
+                let b = std::fs::read(&p).unwrap_or_default();
+                out.push((p, b));
+            }
+        }
+    }
+    out.sort();
+    out
+}
+
+// Every session points Docker at `{tmp}/docker` (0700), overriding an inherited value; the
+// source is the inherited DOCKER_CONFIG when absolute, else ~/.docker.
+// @spec CLI-BASE-013
+#[test]
+fn base_013_docker_config_dir() {
+    let k = dk();
+    k.write_config(br#"{"psFormat":"home"}"#);
+    let (var, _) = k.stage(&env(&[]));
+    assert_eq!(
+        var,
+        (
+            "DOCKER_CONFIG".to_string(),
+            k.tmp.join("docker").to_string_lossy().into_owned()
+        )
+    );
+    assert_eq!(mode_of(&k.tmp.join("docker")), 0o700);
+    assert_eq!(k.config()["psFormat"], "home");
+
+    // An absolute inherited DOCKER_CONFIG is the source; the agent still gets the session's.
+    let other = k.base.join("other");
+    std::fs::create_dir_all(&other).unwrap();
+    std::fs::write(other.join("config.json"), br#"{"psFormat":"other"}"#).unwrap();
+    let tmp2 = k.base.join("tmp2");
+    std::fs::create_dir_all(&tmp2).unwrap();
+    let (var, _) = seed::docker_config(
+        &k.home,
+        &env(&[("DOCKER_CONFIG", other.to_str().unwrap())]),
+        &tmp2,
+    );
+    assert_eq!(var.1, tmp2.join("docker").to_string_lossy());
+    let c: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(tmp2.join("docker/config.json")).unwrap()).unwrap();
+    assert_eq!(c["psFormat"], "other");
+    assert_eq!(
+        c["cliPluginsExtraDirs"],
+        serde_json::json!([other.join("cli-plugins").to_string_lossy()])
+    );
+
+    // A relative inherited value is ignored: the source is ~/.docker.
+    let tmp3 = k.base.join("tmp3");
+    std::fs::create_dir_all(&tmp3).unwrap();
+    seed::docker_config(&k.home, &env(&[("DOCKER_CONFIG", "rel/docker")]), &tmp3);
+    let c: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(tmp3.join("docker/config.json")).unwrap()).unwrap();
+    assert_eq!(c["psFormat"], "home");
+}
+
+// Only the allowlisted keys, with their expected types, are written; secret-bearing and
+// unknown keys never are, and the file is rebuilt, not copied.
+// @spec CLI-BASE-014
+#[test]
+fn base_014_config_allowlist() {
+    let k = dk();
+    k.write_config(
+        br#"{
+  "auths": {"https://index.docker.io/v1/": {"auth": "U0VDUkVUX0FVVEg="}},
+  "credsStore": "desktop",
+  "credHelpers": {"gcr.io": "gcloud"},
+  "HttpHeaders": {"X-Auth": "SECRET_HEADER"},
+  "proxies": {"default": {"httpProxy": "http://u:SECRET_PW@p:3128"}},
+  "plugins": {"x": {"k": "SECRET_PLUGIN"}},
+  "unknownKey": "SECRET_UNKNOWN",
+  "currentContext": "default",
+  "detachKeys": "ctrl-e,e",
+  "experimental": "enabled",
+  "features": {"buildkit": "true"},
+  "aliases": {"builder": "buildx"},
+  "cliPluginsExtraDirs": ["/opt/plugins"],
+  "psFormat": "table {{.ID}}",
+  "imagesFormat": "table {{.Repository}}"
+}"#,
+    );
+    let (_, notice) = k.stage(&env(&[]));
+    assert_eq!(notice, None);
+    assert_eq!(
+        k.config(),
+        serde_json::json!({
+            "currentContext": "default",
+            "detachKeys": "ctrl-e,e",
+            "experimental": "enabled",
+            "features": {"buildkit": "true"},
+            "aliases": {"builder": "buildx"},
+            "cliPluginsExtraDirs": ["/opt/plugins", k.plugins()],
+            "psFormat": "table {{.ID}}",
+            "imagesFormat": "table {{.Repository}}"
+        })
+    );
+    let raw = String::from_utf8(std::fs::read(k.tmp.join("docker/config.json")).unwrap()).unwrap();
+    for secret in [
+        "SECRET",
+        "U0VDUkVU",
+        "desktop",
+        "gcloud",
+        "auths",
+        "credsStore",
+    ] {
+        assert!(!raw.contains(secret), "{secret} leaked: {raw}");
+    }
+    assert_eq!(mode_of(&k.tmp.join("docker/config.json")), 0o600);
+
+    // Wrong types are dropped key by key.
+    let k = dk();
+    k.write_config(
+        br#"{"currentContext": 5, "detachKeys": ["x"], "experimental": true,
+            "features": {"a": 1}, "aliases": "builder", "cliPluginsExtraDirs": "/opt",
+            "psFormat": {"a": "b"}, "notAFormatKeyx": "x", "imagesFormat": "ok"}"#,
+    );
+    k.stage(&env(&[]));
+    assert_eq!(
+        k.config(),
+        serde_json::json!({"cliPluginsExtraDirs": [k.plugins()], "imagesFormat": "ok"})
+    );
+
+    // At exactly 1 MiB the file is still read.
+    let k = dk();
+    let mut body = br#"{"psFormat":"edge"}"#.to_vec();
+    body.resize(1 << 20, b' ');
+    k.write_config(&body);
+    k.stage(&env(&[]));
+    assert_eq!(k.config()["psFormat"], "edge");
+}
+
+// An unusable source contributes no keys; the staged file is still written with the plugin dir.
+// @spec CLI-BASE-014, CLI-BASE-015
+#[test]
+fn base_014_015_unusable_sources_contribute_nothing() {
+    type Setup = Box<dyn Fn(&Dk)>;
+    let cases: Vec<(&str, Setup)> = vec![
+        ("absent", Box::new(|_| {})),
+        (
+            "symlink",
+            Box::new(|k| {
+                std::fs::write(k.base.join("real.json"), br#"{"psFormat":"linked"}"#).unwrap();
+                std::os::unix::fs::symlink(k.base.join("real.json"), k.src.join("config.json"))
+                    .unwrap();
+            }),
+        ),
+        (
+            "over 1 MiB",
+            Box::new(|k| {
+                let mut b = br#"{"psFormat":"big"}"#.to_vec();
+                b.resize((1 << 20) + 1, b' ');
+                k.write_config(&b);
+            }),
+        ),
+        (
+            "array",
+            Box::new(|k| k.write_config(br#"[{"psFormat":"x"}]"#)),
+        ),
+        ("not JSON", Box::new(|k| k.write_config(b"psFormat = 'x'"))),
+    ];
+    for (name, setup) in cases {
+        let k = dk();
+        setup(&k);
+        k.stage(&env(&[]));
+        assert_eq!(
+            k.config(),
+            serde_json::json!({"cliPluginsExtraDirs": [k.plugins()]}),
+            "{name}"
+        );
+    }
+}
+
+// The plugin dir goes after the developer's extra dirs; a wrong-typed list is replaced.
+// @spec CLI-BASE-015
+#[test]
+fn base_015_plugin_dir_appended() {
+    let k = dk();
+    k.write_config(br#"{"cliPluginsExtraDirs": ["/a", "/b"]}"#);
+    k.stage(&env(&[]));
+    assert_eq!(
+        k.config()["cliPluginsExtraDirs"],
+        serde_json::json!(["/a", "/b", k.plugins()])
+    );
+    let k = dk();
+    k.write_config(br#"{"cliPluginsExtraDirs": ["/a", 3]}"#);
+    k.stage(&env(&[]));
+    assert_eq!(
+        k.config()["cliPluginsExtraDirs"],
+        serde_json::json!([k.plugins()])
+    );
+}
+
+// The summary says why only for a file that's there but unusable; absent or linked is quiet.
+// @spec CLI-BASE-016
+#[test]
+fn base_016_unusable_config_notice() {
+    let want = "docker ran without your ~/.docker/config.json: muzzle couldn't read it as a JSON object of at most 1 MiB";
+    for body in [&b"[1]"[..], b"garbage", b"\"str\"", b"null"] {
+        let k = dk();
+        k.write_config(body);
+        assert_eq!(
+            k.stage(&env(&[])).1.as_deref(),
+            Some(want),
+            "{:?}",
+            String::from_utf8_lossy(body)
+        );
+    }
+    let k = dk();
+    let mut b = b"{}".to_vec();
+    b.resize((1 << 20) + 1, b' ');
+    k.write_config(&b);
+    assert_eq!(k.stage(&env(&[])).1.as_deref(), Some(want), "oversized");
+
+    let k = dk();
+    assert_eq!(k.stage(&env(&[])).1, None, "absent");
+    let k = dk();
+    std::fs::write(k.base.join("x.json"), b"garbage").unwrap();
+    std::os::unix::fs::symlink(k.base.join("x.json"), k.src.join("config.json")).unwrap();
+    assert_eq!(k.stage(&env(&[])).1, None, "symlink");
+    let k = dk();
+    k.write_config(b"{}");
+    assert_eq!(k.stage(&env(&[])).1, None, "usable");
+
+    // A source outside home is named by its absolute path.
+    let k = dk();
+    let other = k.base.join("other");
+    std::fs::create_dir_all(&other).unwrap();
+    std::fs::write(other.join("config.json"), b"garbage").unwrap();
+    assert_eq!(
+        k.stage(&env(&[("DOCKER_CONFIG", other.to_str().unwrap())]))
+            .1,
+        Some(format!(
+            "docker ran without your {}: muzzle couldn't read it as a JSON object of at most 1 MiB",
+            other.join("config.json").display()
+        ))
+    );
+
+    // tool_dirs hands the notice on.
+    let k = dk();
+    k.write_config(b"garbage");
+    let dirs = seed::tool_dirs(k.home.clone(), env(&[]), k.tmp.clone());
+    assert_eq!(dirs.notices, [want]);
+}
+
+// Context metadata is rebuilt from its allowlist; unusable or password-carrying contexts are
+// skipped.
+// @spec CLI-BASE-017
+#[test]
+fn base_017_contexts_rebuilt() {
+    let k = dk();
+    k.context(
+        "aaa",
+        br#"{"Name":"desktop-linux",
+            "Metadata":{"Description":"Docker Desktop","AdditionalFields":{"s":"SECRET_AF"},"Other":"x"},
+            "Endpoints":{"docker":{"Host":"unix:///h/.docker/run/docker.sock","SkipTLSVerify":false,"Extra":"y"},
+                         "kubernetes":{"KubeconfigFile":"/k"}},
+            "Top":"z"}"#,
+    );
+    k.context(
+        "bbb",
+        br#"{"Name":"remote","Endpoints":{"docker":{"Host":"tcp://u:pw@10.0.0.1:2376"}}}"#,
+    );
+    k.context(
+        "bbc",
+        br#"{"Name":"remote2","Metadata":{"Description":7},"Endpoints":{"docker":{"Host":"ssh://u@host","SkipTLSVerify":"no"}}}"#,
+    );
+    k.context("ccc", br#"{"Name":7}"#);
+    k.context("ddd", b"garbage");
+    k.context("ddx", br#"["Name"]"#);
+    let eee = k.src.join("contexts/meta/eee");
+    std::fs::create_dir_all(&eee).unwrap();
+    std::os::unix::fs::symlink(
+        k.src.join("contexts/meta/aaa/meta.json"),
+        eee.join("meta.json"),
+    )
+    .unwrap();
+    let mut big = br#"{"Name":"big"}"#.to_vec();
+    big.resize((64 << 10) + 1, b' ');
+    k.context("fff", &big);
+    let mut edge = br#"{"Name":"edge"}"#.to_vec();
+    edge.resize(64 << 10, b' ');
+    k.context("ggg", &edge);
+    k.stage(&env(&[]));
+
+    assert_eq!(k.staged_contexts(), ["aaa", "bbc", "ggg"]);
+    assert_eq!(
+        k.staged_context("aaa"),
+        serde_json::json!({
+            "Name": "desktop-linux",
+            "Metadata": {"Description": "Docker Desktop"},
+            "Endpoints": {"docker": {"Host": "unix:///h/.docker/run/docker.sock", "SkipTLSVerify": false}}
+        })
+    );
+    assert_eq!(
+        k.staged_context("bbc"),
+        serde_json::json!({"Name": "remote2", "Endpoints": {"docker": {"Host": "ssh://u@host"}}})
+    );
+    assert_eq!(k.staged_context("ggg"), serde_json::json!({"Name": "edge"}));
+    assert_eq!(
+        mode_of(&k.tmp.join("docker/contexts/meta/aaa/meta.json")),
+        0o600
+    );
+}
+
+// At most 64 contexts, the first in byte order of their directory names.
+// @spec CLI-BASE-017
+#[test]
+fn base_017_contexts_capped() {
+    let k = dk();
+    for i in 0..65 {
+        k.context(
+            &format!("c{i:02}"),
+            format!(r#"{{"Name":"n{i:02}"}}"#).as_bytes(),
+        );
+    }
+    k.context("B", br#"{"Name":"upper"}"#);
+    k.stage(&env(&[]));
+    let mut want: Vec<String> = vec!["B".into()];
+    want.extend((0..63).map(|i| format!("c{i:02}")));
+    assert_eq!(k.staged_contexts(), want);
+}
+
+// contexts/tls is never read or copied, even when it can't be read at all.
+// @spec CLI-BASE-018
+#[test]
+fn base_018_tls_never_copied() {
+    let k = dk();
+    k.context("aaa", br#"{"Name":"desktop-linux"}"#);
+    let tls = k.src.join("contexts/tls/aaa/docker");
+    std::fs::create_dir_all(&tls).unwrap();
+    for f in ["ca.pem", "cert.pem", "key.pem"] {
+        std::fs::write(tls.join(f), b"KEYMATERIAL").unwrap();
+    }
+    let tls_root = k.src.join("contexts/tls");
+    std::fs::set_permissions(&tls_root, std::fs::Permissions::from_mode(0o000)).unwrap();
+    k.stage(&env(&[]));
+    std::fs::set_permissions(&tls_root, std::fs::Permissions::from_mode(0o755)).unwrap();
+    assert_eq!(k.staged_contexts(), ["aaa"]);
+    let files = files_under(&k.tmp.join("docker"));
+    assert!(!files.is_empty());
+    for (p, b) in files {
+        assert!(
+            !p.components().any(|c| c.as_os_str() == "tls"),
+            "{p:?} is a tls path"
+        );
+        assert!(
+            !String::from_utf8_lossy(&b).contains("KEYMATERIAL"),
+            "{p:?} holds key material"
+        );
+    }
+}
+
+// currentContext stays only when its context was staged (or is Docker's built-in default).
+// @spec CLI-BASE-019
+#[test]
+fn base_019_current_context() {
+    let cur = |current: &str, ctx: &[(&str, &[u8])]| -> serde_json::Value {
+        let k = dk();
+        k.write_config(format!(r#"{{"currentContext":"{current}"}}"#).as_bytes());
+        for (id, body) in ctx {
+            k.context(id, body);
+        }
+        k.stage(&env(&[]));
+        k.config()["currentContext"].clone()
+    };
+    let dl: (&str, &[u8]) = ("aaa", br#"{"Name":"desktop-linux"}"#);
+    assert_eq!(cur("desktop-linux", &[dl]), "desktop-linux");
+    assert_eq!(
+        cur(
+            "remote",
+            &[(
+                "bbb",
+                br#"{"Name":"remote","Endpoints":{"docker":{"Host":"tcp://u:pw@h:2376"}}}"#
+            )]
+        ),
+        serde_json::Value::Null,
+        "its context was skipped"
+    );
+    assert_eq!(
+        cur("gone", &[dl]),
+        serde_json::Value::Null,
+        "no such context"
+    );
+    assert_eq!(cur("default", &[]), "default");
+    // A context past the cap isn't staged, so it can't stay current.
+    let k = dk();
+    k.write_config(br#"{"currentContext":"n64"}"#);
+    for i in 0..65 {
+        k.context(
+            &format!("c{i:02}"),
+            format!(r#"{{"Name":"n{i:02}"}}"#).as_bytes(),
+        );
+    }
+    k.stage(&env(&[]));
+    assert_eq!(k.config()["currentContext"], serde_json::Value::Null);
+}
+
+// ---------------------------------------------------------------------------------------------
+// Credential-bearing config files (CRED-CFG)
+
+/// A home holding every secret-bearing file the stagers read beside.
+fn dirty_home(base: &Path) -> std::path::PathBuf {
+    let home = base.join("home");
+    let gh = home.join(".config/gh");
+    std::fs::create_dir_all(&gh).unwrap();
+    std::fs::write(gh.join("config.yml"), b"editor: vim\n").unwrap();
+    std::fs::write(
+        gh.join("hosts.yml"),
+        b"github.com:\n  oauth_token: SECRET_GH\n",
+    )
+    .unwrap();
+    let cargo = home.join(".cargo");
+    std::fs::create_dir_all(&cargo).unwrap();
+    std::fs::write(cargo.join("config.toml"), b"[build]\njobs = 2\n").unwrap();
+    std::fs::write(
+        cargo.join("credentials.toml"),
+        b"[registry]\ntoken = \"SECRET_CARGO\"\n",
+    )
+    .unwrap();
+    std::fs::write(cargo.join("credentials"), b"SECRET_CARGO_OLD").unwrap();
+    let docker = home.join(".docker");
+    std::fs::create_dir_all(docker.join("contexts/meta/aaa")).unwrap();
+    std::fs::create_dir_all(docker.join("contexts/tls/aaa/docker")).unwrap();
+    std::fs::write(
+        docker.join("config.json"),
+        br#"{"auths":{"r":{"auth":"SECRET_DOCKER"}},"credsStore":"SECRET_STORE",
+            "credHelpers":{"r":"SECRET_HELPER"},"HttpHeaders":{"h":"SECRET_HDR"},
+            "proxies":{"default":{"httpProxy":"http://u:SECRET_PROXY@p"}},"psFormat":"x"}"#,
+    )
+    .unwrap();
+    std::fs::write(
+        docker.join("contexts/meta/aaa/meta.json"),
+        br#"{"Name":"c","Metadata":{"AdditionalFields":{"k":"SECRET_AF"}}}"#,
+    )
+    .unwrap();
+    std::fs::write(
+        docker.join("contexts/tls/aaa/docker/key.pem"),
+        b"SECRET_KEY",
+    )
+    .unwrap();
+    home
+}
+
+// No staged session config holds a secret-bearing key or file.
+// @spec CRED-CFG-002
+#[test]
+fn cred_cfg_002_no_secrets_in_staged_configs() {
+    let d = tempfile::tempdir().unwrap();
+    let base = std::fs::canonicalize(d.path()).unwrap();
+    let home = dirty_home(&base);
+    let tmp = base.join("tmp");
+    std::fs::create_dir_all(&tmp).unwrap();
+    let dirs = seed::tool_dirs(home.clone(), env(&[]), tmp.clone());
+    assert!(
+        dirs.env.iter().any(|(k, _)| k == "DOCKER_CONFIG"),
+        "Docker is staged: {:?}",
+        dirs.env
+    );
+    assert_eq!(
+        seed::cargo_home(&home, &home.join(".cargo"), &tmp.join("cache/cargo")),
+        None
+    );
+    let files = files_under(&tmp);
+    let names: Vec<String> = files
+        .iter()
+        .map(|(p, _)| p.strip_prefix(&tmp).unwrap().display().to_string())
+        .collect();
+    assert_eq!(
+        names,
+        [
+            "cache/cargo/config.toml",
+            "docker/config.json",
+            "docker/contexts/meta/aaa/meta.json",
+            "gh/config.yml"
+        ]
+    );
+    for (p, b) in &files {
+        let t = String::from_utf8_lossy(b);
+        assert!(!t.contains("SECRET"), "{p:?}: {t}");
+    }
+    let c: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(tmp.join("docker/config.json")).unwrap()).unwrap();
+    for key in [
+        "auths",
+        "credsStore",
+        "credHelpers",
+        "HttpHeaders",
+        "proxies",
+    ] {
+        assert!(c.get(key).is_none(), "{key}: {c}");
+    }
+}
+
+// Staging reads the developer's files and writes only under {tmp}: the sources are unchanged.
+// @spec CRED-CFG-001
+#[test]
+fn cred_cfg_001_sources_untouched_writes_under_tmp() {
+    let d = tempfile::tempdir().unwrap();
+    let base = std::fs::canonicalize(d.path()).unwrap();
+    let home = dirty_home(&base);
+    let tmp = base.join("tmp");
+    std::fs::create_dir_all(&tmp).unwrap();
+    let snapshot = |root: &Path| -> Vec<(std::path::PathBuf, Vec<u8>, u32, i64)> {
+        files_under(root)
+            .into_iter()
+            .map(|(p, b)| {
+                let m = std::fs::metadata(&p).unwrap();
+                (p, b, m.permissions().mode(), m.mtime())
+            })
+            .collect()
+    };
+    let before = snapshot(&base);
+    seed::tool_dirs(home.clone(), env(&[]), tmp.clone());
+    seed::cargo_home(&home, &home.join(".cargo"), &tmp.join("cache/cargo"));
+    let after = snapshot(&base);
+    let (old, new): (Vec<_>, Vec<_>) = after.into_iter().partition(|f| !f.0.starts_with(&tmp));
+    assert_eq!(old, before, "nothing outside {{tmp}} changed");
+    assert!(
+        new.iter().any(|f| f.0.ends_with("docker/config.json")),
+        "Docker's copy is under {{tmp}}: {:?}",
+        new.iter().map(|f| &f.0).collect::<Vec<_>>()
+    );
 }
 
 // @spec CLI-BASE-003
@@ -1817,7 +2433,7 @@ fn base_005_006_per_session_caches() {
     let tmp = Path::new("/t");
     let keys_env = |platform: Platform, write: &[&str], e: &EnvSnapshot| -> Vec<(String, String)> {
         let w: Vec<PathBuf> = write.iter().map(PathBuf::from).collect();
-        seed::cache_env(platform, home, cache, data, tmp, &w, e)
+        seed::cache_env(platform, home, cache, data, tmp, &w, e, true)
     };
     let keys = |platform: Platform, write: &[&str]| keys_env(platform, write, &env(&[]));
     let names =
@@ -1833,7 +2449,8 @@ fn base_005_006_per_session_caches() {
             ("npm_config_cache", "/t/cache/npm"),
             ("YARN_GLOBAL_FOLDER", "/t/cache/yarn-berry"),
             ("YARN_CACHE_FOLDER", "/t/cache/yarn"),
-            ("npm_config_store_dir", "/t/cache/pnpm-store"),
+            ("PNPM_HOME", "/t/cache/pnpm"),
+            ("pnpm_config_store_dir", "/t/cache/pnpm/store"),
             ("BUN_INSTALL_CACHE_DIR", "/t/cache/bun"),
             ("DENO_DIR", "/t/cache/deno"),
             ("GOPATH", "/t/go"),
@@ -1853,7 +2470,8 @@ fn base_005_006_per_session_caches() {
         "PIP_CACHE_DIR",
         "npm_config_cache",
         "YARN_GLOBAL_FOLDER",
-        "npm_config_store_dir",
+        "PNPM_HOME",
+        "pnpm_config_store_dir",
         "BUN_INSTALL_CACHE_DIR",
         "DENO_DIR",
         "GOPATH",
@@ -1903,7 +2521,8 @@ fn base_005_006_per_session_caches() {
         without(&[
             "npm_config_cache",
             "YARN_GLOBAL_FOLDER",
-            "npm_config_store_dir",
+            "PNPM_HOME",
+            "pnpm_config_store_dir",
             "XDG_CACHE_HOME"
         ])
     );
@@ -1916,7 +2535,12 @@ fn base_005_006_per_session_caches() {
             "/h/Library/Caches/deno",
         ],
     ));
-    for k in ["npm_config_store_dir", "YARN_CACHE_FOLDER", "DENO_DIR"] {
+    for k in [
+        "PNPM_HOME",
+        "pnpm_config_store_dir",
+        "YARN_CACHE_FOLDER",
+        "DENO_DIR",
+    ] {
         assert!(!mac.contains(&k.to_string()), "{k}: {mac:?}");
     }
     // The go preset, on both platforms.
@@ -1987,6 +2611,168 @@ fn base_005_006_per_session_caches() {
     );
 }
 
+// pnpm's store moves through PNPM_HOME and pnpm_config_store_dir; npm_config_store_dir (which
+// npm warns about) is set only when {project} and {tmp} are on different devices.
+// @spec CLI-BASE-020
+#[test]
+fn base_020_pnpm_store_without_npm_warning() {
+    let pnpm = |platform: Platform, same: bool, write: &[&str]| -> Vec<(String, String)> {
+        let w: Vec<std::path::PathBuf> = write.iter().map(std::path::PathBuf::from).collect();
+        seed::cache_env(
+            platform,
+            Path::new("/h"),
+            Path::new("/h/.cache"),
+            Path::new("/h/.local/share"),
+            Path::new("/t"),
+            &w,
+            &env(&[]),
+            same,
+        )
+        .into_iter()
+        .filter(|(k, _)| k.to_ascii_lowercase().contains("store_dir") || k == "PNPM_HOME")
+        .collect()
+    };
+    let pair = |k: &str, v: &str| (k.to_string(), v.to_string());
+    for platform in [Platform::Linux, Platform::MacOs] {
+        assert_eq!(
+            pnpm(platform, true, &[]),
+            [
+                pair("PNPM_HOME", "/t/cache/pnpm"),
+                pair("pnpm_config_store_dir", "/t/cache/pnpm/store")
+            ],
+            "{platform:?}, same device"
+        );
+        assert_eq!(
+            pnpm(platform, false, &[]),
+            [
+                pair("PNPM_HOME", "/t/cache/pnpm"),
+                pair("pnpm_config_store_dir", "/t/cache/pnpm/store"),
+                pair("npm_config_store_dir", "/t/cache/pnpm/store")
+            ],
+            "{platform:?}, across devices"
+        );
+    }
+    // A granted store isn't redirected, on either device layout.
+    for same in [true, false] {
+        assert_eq!(pnpm(Platform::Linux, same, &["/h/.local/share/pnpm"]), []);
+        assert_eq!(pnpm(Platform::MacOs, same, &["/h/Library/pnpm/store"]), []);
+    }
+}
+
+// The inherited store-dir variables, in any case, are removed when the store moves.
+// @spec CLI-BASE-020
+#[test]
+fn base_020_inherited_store_dirs_removed() {
+    let e = env(&[
+        ("npm_config_store_dir", "/real/store"),
+        ("NPM_CONFIG_STORE_DIR", "/real/store"),
+        ("Pnpm_Config_Store_Dir", "/real/store"),
+        ("pnpm_config_store_dir", "/real/store"),
+        ("npm_config_cache", "/real/npm"),
+        ("PNPM_HOME", "/real/pnpm"),
+    ]);
+    let strip = |caches: &[(&str, &str)]| -> Vec<String> {
+        let c: Vec<(String, String)> = caches
+            .iter()
+            .map(|(k, v)| (k.to_string(), v.to_string()))
+            .collect();
+        let mut v: Vec<String> = seed::store_dir_strip(&c, &e)
+            .into_iter()
+            .map(|k| k.into_string().unwrap())
+            .collect();
+        v.sort();
+        v
+    };
+    let moved = [
+        ("PNPM_HOME", "/t/cache/pnpm"),
+        ("pnpm_config_store_dir", "/t/cache/pnpm/store"),
+    ];
+    // Same device: every variant goes except the one muzzle sets.
+    assert_eq!(
+        strip(&moved),
+        [
+            "NPM_CONFIG_STORE_DIR",
+            "Pnpm_Config_Store_Dir",
+            "npm_config_store_dir"
+        ]
+    );
+    // Across devices muzzle sets npm_config_store_dir too, so only the other variants go.
+    let mut across = moved.to_vec();
+    across.push(("npm_config_store_dir", "/t/cache/pnpm/store"));
+    assert_eq!(
+        strip(&across),
+        ["NPM_CONFIG_STORE_DIR", "Pnpm_Config_Store_Dir"]
+    );
+    // Not redirected (a granted store): nothing is removed.
+    assert_eq!(
+        strip(&[("npm_config_cache", "/t/cache/npm")]),
+        Vec::<String>::new()
+    );
+}
+
+// Devices are compared by st_dev.
+// @spec CLI-BASE-020
+#[test]
+fn base_020_same_device() {
+    let d = tempfile::tempdir().unwrap();
+    let a = d.path().join("a");
+    let b = d.path().join("b/c");
+    std::fs::create_dir_all(&a).unwrap();
+    std::fs::create_dir_all(&b).unwrap();
+    assert!(seed::same_device(&a, &b));
+    assert_ne!(
+        std::fs::metadata("/dev").unwrap().dev(),
+        std::fs::metadata(&a).unwrap().dev(),
+        "fixture: /dev is its own file system"
+    );
+    assert!(!seed::same_device(&a, Path::new("/dev")));
+}
+
+// The pnpm store's real location follows an inherited absolute PNPM_HOME.
+// @spec CLI-BASE-021
+#[test]
+fn base_021_pnpm_real_location() {
+    let moved = |platform: Platform, write: &[&str], e: &[(&str, &str)]| -> bool {
+        let w: Vec<std::path::PathBuf> = write.iter().map(std::path::PathBuf::from).collect();
+        seed::cache_env(
+            platform,
+            Path::new("/h"),
+            Path::new("/h/.cache"),
+            Path::new("/h/.local/share"),
+            Path::new("/t"),
+            &w,
+            &env(e),
+            true,
+        )
+        .iter()
+        .any(|(k, _)| k == "PNPM_HOME")
+    };
+    for p in [Platform::Linux, Platform::MacOs] {
+        assert!(!moved(p, &["/ph/store"], &[("PNPM_HOME", "/ph")]), "{p:?}");
+        assert!(!moved(p, &["/ph"], &[("PNPM_HOME", "/ph")]), "{p:?}");
+        assert!(
+            moved(
+                p,
+                &["/h/Library/pnpm", "/h/.local/share/pnpm"],
+                &[("PNPM_HOME", "/ph")]
+            ),
+            "{p:?}: the default store isn't the real one"
+        );
+        assert!(moved(p, &["/ph/other"], &[("PNPM_HOME", "/ph")]), "{p:?}");
+    }
+    // A relative PNPM_HOME is ignored.
+    assert!(!moved(
+        Platform::Linux,
+        &["/h/.local/share/pnpm/store"],
+        &[("PNPM_HOME", "ph")]
+    ));
+    assert!(!moved(
+        Platform::MacOs,
+        &["/h/Library/pnpm/store"],
+        &[("PNPM_HOME", "ph")]
+    ));
+}
+
 // MAVEN_OPTS keeps the developer's options: the repository option is appended.
 // @spec CLI-BASE-007
 #[test]
@@ -2001,6 +2787,7 @@ fn base_007_maven_opts_appended() {
             Path::new("/t"),
             &w,
             e,
+            true,
         )
         .into_iter()
         .find(|(k, _)| k == "MAVEN_OPTS")
@@ -2239,6 +3026,7 @@ fn base_012_maven_wrapper_and_repository_decided_separately() {
             Path::new("/t"),
             &w,
             &env(e),
+            true,
         )
         .into_iter()
         .filter(|(k, _)| k == "MAVEN_USER_HOME" || k == "MAVEN_OPTS")

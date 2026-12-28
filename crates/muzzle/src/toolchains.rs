@@ -150,24 +150,15 @@ pub fn resolve(
                 consider_root(ctx, &home, r.clone(), &r, &d, &mut cands, &mut out.skipped);
             }
         }
-        if let Ok(rd) = std::fs::read_dir(&d) {
-            for e in rd.take(limits.max_links).flatten() {
-                if !e.file_type().is_ok_and(|t| t.is_symlink()) {
-                    continue;
-                }
-                let Ok(t) = std::fs::canonicalize(e.path()) else {
-                    continue;
-                };
-                if !t.is_file() || !t.starts_with(&home) {
-                    continue;
-                }
-                if let Some(td) = t.parent()
-                    && td != d
-                {
-                    consider(ctx, &home, td, &d, &mut cands, &mut out.skipped);
-                }
-            }
-        }
+        linked(ctx, &home, &d, limits, &mut cands, &mut out.skipped);
+    }
+    // Docker's CLI plugins run like executables on PATH, but Docker finds them itself
+    // (CLI-TC-009). The directory opens only when it is one, not a link to one.
+    // @spec CLI-TC-009
+    let plugins = home.join(".docker/cli-plugins");
+    if std::fs::symlink_metadata(&plugins).is_ok_and(|m| m.is_dir()) {
+        consider(ctx, &home, &plugins, &plugins, &mut cands, &mut out.skipped);
+        linked(ctx, &home, &plugins, limits, &mut cands, &mut out.skipped);
     }
 
     // A root inside another collapses into it.
@@ -238,6 +229,37 @@ pub fn resolve(
         write_cache(file, &cached);
     }
     out
+}
+
+/// Rule 5: each entry of `d` that links to a file elsewhere inside home opens the target's
+/// directory under the root rules.
+fn linked(
+    ctx: &Ctx,
+    home: &Path,
+    d: &Path,
+    limits: &Limits,
+    cands: &mut Vec<(PathBuf, PathBuf)>,
+    skipped: &mut Vec<Skipped>,
+) {
+    let Ok(rd) = std::fs::read_dir(d) else {
+        return;
+    };
+    for e in rd.take(limits.max_links).flatten() {
+        if !e.file_type().is_ok_and(|t| t.is_symlink()) {
+            continue;
+        }
+        let Ok(t) = std::fs::canonicalize(e.path()) else {
+            continue;
+        };
+        if !t.is_file() || !t.starts_with(home) {
+            continue;
+        }
+        if let Some(td) = t.parent()
+            && td != d
+        {
+            consider(ctx, home, td, d, cands, skipped);
+        }
+    }
 }
 
 /// Apply the root rules to a directory `d` that holds executables (CLI-TC-001/002).

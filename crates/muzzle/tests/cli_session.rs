@@ -244,6 +244,185 @@ fn base_003_uv_tool_dirs_in_session() -> Result<(), Failed> {
     )
 }
 
+// The agent gets a staged Docker config dir; the real config.json stays sealed, the plugin dir
+// opens read-only, and an unusable config is reported.
+// @spec CLI-BASE-013, CLI-BASE-016, CLI-TC-009, CRED-CFG-001
+fn base_013_docker_config_in_session() -> Result<(), Failed> {
+    let w = world();
+    let docker = w.home.join(".docker");
+    std::fs::create_dir_all(docker.join("cli-plugins")).unwrap();
+    std::fs::write(docker.join("cli-plugins/docker-compose"), "#!/bin/sh\n").unwrap();
+    std::fs::write(
+        docker.join("config.json"),
+        r#"{"auths":{"r":{"auth":"SECRET"}},"psFormat":"x"}"#,
+    )
+    .unwrap();
+    let real = docker.join("config.json");
+    let plugin = docker.join("cli-plugins/docker-compose");
+    let r = session(
+        &w,
+        &[("DOCKER_CONFIG", "/elsewhere/docker")],
+        &["--non-interactive"],
+        &format!(
+            "env DOCKER_CONFIG ; env TMPDIR ; read $TMPDIR/docker/config.json ; read {} ; read {} ; write {}",
+            real.display(),
+            plugin.display(),
+            plugin.display()
+        ),
+    );
+    check(r.code == 0, r.stderr.clone())?;
+    let lines = probe_lines(&w);
+    let tmpdir = lines
+        .get(1)
+        .and_then(|l| l.strip_prefix("ok "))
+        .unwrap_or("?")
+        .to_string();
+    check(
+        lines.first().map(String::as_str) == Some(format!("ok {tmpdir}/docker").as_str()),
+        format!("DOCKER_CONFIG is {{tmp}}/docker: {lines:?}"),
+    )?;
+    check(
+        lines.get(2).map(String::as_str) == Some("ok"),
+        format!("the staged config is readable: {lines:?}"),
+    )?;
+    check(
+        lines
+            .get(3)
+            .is_some_and(|l| l.starts_with("errno ") && l != "errno 0"),
+        format!("~/.docker/config.json stays sealed: {lines:?}"),
+    )?;
+    check(
+        lines.get(4).map(String::as_str) == Some("ok"),
+        format!("~/.docker/cli-plugins is readable: {lines:?}"),
+    )?;
+    check(
+        lines
+            .get(5)
+            .is_some_and(|l| l.starts_with("errno ") && l != "errno 0"),
+        format!("~/.docker/cli-plugins isn't writable: {lines:?}"),
+    )?;
+
+    let w = world();
+    std::fs::create_dir_all(w.home.join(".docker")).unwrap();
+    std::fs::write(w.home.join(".docker/config.json"), "garbage").unwrap();
+    let r = session(&w, &[], &["--non-interactive"], "env DOCKER_CONFIG");
+    check(r.code == 0, r.stderr.clone())?;
+    check(
+        r.stderr.contains(
+            "docker ran without your ~/.docker/config.json: muzzle couldn't read it as a JSON object of at most 1 MiB",
+        ),
+        format!("summary names the unusable config: {}", r.stderr),
+    )
+}
+
+// pnpm's store moves through PNPM_HOME and pnpm_config_store_dir, and the developer's own
+// store-dir variables are gone. npm_config_store_dir is set only across devices: on macOS and
+// on Linux with /tmp on the project's file system that branch isn't reached; the coordinator's
+// Linux run with a tmpfs /tmp covers it.
+// @spec CLI-BASE-020
+fn base_020_pnpm_store_in_session() -> Result<(), Failed> {
+    use std::os::unix::fs::MetadataExt;
+    let w = world();
+    let r = session(
+        &w,
+        &[
+            ("npm_config_store_dir", "/elsewhere/store"),
+            ("NPM_CONFIG_STORE_DIR", "/elsewhere/store"),
+            ("pnpm_config_store_dir", "/elsewhere/store"),
+        ],
+        &["--non-interactive"],
+        "env TMPDIR ; env PNPM_HOME ; env pnpm_config_store_dir ; env npm_config_store_dir ; env NPM_CONFIG_STORE_DIR",
+    );
+    check(r.code == 0, r.stderr.clone())?;
+    let lines = probe_lines(&w);
+    let tmpdir = lines
+        .first()
+        .and_then(|l| l.strip_prefix("ok "))
+        .unwrap_or("?")
+        .to_string();
+    check(
+        lines.get(1).map(String::as_str) == Some(format!("ok {tmpdir}/cache/pnpm").as_str()),
+        format!("PNPM_HOME: {lines:?}"),
+    )?;
+    check(
+        lines.get(2).map(String::as_str) == Some(format!("ok {tmpdir}/cache/pnpm/store").as_str()),
+        format!("pnpm_config_store_dir: {lines:?}"),
+    )?;
+    // {tmp} itself is gone after the session; its parent is on the same file system.
+    let parent = std::path::Path::new(&tmpdir)
+        .parent()
+        .unwrap()
+        .to_path_buf();
+    let across =
+        std::fs::metadata(&w.proj).unwrap().dev() != std::fs::metadata(&parent).unwrap().dev();
+    let want = if across {
+        format!("ok {tmpdir}/cache/pnpm/store")
+    } else {
+        "errno 0".to_string()
+    };
+    check(
+        lines.get(3) == Some(&want),
+        format!("npm_config_store_dir (across devices: {across}): {lines:?}"),
+    )?;
+    check(
+        lines.get(4).map(String::as_str) == Some("errno 0"),
+        format!("NPM_CONFIG_STORE_DIR removed: {lines:?}"),
+    )
+}
+
+// With Docker Desktop's ~/.docker/bin on PATH, the agent can run Docker's binaries and read the
+// context metadata, but not the contexts' TLS keys or Docker Desktop's .token_seed.
+// @spec POL-PROT-001, CLI-TC-004
+fn prot_001_docker_tls_keys_sealed_with_docker_bin_on_path() -> Result<(), Failed> {
+    let w = world();
+    let docker = w.home.join(".docker");
+    for (rel, body) in [
+        ("bin/docker", "#!/bin/sh\n"),
+        (".token_seed", "SEED"),
+        ("contexts/meta/x/meta.json", "{\"Name\":\"x\"}"),
+        ("contexts/tls/x/docker/key.pem", "KEY"),
+    ] {
+        let p = docker.join(rel);
+        std::fs::create_dir_all(p.parent().unwrap()).unwrap();
+        std::fs::write(&p, body).unwrap();
+    }
+    let path = format!(
+        "{}:{}",
+        docker.join("bin").display(),
+        std::env::var("PATH").unwrap_or_default()
+    );
+    let r = session(
+        &w,
+        &[("PATH", path.as_str())],
+        &["--non-interactive"],
+        &format!(
+            "read {} ; read {} ; read {} ; read {}",
+            docker.join("contexts/tls/x/docker/key.pem").display(),
+            docker.join(".token_seed").display(),
+            docker.join("bin/docker").display(),
+            docker.join("contexts/meta/x/meta.json").display()
+        ),
+    );
+    check(r.code == 0, r.stderr.clone())?;
+    let lines = probe_lines(&w);
+    let denied = |l: Option<&String>| {
+        l.is_some_and(|l| l.starts_with("errno ") && l != "errno 0" && l != "errno 2")
+    };
+    check(denied(lines.first()), format!("key.pem sealed: {lines:?}"))?;
+    check(
+        denied(lines.get(1)),
+        format!(".token_seed sealed: {lines:?}"),
+    )?;
+    check(
+        lines.get(2).map(String::as_str) == Some("ok"),
+        format!("~/.docker/bin readable: {lines:?}"),
+    )?;
+    check(
+        lines.get(3).map(String::as_str) == Some("ok"),
+        format!("context metadata readable: {lines:?}"),
+    )
+}
+
 // Without a toolchain preset, caches and zsh's heredoc files go to the session, overriding the
 // developer's values; with the python preset, uv's real cache stays (and XDG_CACHE_HOME with it).
 // @spec CLI-BASE-004, CLI-BASE-005, CLI-BASE-006
@@ -1644,6 +1823,18 @@ fn main() {
         t(
             "base_004_005_006_caches_in_session",
             base_004_005_006_caches_in_session,
+        ),
+        t(
+            "base_013_docker_config_in_session",
+            base_013_docker_config_in_session,
+        ),
+        t(
+            "base_020_pnpm_store_in_session",
+            base_020_pnpm_store_in_session,
+        ),
+        t(
+            "prot_001_docker_tls_keys_sealed_with_docker_bin_on_path",
+            prot_001_docker_tls_keys_sealed_with_docker_bin_on_path,
         ),
         t(
             "tc_001_003_004_path_toolchain_in_session",

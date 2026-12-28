@@ -1218,3 +1218,40 @@ fn resp_004_h2_runs_bounded_and_done_stops() {
     assert_eq!(cfg.runs().len(), 1);
     assert_eq!(cfg.ends(), []);
 }
+
+// An HTTP/2 denial carries the body an HTTP/1.1 request would get, in the shape its Accept
+// asks for (EGR-REQ-011).
+// @spec EGR-H2-007, EGR-REQ-011
+#[test]
+fn h2_007_denial_body_shapes() {
+    let e = start(false);
+    let _up = e.upstream(&[b"h2"]);
+    rt().block_on(async {
+        let (mut send, _) = e.h2().await;
+        let req = |accept: Option<&str>| {
+            let mut b = http::Request::get(format!("https://{HOST}/deny"));
+            if let Some(a) = accept {
+                b = b.header("accept", a);
+            }
+            b.body(()).unwrap()
+        };
+        let (st, h, body, _) = fetch(&mut send, req(Some("application/vnd.github+json")))
+            .await
+            .unwrap();
+        assert_eq!(st, 403);
+        assert_eq!(h["x-muzzle-denied"], "gate_rule");
+        assert_eq!(h["content-type"], "application/json; charset=utf-8");
+        let v: serde_json::Value = serde_json::from_slice(&body).unwrap();
+        assert_eq!(
+            v,
+            serde_json::json!({"message": "muzzle: denied", "error": "muzzle: denied"})
+        );
+        for a in [None, Some("*/*")] {
+            let (st, h, body, _) = fetch(&mut send, req(a)).await.unwrap();
+            assert_eq!(st, 403, "{a:?}");
+            assert_eq!(h["x-muzzle-denied"], "gate_rule");
+            assert_eq!(h["content-type"], "text/plain; charset=utf-8", "{a:?}");
+            assert_eq!(body, b"muzzle: denied", "{a:?}");
+        }
+    });
+}
