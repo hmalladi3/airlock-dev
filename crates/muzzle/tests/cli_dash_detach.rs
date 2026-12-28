@@ -1132,9 +1132,10 @@ fn att_005_a_stalled_terminal_never_stalls_the_agent() -> Result<(), Failed> {
     c.attach(80, 24)?;
     c.input(b"\r");
     let t0 = Instant::now();
-    eventually("the agent finished writing", || {
-        !w.read("flood.done").is_empty()
-    })?;
+    // Waits as long as the bar allows on a slow runner (the bar is relaxed there too).
+    while w.read("flood.done").is_empty() && t0.elapsed() < Duration::from_secs(30) * relax() {
+        std::thread::sleep(Duration::from_millis(10));
+    }
     check(
         t0.elapsed() < Duration::from_secs(25) * relax(),
         format!("{:?}", t0.elapsed()),
