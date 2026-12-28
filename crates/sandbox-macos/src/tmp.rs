@@ -3,8 +3,7 @@
 
 use std::path::{Path, PathBuf};
 
-/// More entries than this and `/tmp` stays sealed: the profile would grow without bound.
-pub const MAX_ENTRIES: usize = 4096;
+pub use crate::profile::MAX_ENTRIES;
 
 /// The top-level entries of `/private/tmp`, or `None` when they can't be listed or there are
 /// more than [`MAX_ENTRIES`].

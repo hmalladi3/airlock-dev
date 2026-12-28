@@ -4,6 +4,10 @@
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 
+/// More entries than this in a temp folder and it stays sealed: the profile would grow without
+/// bound (MAC-FS-008, MAC-FS-009).
+pub const MAX_ENTRIES: usize = 4096;
+
 use sandbox_core::spec::SandboxSpec;
 
 /// The MAC base sysctl list: exact names.
@@ -359,7 +363,7 @@ fn user_temp_rules(
     write: &[PathBuf],
 ) {
     let usable = spec.user_temp_existing.as_ref().filter(|e| {
-        e.len() <= crate::tmp::MAX_ENTRIES
+        e.len() <= MAX_ENTRIES
             // Entries of another dir would seal the wrong paths: fail closed.
             && e.iter().all(|p| p.parent() == Some(t))
             && !read.iter().chain(write).any(|g| t.starts_with(g))
