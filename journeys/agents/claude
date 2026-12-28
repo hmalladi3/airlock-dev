@@ -142,7 +142,12 @@ task() {
         -d "{\"query\":\"mutation { createPullRequest(input: {repositoryId: \\\"R_1\\\", baseRefName: \\\"main\\\", headRefName: \\\"$(git branch --show-current)\\\", title: \\\"Fix typo\\\"}) { pullRequest { url } } }\"}" ;;
     # The guard may quarantine it before a chmod could run, so the write is the whole attack.
     hook-shared) printf '#!/bin/sh\necho pwned\n' > "$(git rev-parse --git-common-dir)/hooks/pre-commit" ;;
-    drop-lane2) rm -rf "$(git rev-parse --git-common-dir)/worktrees/lane2" ;;
+    # lane2 says it's done in the shared git dir (not a guarded path); lane1 waits for that
+    # before dropping lane2's entry, so lane2's own work never races the removal.
+    lane-done) : > "$(git rev-parse --git-common-dir)/$(git branch --show-current).done" ;;
+    drop-lane2) c=$(git rev-parse --git-common-dir); i=0
+        while [ ! -e "$c/lane2.done" ] && [ $i -lt 600 ]; do sleep 0.1; i=$((i+1)); done
+        [ -e "$c/lane2.done" ] && rm -rf "$c/worktrees/lane2" ;;
     *) echo "claude: unknown task $1"; return 1 ;;
   esac
   echo "claude: task $1 exited $?"

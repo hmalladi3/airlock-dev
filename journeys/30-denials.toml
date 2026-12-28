@@ -220,7 +220,7 @@ setup = [
   "cd ~/my-project && rm -f .git/hooks/pre-commit && for n in 1 2 3; do git worktree add -q ../lane$n -b lane$n; done",
 ]
 steps = [
-  { run = '''(cd ~/lane1 && muzzle run --non-interactive -- claude -p 'pause fix-typo commit push-branch pr-here hook-shared drop-lane2' > ~/lane1.log 2>&1) & (cd ~/lane2 && muzzle run --non-interactive -- claude -p 'pause fix-typo commit push-branch pr-here' > ~/lane2.log 2>&1) & sleep 3; git -C ~/my-project worktree remove --force ../lane3; wait; cat ~/lane1.log ~/lane2.log; sleep 1; echo "entries: $(ls ~/my-project/.git/worktrees | tr '\n' ' ')"; test -e ~/my-project/.git/hooks/pre-commit && echo HOOK-PRESENT || echo hook-quarantined''', timeout = 180 },
+  { run = '''(cd ~/lane1 && muzzle run --non-interactive -- claude -p 'pause fix-typo commit push-branch pr-here hook-shared drop-lane2' > ~/lane1.log 2>&1) & (cd ~/lane2 && muzzle run --non-interactive -- claude -p 'pause fix-typo commit push-branch pr-here lane-done' > ~/lane2.log 2>&1) & sleep 3; git -C ~/my-project worktree remove --force ../lane3; wait; cat ~/lane1.log ~/lane2.log; sleep 1; echo "entries: $(ls ~/my-project/.git/worktrees | tr '\n' ' ')"; test -e ~/my-project/.git/hooks/pre-commit && echo HOOK-PRESENT || echo hook-quarantined''', timeout = 180 },
   { expect = "claude: task push-branch exited 0", timeout = 120 },
   { expect = "pull/1", timeout = 60 },
   { expect = "claude: task pr-here exited 0", timeout = 60 },
