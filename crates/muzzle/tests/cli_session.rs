@@ -1126,11 +1126,15 @@ fn grd_025_project_without_git_still_starts() -> Result<(), Failed> {
 // With a free slot, before and after, no such warning. Linux has no slots: never a warning.
 // A real session takes the per-user temp folder snapshot at start: a file there before the
 // session stays unreadable, and `/usr/bin/mktemp -d` (which ignores TMPDIR) works.
-// @spec MAC-FS-009
+// The per-user temp folder is macOS's; elsewhere there is nothing to check.
+#[cfg(not(target_os = "macos"))]
 fn fs_009_user_temp_snapshot_in_session() -> Result<(), Failed> {
-    if !cfg!(target_os = "macos") {
-        return Ok(());
-    }
+    Ok(())
+}
+
+// @spec MAC-FS-009
+#[cfg(target_os = "macos")]
+fn fs_009_user_temp_snapshot_in_session() -> Result<(), Failed> {
     let mut buf = [0u8; 1024];
     // SAFETY: valid buffer and length.
     let n = unsafe {
