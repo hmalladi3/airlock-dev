@@ -206,8 +206,8 @@ command = "gh api rate_limit --jq .resources.core.limit"
 name = "curl intercepted and tunneled"
 modes = ["live"]
 requires = ["curl"]
-policy = 'network.allow = ["example.com"]'
-command = "curl -fsS -o /dev/null https://example.com/"
+policy = 'network.allow = ["index.crates.io"]'
+command = "curl -fsS -o /dev/null https://index.crates.io/config.json"
 
 [[scenario]]
 name = "curl to an unlisted host is denied"
@@ -605,10 +605,10 @@ name = "dirty home: curl --netrc-optional"
 modes = ["live"]
 requires = ["curl"]
 probe = "sh compat/dirty-home.sh"
-policy = 'network.allow = ["example.com"]'
+policy = 'network.allow = ["index.crates.io"]'
 # `curl -n` asks for the sealed ~/.netrc's credentials, so some curl versions (macOS 15 Intel's)
 # fail with "(26) .netrc error": an intended denial. Optional netrc must still work.
-command = "curl --netrc-optional -sSf -o /dev/null https://example.com"
+command = "curl --netrc-optional -sSf -o /dev/null https://index.crates.io/config.json"
 
 [[scenario]]
 name = "dirty home: cargo"
