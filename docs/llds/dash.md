@@ -30,7 +30,7 @@ Every session with a supervisor (every `muzzle run`) registers in the **run dir*
 
 ### Names
 
-- **Default name:** the project directory's basename (`shortlink`, or a worktree's own name). When another live session already uses that name, the sigil is appended: `tinymetrics-bench·K7QF`.
+- **Default name:** the project directory's basename (`shortlink`, or a worktree's own name). When another live session already uses that name, the sigil is appended: `acme-app·K7QF`.
 - **`muzzle run --name <text> --desc <text>`** sets them. Name ≤ 40 characters, description ≤ 120, both sanitized like every other agent-reachable string (GATE: control, bidi and zero-width characters escaped).
 - **Rename in the dash.** `r` edits the name and `e` the description. The session rewrites `<id>.json`, records `session.renamed` (old and new name and description) in its audit log, and broadcasts the change. The final name goes into the session index line (AUD), so `muzzle sessions` and `muzzle replay` show it after the session ends.
 
