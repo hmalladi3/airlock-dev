@@ -36,7 +36,7 @@ When a `CONNECT` or forward request targets a host with no matching `network.all
 | Developer denied this key twice already this session | `deny` (`auto_denied_repeat`) |
 | Otherwise | **Prompt** (see *Break-Glass Prompt*) |
 
-`network.unknown` defaults to `"deny"`: an unknown host is refused at once, with no prompt. The point of muzzle is that nobody babysits the agent, and a prompt per unfamiliar host is the main source of decision fatigue (TinyMetrics run 2026-12-19). A developer who prefers to approve hosts one by one sets `network.unknown = "prompt"` in the user config. Its merge is most-restrictive: any layer that sets `"deny"` wins, and `"prompt"` applies only when some layer sets it and none sets `"deny"`. **The project layer may set only `"deny"`**, so a cloned repo can never turn prompting back on.
+`network.unknown` defaults to `"deny"`: an unknown host is refused at once, with no prompt. The point of muzzle is that nobody babysits the agent, and a prompt per unfamiliar host is the main source of decision fatigue. A developer who prefers to approve hosts one by one sets `network.unknown = "prompt"` in the user config. Its merge is most-restrictive: any layer that sets `"deny"` wins, and `"prompt"` applies only when some layer sets it and none sets `"deny"`. **The project layer may set only `"deny"`**, so a cloned repo can never turn prompting back on.
 
 **Denied without a prompt, the developer still learns about it.** For each host refused as `not_allowlisted`, once per session:
 - the agent's client gets the denial body `muzzle: <host> isn't allowed in this session (add it to network.allow in muzzle.toml, or set network.unknown = "prompt" in your user config to be asked)`, so the agent reports a clear reason instead of retrying;

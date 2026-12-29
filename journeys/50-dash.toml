@@ -184,7 +184,7 @@ steps = [
 name = "dash: the form completes a wrapper's path with Tab and the session gets the claude-code preset"
 platforms = ["macos", "linux"]
 env = { ANTHROPIC_API_KEY = "sk-ant-api03-JourneyFakeApiKey0123456789abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUV-0123456789AA" }
-# A wrapper named claude, as tinymetrics-bench's bench/dash/claude: the name picks the preset.
+# A wrapper script named claude: the name picks the preset.
 setup = [
   "mkdir -p ~/w/bench/dash ~/w/bench/prompts",
   "printf '#!/bin/sh\nexec claude \"$@\"\n' > ~/w/bench/dash/claude && chmod +x ~/w/bench/dash/claude",
