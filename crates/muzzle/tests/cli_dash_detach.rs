@@ -1163,6 +1163,12 @@ fn att_005_a_stalled_terminal_never_stalls_the_agent() -> Result<(), Failed> {
 // @spec DASH-STOP-001, PROC-STOP-001
 fn stop_001_stop_ends_detached_and_terminal_sessions() -> Result<(), Failed> {
     let w = world();
+    // A loaded CI runner can take longer than the 2 s default grace to run the trap; this test
+    // is about stop reaching the agent, not about the grace period.
+    let cfg = w.home.join(".config/muzzle/config.toml");
+    let mut text = std::fs::read_to_string(&cfg).unwrap();
+    text.push_str("\n[session]\nshutdown_grace = 15\n");
+    std::fs::write(&cfg, text).unwrap();
     let script =
         "trap 'echo term > got.term; exit 0' TERM; printf 'READY\\n'; while :; do sleep 1; done";
     let (id, _f) = started(&w, "stoppable", script)?;
