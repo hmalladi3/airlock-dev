@@ -522,8 +522,11 @@ fn ci_010_arm64_macos_runners_behind_the_switch() {
             let arm = code.replace("macos-15-intel", "").contains("macos-15")
                 || code.contains("macos-26");
             if arm {
+                // The Nix job falls back to Linux only: Nix ships no x86_64-darwin installer.
+                let fallback =
+                    code.contains("macos-15-intel") || code.contains("|| '[\"ubuntu-24.04\"]'");
                 assert!(
-                    code.contains("vars.MACOS_ARM64 == 'true'") && code.contains("macos-15-intel"),
+                    code.contains("vars.MACOS_ARM64 == 'true'") && fallback,
                     "{name}:{}: arm64 macOS runner without the MACOS_ARM64 switch and an x86_64 fallback: {line}",
                     i + 1
                 );
