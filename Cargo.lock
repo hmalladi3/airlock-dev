@@ -396,7 +396,7 @@ dependencies = [
 
 [[package]]
 name = "egress"
-version = "0.1.7"
+version = "0.2.0"
 dependencies = [
  "base64",
  "brotli",
@@ -891,7 +891,7 @@ dependencies = [
 
 [[package]]
 name = "muzzle"
-version = "0.1.7"
+version = "0.2.0"
 dependencies = [
  "base64",
  "egress",
@@ -914,7 +914,7 @@ dependencies = [
 
 [[package]]
 name = "muzzle-testkit"
-version = "0.1.7"
+version = "0.2.0"
 dependencies = [
  "libc",
  "libtest-mimic",
@@ -1314,7 +1314,7 @@ dependencies = [
 
 [[package]]
 name = "sandbox-core"
-version = "0.1.7"
+version = "0.2.0"
 dependencies = [
  "aho-corasick",
  "base64",
@@ -1344,7 +1344,7 @@ dependencies = [
 
 [[package]]
 name = "sandbox-linux"
-version = "0.1.7"
+version = "0.2.0"
 dependencies = [
  "libc",
  "muzzle-testkit",
@@ -1355,7 +1355,7 @@ dependencies = [
 
 [[package]]
 name = "sandbox-macos"
-version = "0.1.7"
+version = "0.2.0"
 dependencies = [
  "getrandom 0.3.4",
  "hex",
@@ -2181,7 +2181,7 @@ dependencies = [
 
 [[package]]
 name = "xtask"
-version = "0.1.7"
+version = "0.2.0"
 dependencies = [
  "base64",
  "hex",
