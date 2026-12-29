@@ -17,7 +17,7 @@ fn name_001_default_is_the_project_basename() {
 fn name_001_worktree_projects_use_their_own_name() {
     assert_eq!(
         default_name(
-            Path::new("/r/tinymetrics-bench/.claude/worktrees/gitops"),
+            Path::new("/r/acme-app/.claude/worktrees/gitops"),
             &[],
             "XSYZ"
         ),
@@ -35,19 +35,19 @@ fn name_001_a_trailing_slash_does_not_empty_the_name() {
 
 #[test]
 fn name_001_appends_the_sigil_when_a_live_session_has_the_name() {
-    let live = vec!["tinymetrics-bench".to_string(), "other".to_string()];
+    let live = vec!["acme-app".to_string(), "other".to_string()];
     assert_eq!(
-        default_name(Path::new("/r/tinymetrics-bench"), &live, "K7QF"),
-        "tinymetrics-bench·K7QF"
+        default_name(Path::new("/r/acme-app"), &live, "K7QF"),
+        "acme-app·K7QF"
     );
 }
 
 #[test]
 fn name_001_other_live_names_do_not_add_the_sigil() {
-    let live = vec!["tinymetrics".to_string(), "tinymetrics-bench2".to_string()];
+    let live = vec!["acme".to_string(), "acme-app2".to_string()];
     assert_eq!(
-        default_name(Path::new("/r/tinymetrics-bench"), &live, "K7QF"),
-        "tinymetrics-bench"
+        default_name(Path::new("/r/acme-app"), &live, "K7QF"),
+        "acme-app"
     );
 }
 
